@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__plugin_github_github__issue_read",
+      "mcp__plugin_github_github__search_repositories",
+      "mcp__plugin_github_github__get_me",
+      "mcp__Claude_Browser__get_page_text",
+      "mcp__claude-in-chrome__get_page_text",
+      "mcp__claude-in-chrome__tabs_context_mcp",
+      "mcp__587f9c0d-9f26-436f-84e2-2af9fa103c94__query-docs",
+      "mcp__587f9c0d-9f26-436f-84e2-2af9fa103c94__resolve-library-id",
+      "Bash(uv run pytest -q -W error)",
+      "Bash(uv run ruff check .)"
+    ]
+  }
+}
