@@ -33,6 +33,7 @@ class Outcome(BaseModel):
     status: OutcomeStatus
     key: str
     approval_id: str | None = None
+    error: str | None = None  # set when status is "failed" on this call
 
 
 def _no_hook(point: str) -> None:
@@ -146,7 +147,7 @@ class Outbox:
         self.ledger.append(
             job_id, EventKind.effect_failed, {"key": key, "error": error}, sim_time
         )
-        return Outcome(status="failed", key=key)
+        return Outcome(status="failed", key=key, error=error)
 
     def _call_world(self, action: Action, key: str) -> dict:
         if action.type == "send_email":

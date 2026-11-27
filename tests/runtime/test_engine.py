@@ -1068,3 +1068,42 @@ def test_two_consecutive_stopped_wakes_still_replay_decision(tmp_path):
     assert result.error is None
     assert len(result.awaiting) == 4
     assert len(env.events(job, EventKind.decision)) == 2  # the replayed one + a wait-only one
+
+
+# ---- final review -------------------------------------------------------------------
+
+
+def _bad_email(card):
+    """A send_email the gate accepts but the world cannot execute (no subject)."""
+    return {
+        "actions": [
+            {
+                "type": "send_email",
+                "step_id": "chase-bad",
+                "target": {"party_id": "V-VOLTA"},
+                "args": {"body": "Please send a date.", "about": ["S-262300-01"]},
+                "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                "confidence": 0.9,
+                "rationale": "late",
+            }
+        ]
+    }
+
+
+def test_permanent_effect_failure_escalates_and_is_not_retried_hourly(tmp_path):
+    env = Env(tmp_path, planner(_bad_email))
+    job = env.engine.start_job(GOAL)
+    (approval,) = env.engine.wake(job, "start").awaiting
+
+    assert env.engine.approve(approval).status == "failed"
+
+    # A failure that retrying cannot fix must not wake the job (and the planner) every
+    # hour forever; it goes to a human instead.
+    assert env.engine.next_wake_at(job) is None
+    reasons = [e.reason for e in env.engine.state(job).escalations]
+    assert reasons.count("effect_failed") == 1
+
+    env.engine.wake(job, "timer")  # re-proposed, fails again: escalated only once
+    reasons = [e.reason for e in env.engine.state(job).escalations]
+    assert reasons.count("effect_failed") == 1
+    assert env.outbound() == []
