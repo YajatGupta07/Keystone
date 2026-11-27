@@ -182,3 +182,29 @@ def test_escalate_everything_scores_low(tmp_path):
     )
     assert row.valid_json_rate == 1.0
     assert row.field_accuracy <= 0.25
+
+
+def test_expect_missing_a_scored_key_is_an_error_at_load(tmp_path):
+    import pytest
+
+    d = tmp_path / "bad"
+    d.mkdir()
+    bad = {**DECIDE_CASE, "expect": {"actions": []}}
+    (d / "x.json").write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="escalation_about"):
+        load_cases(d)
+    bad = {**EXTRACT_CASE, "expect": {"promised_date": None}}
+    (d / "x.json").write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="submittal_ids"):
+        load_cases(d)
+
+
+def test_api_key_reaches_the_provider_factory(tmp_path):
+    seen = []
+
+    def make(base_url, model, api_key):
+        seen.append(api_key)
+        return FakeProvider(lambda m: "x", model=model)
+
+    bench_models(["m"], write_cases(tmp_path), "u", make, api_key="k1")
+    assert seen == ["k1"]

@@ -89,11 +89,11 @@ def test_openai_compat_no_key_no_auth_header_and_missing_usage():
 def test_openai_compat_errors_become_unavailable_without_key():
     p = OpenAICompatProvider(
         "http://x.test/v1", "m", "topsecret",
-        transport=httpx.MockTransport(lambda r: httpx.Response(503, text="down")),
+        transport=httpx.MockTransport(lambda r: httpx.Response(500, text="down")),
     )
     with pytest.raises(LLMUnavailable) as e:
         p.complete(MSGS, {}, 0.0)
-    assert "503" in str(e.value) and "topsecret" not in str(e.value)
+    assert "500" in str(e.value) and "topsecret" not in str(e.value)
 
     def boom(request):
         raise httpx.ConnectError("refused")
@@ -246,3 +246,68 @@ def test_gateway_negative_max_repairs_is_a_value_error():
     with pytest.raises(ValueError, match="max_repairs"):
         Gateway(prov, "live", None, {}).complete_json("r", MSGS, Out, max_repairs=-1)
     assert prov.calls == []
+
+
+def _retrying(responses, sleeps, budget=300, key="topsecret"):
+    """A provider whose transport answers from `responses` (one per call) and whose sleep
+    records instead of sleeping."""
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return responses[min(len(calls), len(responses)) - 1]
+
+    p = OpenAICompatProvider(
+        "http://x.test/v1", "m", key, transport=httpx.MockTransport(handler),
+        max_retry_wait_s=budget, sleep=sleeps.append,
+    )  # fmt: skip
+    return p, calls
+
+
+OK = httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+
+def test_429_with_retry_after_waits_that_long_then_succeeds():
+    sleeps: list[float] = []
+    p, calls = _retrying([httpx.Response(429, headers={"retry-after": "7"}), OK], sleeps)
+    assert p.complete(MSGS, {}, 0.0).text == "{}"
+    assert sleeps == [7.0] and len(calls) == 2
+
+
+def test_503_without_retry_after_backs_off_exponentially_with_cap():
+    sleeps: list[float] = []
+    busy = httpx.Response(503)
+    p, _calls = _retrying([busy] * 8 + [OK], sleeps, budget=10_000)
+    p.complete(MSGS, {}, 0.0)
+    assert sleeps == [2, 4, 8, 16, 32, 60, 60, 60]
+
+
+def test_repeated_429_gives_up_after_the_budget():
+    sleeps: list[float] = []
+    p, calls = _retrying([httpx.Response(429)], sleeps, budget=10)
+    with pytest.raises(LLMUnavailable, match="rate limited") as e:
+        p.complete(MSGS, {}, 0.0)
+    assert sleeps == [2, 4]  # the next wait (8 s) would pass the 10 s budget
+    assert len(calls) == 3
+    assert "topsecret" not in str(e.value)
+
+
+def test_retry_after_longer_than_budget_gives_up_at_once():
+    sleeps: list[float] = []
+    p, calls = _retrying([httpx.Response(429, headers={"retry-after": "500"})], sleeps)
+    with pytest.raises(LLMUnavailable, match="rate limited"):
+        p.complete(MSGS, {}, 0.0)
+    assert sleeps == [] and len(calls) == 1
+
+
+def test_400_is_not_retried():
+    sleeps: list[float] = []
+    p, calls = _retrying([httpx.Response(400, text="bad request")], sleeps)
+    with pytest.raises(LLMUnavailable, match="400"):
+        p.complete(MSGS, {}, 0.0)
+    assert sleeps == [] and len(calls) == 1
+
+
+def test_make_provider_passes_retry_budget(monkeypatch):
+    cfg = ProviderConfig(kind="openai_compat", base_url="http://x", model="m", max_retry_wait_s=42)
+    assert make_provider(cfg).max_retry_wait_s == 42

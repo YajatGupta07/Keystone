@@ -173,7 +173,8 @@ def test_build_servers_builds_both_without_a_transport(tmp_path):
 def test_bench_models_prints_table_and_writes_json(tmp_path, monkeypatch):
     seen = {}
 
-    def fake_bench(models, cases_dir, base_url):
+    def fake_bench(models, cases_dir, base_url, **kw):
+        seen["api_key"] = kw.get("api_key")
         seen.update(models=models, base_url=base_url, cases=cases_dir)
         return [BenchRow(model=m, cases=20, valid_json_rate=0.95, field_accuracy=0.9,
                          p50_latency_ms=1234.0) for m in models]  # fmt: skip
@@ -194,7 +195,7 @@ def test_bench_models_exits_1_when_no_model_answers(tmp_path, monkeypatch):
     monkeypatch.setattr(
         cli.bench,
         "bench_models",
-        lambda models, cases_dir, base_url: [
+        lambda models, cases_dir, base_url, **kw: [
             BenchRow(model=m, cases=20, valid_json_rate=0.0, field_accuracy=0.0,
                      p50_latency_ms=0.0, unavailable=20) for m in models
         ],
@@ -208,3 +209,75 @@ def test_committed_bench_cases_exist():
     cases = sorted((REPO / "bench" / "prompts").glob("*.json"))
     kinds = [json.loads(p.read_text(encoding="utf-8"))["kind"] for p in cases]
     assert kinds.count("extract") == 10 and kinds.count("decide") == 10
+
+
+def test_run_with_groq_profile_and_no_key_exits_2_before_any_call(tmp_path, monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    def never(self, *args, **kwargs):
+        raise AssertionError("no call may be made without a key")
+
+    monkeypatch.setattr("keystone.llm.gateway.OpenAICompatProvider.complete", never)
+    result = runner.invoke(
+        app, ["run", "A3", "--profile", "groq", "--workdir", str(tmp_path / "w")]
+    )
+    assert result.exit_code == 2
+    assert "set GROQ_API_KEY" in result.output
+
+
+def test_run_with_groq_profile_and_key_reaches_the_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    seen = {}
+
+    def fake_complete(self, messages, schema, temperature):
+        seen["model"], seen["base_url"], seen["key"] = self.model, self.base_url, self.api_key
+        raise cli.LLMUnavailable("stop here")
+
+    monkeypatch.setattr("keystone.llm.gateway.OpenAICompatProvider.complete", fake_complete)
+    result = runner.invoke(
+        app, ["run", "A3", "--profile", "groq", "--workdir", str(tmp_path / "w")]
+    )
+    assert result.exit_code == 2 and NEEDS_KEY in result.output
+    assert seen == {
+        "model": "openai/gpt-oss-120b",
+        "base_url": "https://api.groq.com/openai/v1",
+        "key": "test-key",
+    }
+
+
+def test_replay_with_groq_profile_needs_no_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    result = runner.invoke(
+        app, ["run", "A3", "--profile", "groq", "--mode", "replay",
+              "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path, REAL_TOML))],
+    )  # fmt: skip
+    assert result.exit_code == 2 and NEEDS_KEY in result.output  # a replay miss, not a key error
+
+
+def test_unknown_profile_is_a_usage_error():
+    result = runner.invoke(app, ["run", "A3", "--profile", "nope"])
+    assert result.exit_code == 2 and "unknown profile" in result.output
+
+
+def test_bench_models_with_groq_profile(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_bench(models, cases_dir, base_url, **kw):
+        seen.update(models=models, base_url=base_url, api_key=kw.get("api_key"))
+        return [BenchRow(model=m, cases=20, valid_json_rate=1.0, field_accuracy=1.0,
+                         p50_latency_ms=1.0) for m in models]  # fmt: skip
+
+    monkeypatch.setattr(cli.bench, "bench_models", fake_bench)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    args = ["bench-models", "--profile", "groq", "--out-dir", str(tmp_path)]
+    missing = runner.invoke(app, args)
+    assert missing.exit_code == 2 and "set GROQ_API_KEY" in missing.output
+    assert seen == {}
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    ok = runner.invoke(app, args)
+    assert ok.exit_code == 0, ok.output
+    assert seen == {
+        "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+        "base_url": "https://api.groq.com/openai/v1",
+        "api_key": "test-key",
+    }

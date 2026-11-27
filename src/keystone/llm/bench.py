@@ -9,9 +9,12 @@ Each case is a JSON file in ``bench/prompts`` (all synthetic):
 
 ``{"kind": "decide", "name": ..., "card": "<state card>",
 "expect": {"actions": [["send_email", "V-VOLTA"], ...], "escalation_about": ["S-..."]}}``
-    The planner job. Scored on the SET of (action type, target id) being equal to the
-    expected set and every expected escalation subject appearing (as a substring) in some
-    escalation's ``about``.
+    The planner job. Correct only if the SET of (action type, target id) equals the expected
+    set AND the set of escalation subjects equals ``escalation_about`` exactly (see below).
+
+Every case must give all scored keys in ``expect`` (extract: promised_date, submittal_ids,
+suspicious_instruction; decide: actions, escalation_about): ``load_cases`` raises ValueError
+otherwise, since a missing key would be scored vacuously.
 
 Either kind may carry literal ``"messages"`` instead, to freeze the prompt.
 
@@ -66,11 +69,20 @@ class BenchRow(BaseModel):
     scores: dict[str, float] = {}
 
 
+_SCORED_KEYS = {
+    "extract": ("promised_date", "submittal_ids", "suspicious_instruction"),
+    "decide": ("actions", "escalation_about"),
+}
+
+
 def load_cases(cases_dir: Path) -> list[dict]:
     cases = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(Path(cases_dir).glob("*.json"))]
     for case in cases:
         if case.get("kind") not in ("extract", "decide"):
             raise ValueError(f"bench case {case.get('name')!r}: kind must be extract or decide")
+        missing = [k for k in _SCORED_KEYS[case["kind"]] if k not in case.get("expect", {})]
+        if missing:
+            raise ValueError(f"bench case {case.get('name')!r}: expect is missing {missing}")
     return cases
 
 
@@ -141,12 +153,13 @@ def bench_models(
     cases_dir: Path,
     base_url: str,
     provider_factory: ProviderFactory = OpenAICompatProvider,
+    api_key: str | None = None,
 ) -> list[BenchRow]:
     """Run every case against every model and return one row per model."""
     cases = load_cases(cases_dir)
     rows = []
     for model in models:
-        gateway = Gateway(provider_factory(base_url, model, None), "live", None, {})
+        gateway = Gateway(provider_factory(base_url, model, api_key), "live", None, {})
         valid, unavailable = 0, 0
         scores: dict[str, float] = {}
         latencies: list[float] = []

@@ -32,6 +32,8 @@ __all__ = [
 T = TypeVar("T", bound=BaseModel)
 
 PARAMS = {"temperature": 0.0, "seed": 0}
+_RETRY_STATUS = (429, 503)
+_BACKOFF_START, _BACKOFF_CAP = 2.0, 60.0
 
 
 class LLMUnavailable(Exception):
@@ -68,12 +70,40 @@ class OpenAICompatProvider:
         api_key: str | None,
         timeout: float = 300,
         transport: httpx.BaseTransport | None = None,
+        max_retry_wait_s: float = 300,
+        sleep: Callable[[float], None] = time.sleep,
     ):
+        self.max_retry_wait_s = max_retry_wait_s
+        self.sleep = sleep
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
         self.transport = transport
+
+    def _post_with_backoff(self, client: httpx.Client, body: dict, headers: dict) -> httpx.Response:
+        """POST, waiting out HTTP 429/503: the ``retry-after`` seconds if the server gives
+        them, else 2 s doubling to a 60 s cap, until ``max_retry_wait_s`` would be exceeded."""
+        waited, attempt = 0.0, 0
+        while True:
+            resp = client.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+            if resp.status_code not in _RETRY_STATUS:
+                return resp
+            wait = min(_BACKOFF_START * 2**attempt, _BACKOFF_CAP)
+            try:
+                hinted = float(resp.headers["retry-after"])
+                if hinted >= 0:
+                    wait = hinted
+            except (KeyError, ValueError):
+                pass
+            if waited + wait > self.max_retry_wait_s:
+                raise LLMUnavailable(
+                    f"rate limited: HTTP {resp.status_code} still returned after "
+                    f"waiting {waited:.0f}s"
+                )
+            self.sleep(wait)
+            waited += wait
+            attempt += 1
 
     def complete(self, messages: list[dict], schema: dict, temperature: float) -> RawCompletion:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
@@ -89,7 +119,7 @@ class OpenAICompatProvider:
         }
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
-                resp = client.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+                resp = self._post_with_backoff(client, body, headers)
             if not resp.is_success:
                 raise LLMUnavailable(f"provider returned HTTP {resp.status_code}")
             data = resp.json()
@@ -125,7 +155,9 @@ def make_provider(cfg: ProviderConfig, responder: Callable[[list[dict]], str] | 
             raise ValueError("kind 'fake' requires a responder")
         return FakeProvider(responder, model=cfg.model)
     key = os.environ.get(cfg.api_key_env) if cfg.api_key_env else None
-    return OpenAICompatProvider(cfg.base_url, cfg.model, key or None)
+    return OpenAICompatProvider(
+        cfg.base_url, cfg.model, key or None, max_retry_wait_s=cfg.max_retry_wait_s
+    )
 
 
 @dataclass(frozen=True)

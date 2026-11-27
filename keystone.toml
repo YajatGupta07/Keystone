@@ -8,6 +8,23 @@ kind = "openai_compat"
 base_url = "http://localhost:11434/v1"
 model = "qwen3:8b"
 
+# Hosted alternative: Groq free tier (30 RPM, 8K TPM per model). Use it with
+#   export GROQ_API_KEY=...   (never put the key in this file)
+#   keystone run A3 --profile groq        (or KEYSTONE_PROFILE=groq)
+# which is the built-in profile equivalent to:
+#
+# [llm.planner]
+# kind = "openai_compat"
+# base_url = "https://api.groq.com/openai/v1"
+# model = "openai/gpt-oss-120b"
+# api_key_env = "GROQ_API_KEY"
+#
+# [llm.extractor]
+# kind = "openai_compat"
+# base_url = "https://api.groq.com/openai/v1"
+# model = "openai/gpt-oss-20b"
+# api_key_env = "GROQ_API_KEY"
+
 # Per-model prices; add entries as "model" = { input_per_mtok, output_per_mtok, source (URL) }.
 [pricing]
 

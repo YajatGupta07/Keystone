@@ -1,5 +1,6 @@
 """Typed configuration loaded from keystone.toml."""
 
+import os
 import tomllib
 from pathlib import Path
 from typing import Literal
@@ -15,6 +16,7 @@ class ProviderConfig(BaseModel):
     base_url: str
     model: str
     api_key_env: str | None = None
+    max_retry_wait_s: float = 300  # total time to wait out HTTP 429/503 before giving up
 
 
 class LLMConfig(BaseModel):
@@ -40,13 +42,45 @@ class Config(BaseModel):
     paths: PathsConfig = Field(default_factory=PathsConfig)
 
 
+PROFILE_ENV = "KEYSTONE_PROFILE"
+
+# Named model profiles. ``load_config(profile=...)`` (or KEYSTONE_PROFILE) replaces the
+# planner and extractor providers; everything else in keystone.toml stays.
+PROFILES: dict[str, dict[str, dict]] = {
+    "groq": {  # free tier: 30 requests/min and 8K tokens/min per model
+        "planner": {
+            "kind": "openai_compat",
+            "base_url": "https://api.groq.com/openai/v1",
+            "model": "openai/gpt-oss-120b",
+            "api_key_env": "GROQ_API_KEY",
+        },
+        "extractor": {
+            "kind": "openai_compat",
+            "base_url": "https://api.groq.com/openai/v1",
+            "model": "openai/gpt-oss-20b",
+            "api_key_env": "GROQ_API_KEY",
+        },
+    },
+}
+
+
 def _default_path() -> Path:
     cwd_file = Path.cwd() / DEFAULT_CONFIG_NAME
     return cwd_file if cwd_file.exists() else _REPO_ROOT / DEFAULT_CONFIG_NAME
 
 
-def load_config(path: Path | None = None) -> Config:
-    """Load config from `path`, or keystone.toml in the cwd (falling back to the repo root)."""
+def load_config(path: Path | None = None, profile: str | None = None) -> Config:
+    """Load config from `path`, or keystone.toml in the cwd (falling back to the repo root).
+
+    `profile` (default: the KEYSTONE_PROFILE environment variable, if set) names an entry of
+    ``PROFILES`` whose planner/extractor replace the file's; unknown names raise ValueError.
+    """
     path = Path(path) if path is not None else _default_path()
     with path.open("rb") as f:
-        return Config.model_validate(tomllib.load(f))
+        data = tomllib.load(f)
+    profile = profile or os.environ.get(PROFILE_ENV) or None
+    if profile is not None:
+        if profile not in PROFILES:
+            raise ValueError(f"unknown profile {profile!r}; known: {', '.join(PROFILES)}")
+        data["llm"] = PROFILES[profile]
+    return Config.model_validate(data)

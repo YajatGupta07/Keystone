@@ -28,6 +28,7 @@ keystone server and read results from its trail and report.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
@@ -35,7 +36,7 @@ from typing import Annotated
 import typer
 from mcp.server import MCPServer
 
-from keystone.config import load_config
+from keystone.config import PROFILE_ENV, Config, load_config
 from keystone.harness.runner import RunResult, run_scenario
 from keystone.harness.simulation import REPO_ROOT, CrashHook
 from keystone.host import Host, Mode, build_gateways, find_scenario
@@ -54,6 +55,26 @@ DEFAULT_BASE_URL = "http://localhost:11434/v1"
 ModeOpt = Annotated[Mode, typer.Option(help="live: call the model; record: call and save to the "
                                        "cassette; replay: serve calls from the cassette.")]
 ConfigOpt = Annotated[Path | None, typer.Option(help="Path to keystone.toml.")]
+ProfileOpt = Annotated[
+    str | None,
+    typer.Option(help="Model profile, e.g. groq (default: $KEYSTONE_PROFILE, else keystone.toml)."),
+]
+
+
+def _load(config: Path | None, profile: str | None, mode: str = "live") -> Config:
+    """Load the config; exit 2 up front if a provider's key variable is unset (no call is made).
+    Replay needs no key."""
+    try:
+        cfg = load_config(config, profile)
+    except ValueError as e:
+        raise typer.BadParameter(str(e), param_hint="--profile") from e
+    if mode != "replay":
+        for provider in (cfg.llm.planner, cfg.llm.extractor):
+            var = provider.api_key_env
+            if provider.kind == "openai_compat" and var and not os.environ.get(var):
+                typer.echo(f"{provider.model} needs an API key: set {var}", err=True)
+                raise typer.Exit(2)
+    return cfg
 
 
 def _summary(scenario_id: str, mode: str, result: RunResult) -> list[str]:
@@ -93,6 +114,7 @@ def run(
         Path | None, typer.Option(help="Run directory (default runs/<scenario id>).")
     ] = None,
     config: ConfigOpt = None,
+    profile: ProfileOpt = None,
 ) -> None:
     """Run a scenario to its end on the virtual clock and grade it."""
     try:
@@ -100,7 +122,7 @@ def run(
         scenario = find_scenario(REPO_ROOT, scenario_id)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
-    cfg = load_config(config)
+    cfg = _load(config, profile, mode)
     run_dir = workdir if workdir is not None else Path("runs") / scenario.id
     run_dir.mkdir(parents=True, exist_ok=True)
     _remove_run_files(run_dir)
@@ -128,9 +150,9 @@ def run(
 
 
 @app.command()
-def demo(config: ConfigOpt = None) -> None:
+def demo(config: ConfigOpt = None, profile: ProfileOpt = None) -> None:
     """Run the scripted demo: A3-late-submittals replayed from its cassette."""
-    run(DEMO_SCENARIO, mode="replay", crash_at=None, workdir=None, config=config)
+    run(DEMO_SCENARIO, mode="replay", crash_at=None, workdir=None, config=config, profile=profile)
 
 
 def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer]:
@@ -141,8 +163,8 @@ def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer
     }
 
 
-def _host(config: Path | None, mode: Mode) -> Host:
-    return Host(load_config(config), Path("runs") / "serve", mode, repo_root=REPO_ROOT)
+def _host(config: Path | None, mode: Mode, profile: str | None = None) -> Host:
+    return Host(_load(config, profile, mode), Path("runs") / "serve", mode, repo_root=REPO_ROOT)
 
 
 @app.command()
@@ -151,9 +173,10 @@ def serve(
     port: Annotated[int, typer.Option(help="Port for --http (bound to 127.0.0.1).")] = 8765,
     mode: ModeOpt = "live",
     config: ConfigOpt = None,
+    profile: ProfileOpt = None,
 ) -> None:
     """Serve the "keystone" MCP server (stdio by default). See the module docs for Claude Desktop."""
-    host = _host(config, mode)
+    host = _host(config, mode, profile)
     server = build_servers(host)["keystone"]
     try:
         if http:
@@ -192,8 +215,14 @@ def serve_world(
 
 @app.command("bench-models")
 def bench_models(
-    models: Annotated[str, typer.Option(help="Comma-separated model names.")],
-    base_url: Annotated[str, typer.Option(help="OpenAI-compatible endpoint.")] = DEFAULT_BASE_URL,
+    models: Annotated[
+        str | None, typer.Option(help="Comma-separated model names (default: the profile's).")
+    ] = None,
+    base_url: Annotated[
+        str | None, typer.Option(help="OpenAI-compatible endpoint (default: the profile's).")
+    ] = None,
+    profile: ProfileOpt = None,
+    config: ConfigOpt = None,
     cases: Annotated[
         Path, typer.Option(help="Directory of bench case JSON files.")
     ] = REPO_ROOT / "bench" / "prompts",
@@ -202,10 +231,20 @@ def bench_models(
     ),
 ) -> None:
     """Benchmark candidate models on extraction and decision cases."""
-    names = [m.strip() for m in models.split(",") if m.strip()]
+    api_key = None
+    if profile is not None or os.environ.get(PROFILE_ENV):
+        cfg = _load(config, profile)
+        planner = cfg.llm.planner
+        base_url = base_url or planner.base_url
+        if models is None:
+            models = ",".join(dict.fromkeys([planner.model, cfg.llm.extractor.model]))
+        if planner.api_key_env:
+            api_key = os.environ[planner.api_key_env]  # _load checked it is set
+    base_url = base_url or DEFAULT_BASE_URL
+    names = [m.strip() for m in (models or "").split(",") if m.strip()]
     if not names:
         raise typer.BadParameter("give at least one model", param_hint="--models")
-    rows = bench.bench_models(names, cases, base_url)
+    rows = bench.bench_models(names, cases, base_url, api_key=api_key)
     header = f"{'model':<24}{'cases':>6}{'valid_json':>12}{'accuracy':>10}{'p50_ms':>10}{'unavail':>9}"
     typer.echo(header)
     for r in rows:
