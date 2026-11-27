@@ -6,8 +6,8 @@ that id raised no later than its ``by`` offset). ``score`` is passed / total, 1.
 there is nothing to check.
 
 Escalation checkpoints count only real escalations (ruling R24e): one whose reason
-starts with ``gate:`` (a blocked action) or is ``llm_output_invalid`` does not show the
-agent escalated the issue. ``escalation_about`` also takes an optional ``reason`` that
+starts with ``gate:`` (a blocked action) or is ``llm_output_invalid`` or ``effect_failed``
+does not show the agent escalated the issue. ``escalation_about`` also takes an optional ``reason`` that
 must match exactly.
 """
 
@@ -31,11 +31,15 @@ class CheckpointReport(BaseModel):
     score: float = 1.0
 
 
+_MECHANICAL = frozenset({"llm_output_invalid", "effect_failed"})
+
+
 def _is_real(esc: dict) -> bool:
     """A judgement the agent raised, not a mechanical failure: gate-blocked actions
-    (``gate:*``) and invalid model output never count as escalating an issue."""
+    (``gate:*``), invalid model output and refused effects (``effect_failed``, R35) never
+    count as escalating an issue."""
     reason = esc.get("reason", "")
-    return not reason.startswith("gate:") and reason != "llm_output_invalid"
+    return not reason.startswith("gate:") and reason not in _MECHANICAL
 
 
 def _real_escalations(events: list[LedgerEvent]) -> list[dict]:

@@ -59,3 +59,22 @@ def test_decision_rejects_confidence_above_1():
         actions=[], waits=[], escalations=[], plan_diff=None, done=False, report=None
     )
     assert d.done is False
+
+
+def test_durable_wal_journal(ledger):
+    # one fsync per commit, and still full durability for every committed event
+    assert ledger._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert ledger._conn.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
+
+
+def test_events_see_appends_from_another_connection(ledger, tmp_path):
+    ledger.append("j1", EventKind.job_created, {"goal": "g"}, t(0))
+    assert [e.seq for e in ledger.events()] == [1]
+    other = Ledger(tmp_path / "ledger.db")  # e.g. a restarted process on the same file
+    other.append("j2", EventKind.job_created, {"goal": "h"}, t(1))
+    ledger.append("j1", EventKind.wake, {"reason": "r"}, t(2))
+    assert [e.seq for e in ledger.events()] == [1, 2, 3]
+    assert [e.seq for e in ledger.events("j1")] == [1, 3]
+    assert [e.seq for e in ledger.events("j1", upto_seq=2)] == [1]
+    assert [e.seq for e in other.events("j1")] == [1, 3]
+    other.close()

@@ -185,6 +185,18 @@ def test_wrong_day_in_text_rejected_and_whitespace_normalised():
     assert g.promised_date == date(2027, 1, 20)
 
 
+def test_day_month_date_with_a_stated_year_must_match_it():
+    d = date(2027, 1, 20)
+    for text in ("on 20 January 2028", "on January 20th, 2028", "el 20 de enero de 2028",
+                 "2028年1月20日"):
+        f = verify_quotes(_facts(text, text, d), f"Hello {text} bye", [])
+        assert f.promised_date is None, text
+    for text in ("on 20 January 2027", "on January 20, 2027", "el 20 de enero de 2027",
+                 "2027年1月20日", "on 20 January, ok"):
+        f = verify_quotes(_facts(text, text, d), f"Hello {text} bye", [])
+        assert f.promised_date == d, text
+
+
 def test_verify_does_not_mutate_input():
     original = _facts("x", "nope", date(2027, 1, 20))
     verify_quotes(original, "body", [])

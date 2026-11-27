@@ -66,6 +66,17 @@ class Cassette:
             return None
         return RawCompletion(entry["text"], entry["input_tokens"], entry["output_tokens"])
 
+    def _drop_torn_tail(self) -> None:
+        """Cut a torn final write (no trailing newline) before appending, so the next entry
+        starts on its own line instead of being glued to the garbage (which would then sit
+        mid-file and make every later read raise ``CassetteCorrupt``)."""
+        if not self.path.exists():
+            return
+        with self.path.open("rb+") as f:
+            data = f.read()
+            if data and not data.endswith(b"\n"):
+                f.truncate(data.rfind(b"\n") + 1)
+
     def put(self, key: str, rc: RawCompletion, latency_ms: float = 0.0) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(
@@ -78,6 +89,7 @@ class Cassette:
             },
             ensure_ascii=False,
         )
+        self._drop_torn_tail()
         with self.path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
             f.flush()

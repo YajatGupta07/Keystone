@@ -47,6 +47,20 @@ def test_torn_trailing_line_is_skipped(tmp_path: Path):
     assert c.get("k2") is None
 
 
+def test_put_after_torn_trailing_line_drops_the_torn_tail(tmp_path: Path):
+    path = tmp_path / "c.jsonl"
+    c = Cassette(path)
+    c.put("k", RawCompletion("text", 1, 2))
+    with path.open("a", encoding="utf-8") as f:
+        f.write('{"key": "k2", "te')  # a crash mid-append (record mode resumes after it)
+    c.put("k3", RawCompletion("three", None, None))
+    c.put("k4", RawCompletion("four", None, None))
+    assert c.get("k") == RawCompletion("text", 1, 2)
+    assert c.get("k3") == RawCompletion("three", None, None)
+    assert c.get("k4") == RawCompletion("four", None, None)
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 3
+
+
 def test_malformed_middle_line_raises_corrupt(tmp_path: Path):
     import pytest
 

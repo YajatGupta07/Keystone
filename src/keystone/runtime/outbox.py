@@ -33,6 +33,7 @@ class Outcome(BaseModel):
     status: OutcomeStatus
     key: str
     approval_id: str | None = None
+    error: str | None = None  # set when status is "failed" on this call
 
 
 def _no_hook(point: str) -> None:
@@ -146,7 +147,7 @@ class Outbox:
         self.ledger.append(
             job_id, EventKind.effect_failed, {"key": key, "error": error}, sim_time
         )
-        return Outcome(status="failed", key=key)
+        return Outcome(status="failed", key=key, error=error)
 
     def _call_world(self, action: Action, key: str) -> dict:
         if action.type == "send_email":
@@ -169,4 +170,7 @@ class Outbox:
             return updated.model_dump(mode="json")
         if action.type == "read":
             return {"data": self.world.records_get(action.target["entity"], action.target["id"])}
-        return {}  # note: internal only, nothing in the world
+        if action.type == "note":
+            return {}  # internal only, nothing in the world
+        # An unknown type (Tier 2 by default) has no executor: never log it as done.
+        raise ValueError(f"no executor for action type {action.type!r}")

@@ -25,6 +25,7 @@ __all__ = [
     "extract_reply",
     "normalize_text",
     "quote_contains_date",
+    "quote_dates",
     "verify_quotes",
 ]
 
@@ -105,6 +106,30 @@ def normalize_text(text: str) -> str:
     return " ".join(text.split())
 
 
+_YEAR_AFTER = re.compile(r",?\s*(?:de\s+|del\s+)?(\d{4})\b", re.IGNORECASE)
+_YEAR_BEFORE_JA = re.compile(r"(\d{4})年\s*$")
+
+
+def _day_month_matches(text: str, d: date) -> bool:
+    """A day-month form states d's month and day, and no other year next to it."""
+    for m in _DAY_FIRST.finditer(text):
+        if (_MONTHS[m.group(2).lower()], int(m.group(1))) == (d.month, d.day):
+            y = _YEAR_AFTER.match(text, m.end())
+            if y is None or int(y.group(1)) == d.year:
+                return True
+    for m in _MONTH_FIRST.finditer(text):
+        if (_MONTHS[m.group(1).lower()], int(m.group(2))) == (d.month, d.day):
+            y = _YEAR_AFTER.match(text, m.end())
+            if y is None or int(y.group(1)) == d.year:
+                return True
+    for m in _JA.finditer(text):
+        if (int(m.group(1)), int(m.group(2))) == (d.month, d.day):
+            y = _YEAR_BEFORE_JA.search(text, 0, m.start())
+            if y is None or int(y.group(1)) == d.year:
+                return True
+    return False
+
+
 def _month_days(text: str) -> set[tuple[int, int]]:
     out = {(_MONTHS[m.group(2).lower()], int(m.group(1))) for m in _DAY_FIRST.finditer(text)}
     out |= {(_MONTHS[m.group(1).lower()], int(m.group(2))) for m in _MONTH_FIRST.finditer(text)}
@@ -112,15 +137,24 @@ def _month_days(text: str) -> set[tuple[int, int]]:
     return out
 
 
+def quote_dates(text: str) -> set[tuple[int, int]]:
+    """(month, day) of every date `text` states, in any accepted form (to spot two dates)."""
+    out = _month_days(text)
+    out |= {(int(m.group(2)), int(m.group(3))) for m in _ISO.finditer(text)}
+    out |= {(int(m.group(2)), int(m.group(1))) for m in _SLASH.finditer(text)}
+    return out
+
+
 def quote_contains_date(text: str, d: date) -> bool:
-    """True if `text` states `d`. Day-month forms carry no year, so only month and day are compared."""
+    """True if `text` states `d`. A day-month form is compared on month and day, and on the
+    year too when one is written right next to it ("20 de enero de 2027", "2027年1月20日")."""
     for m in _ISO.finditer(text):
         if (int(m.group(1)), int(m.group(2)), int(m.group(3))) == (d.year, d.month, d.day):
             return True
     for m in _SLASH.finditer(text):
         if (int(m.group(3)), int(m.group(2)), int(m.group(1))) == (d.year, d.month, d.day):
             return True
-    return (d.month, d.day) in _month_days(text)
+    return _day_month_matches(text, d)
 
 
 def verify_quotes(facts: ReplyFacts, body: str, known_submittal_ids: list[str]) -> ReplyFacts:

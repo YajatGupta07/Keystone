@@ -32,7 +32,8 @@ model = "m"
 input_per_mtok = 1.5
 output_per_mtok = 3.0
 source = "https://example.com/pricing"
-"""
+""",
+        encoding="utf-8",
     )
     cfg = load_config(f)
     assert cfg.llm.planner.kind == "fake"

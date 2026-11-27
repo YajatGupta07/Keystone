@@ -64,6 +64,7 @@ from keystone.specialists.extract import (
     extract_reply,
     normalize_text,
     quote_contains_date,
+    quote_dates,
 )
 from keystone.world.models import Submittal
 from keystone.world.service import AGENT_ID, WorldService
@@ -79,6 +80,11 @@ _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
 _RECORD_ENTITIES = ("submittal", "party", "equipment", "message")
 _LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-owned
 _SETTLED = frozenset({"executed", "confirmed"})
+
+
+def _is_permanent_failure(outcome: Outcome) -> bool:
+    """The world refused the effect for a reason a retry cannot fix (not an outage)."""
+    return outcome.status == "failed" and outcome.error not in (None, "tool_unavailable")
 
 
 class WakeResult(BaseModel):
@@ -167,7 +173,15 @@ class Engine:
             self.ledger.append(
                 job_id, EventKind.approval_granted, {"approval_id": approval_id, "by": by}, now
             )
-        return self.outbox.execute_approved(job_id, record.key, now)
+        outcome = self.outbox.execute_approved(job_id, record.key, now)
+        if _is_permanent_failure(outcome):
+            esc = self._failure_escalation(record.action, outcome)
+            raised = {(e.about, e.reason) for e in self.state(job_id).escalations}
+            if (esc.about, esc.reason) not in raised:
+                self.ledger.append(
+                    job_id, EventKind.escalation, {"escalation": esc.model_dump(mode="json")}, now
+                )
+        return outcome
 
     def reject(self, approval_id: str, note: str) -> None:
         job_id, record = self._find_approval(approval_id)
@@ -187,8 +201,17 @@ class Engine:
             return None
         candidates = [w.until for w in state.waits]
         closed = self._closed(job_id)
+        # Only an outage is worth retrying on a timer; any other failure was escalated.
+        last_error = {
+            e.payload["key"]: e.payload["error"]
+            for e in events
+            if e.kind is EventKind.effect_failed
+        }
         retry = any(
-            i.status == "failed" and i.key not in closed for i in state.intents.values()
+            i.status == "failed"
+            and i.key not in closed
+            and last_error.get(i.key) == "tool_unavailable"
+            for i in state.intents.values()
         )
         # The latest wake stopped early: retry it in an hour. After three invalid planner
         # outputs in a row, stop retrying and wait for a human.
@@ -380,7 +403,9 @@ class Engine:
 
         if facts.promised_date is not None and facts.intent in _DATED_INTENTS:
             date_quotes = [q.text for q in facts.quotes if q.field == "promised_date"]
-            if len({d for t in date_quotes for d in _ISO_DATE.findall(t)}) >= 2:
+            iso_dates = {d for t in date_quotes for d in _ISO_DATE.findall(t)}
+            month_days = {d for t in date_quotes for d in quote_dates(normalize_text(t))}
+            if len(iso_dates) >= 2 or len(month_days) >= 2:
                 escalate(
                     "ambiguous_dates",
                     f"Message {mid} states more than one date; which one is promised?",
@@ -402,7 +427,15 @@ class Engine:
             patch = {"status": "resubmit_promised", "promised_date": promised.isoformat()}
             rationale = "vendor promised date"
         elif facts.intent == "submitted":
-            quote = facts.quotes[0].text if facts.quotes else None
+            if not facts.quotes:  # every quote failed verification: nothing backs the claim
+                escalate(
+                    "low_confidence_extraction",
+                    f"{mid} reportedly says a submittal was submitted, but no quote could be "
+                    "verified; please confirm it",
+                    ["confirm", "ignore"],
+                )
+                return
+            quote = facts.quotes[0].text
             patch = {"status": "submitted"}
             rationale = "vendor reports the submittal submitted"
         else:
@@ -613,12 +646,28 @@ class Engine:
     def _key(job_id: str, action: Action) -> str:
         return idempotency_key(job_id, action.step_id, action.type, action.target, action.args)
 
+    @staticmethod
+    def _about(action: Action) -> str:
+        return str(action.target.get("party_id") or action.target.get("id") or action.step_id)
+
+    @classmethod
+    def _failure_escalation(cls, action: Action, outcome: Outcome) -> Escalation:
+        """A human must look at an action the world rejected for a reason retrying won't fix."""
+        return Escalation(
+            about=cls._about(action),
+            question=f"{action.type} (step {action.step_id}) failed with {outcome.error}; "
+            "revise or cancel it?",
+            options=["revise", "cancel"],
+            evidence=action.evidence,
+            confidence=1.0,
+            reason="effect_failed",
+        )
+
     def _block(self, ctx: _Wake, action: Action, reason: str) -> None:
-        about = action.target.get("party_id") or action.target.get("id") or action.step_id
         self._escalate(
             ctx,
             Escalation(
-                about=str(about),
+                about=self._about(action),
                 question=f"Proposed {action.type} (step {action.step_id}) was blocked "
                 f"by the gate: {reason}. Revise or cancel it?",
                 options=["revise", "cancel"],
@@ -637,6 +686,8 @@ class Engine:
         outcome = self.outbox.submit(ctx.job_id, action, result, ctx.now)
         if outcome.status == "executed":
             ctx.executed.append(outcome.key)
+        elif _is_permanent_failure(outcome):
+            self._escalate(ctx, self._failure_escalation(action, outcome))
 
     def _retry_outage_failures(self, ctx: _Wake) -> None:
         """Re-run intents whose last failure was a tool outage (after reconcile, so safe).

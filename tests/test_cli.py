@@ -289,7 +289,7 @@ def test_bench_models_bad_cases_dir_is_a_usage_error(tmp_path):
     (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
     broken = runner.invoke(app, ["bench-models", "--models", "m", "--cases", str(tmp_path)])
     assert broken.exit_code == 2 and "bad.json" in broken.output
-    (tmp_path / "bad.json").write_text('{"kind": "decide", "name": "x", "expect": {}}')
+    (tmp_path / "bad.json").write_text('{"kind": "decide", "name": "x", "expect": {}}', encoding="utf-8")
     partial = runner.invoke(app, ["bench-models", "--models", "m", "--cases", str(tmp_path)])
     assert partial.exit_code == 2 and "missing" in partial.output
 

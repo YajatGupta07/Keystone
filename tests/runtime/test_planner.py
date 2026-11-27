@@ -200,6 +200,16 @@ def test_plan_job_parses_plan():
     assert plan.steps[0].id == "s1" and rec.role == "planner"
 
 
+def test_plan_job_does_not_repeat_a_multiline_goal(world):
+    seen = []
+    plan_text = json.dumps({"steps": []})
+    gw = Gateway(FakeProvider(lambda m: seen.append(m) or plan_text), "live", None, {})
+    goal = "Chase late submittals\nand  report risk"  # e.g. typed into start_job over MCP
+    job = state().model_copy(update={"goal": goal, "plan": None})
+    plan_job(gw, goal, build_state_card(job, world, [], None))
+    assert seen[0][1]["content"].count("## GOAL") == 1
+
+
 def test_prompts_load_from_package():
     decide_md, plan_md = load_prompt("decide"), load_prompt("plan")
     assert "-2" in decide_md and "done=true" in decide_md and "party" in decide_md

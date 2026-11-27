@@ -241,7 +241,8 @@ def decide_messages(card: str) -> list[dict]:
 
 
 def plan_job(gateway: Gateway, goal: str, card: str) -> tuple[Plan, CallRecord]:
-    user = card if f"## GOAL\n{goal}" in card else f"## GOAL\n{_flat(goal, 500)}\n\n{card}"
+    goal_section = f"## GOAL\n{_flat(goal, 500)}"  # exactly as build_state_card renders it
+    user = card if goal_section in card else f"{goal_section}\n\n{card}"
     return gateway.complete_json("planner", _messages("plan", user), Plan)
 
 

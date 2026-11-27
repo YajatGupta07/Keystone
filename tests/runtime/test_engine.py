@@ -1068,3 +1068,87 @@ def test_two_consecutive_stopped_wakes_still_replay_decision(tmp_path):
     assert result.error is None
     assert len(result.awaiting) == 4
     assert len(env.events(job, EventKind.decision)) == 2  # the replayed one + a wait-only one
+
+
+# ---- final review -------------------------------------------------------------------
+
+
+def _bad_email(card):
+    """A send_email the gate accepts but the world cannot execute (no subject)."""
+    return {
+        "actions": [
+            {
+                "type": "send_email",
+                "step_id": "chase-bad",
+                "target": {"party_id": "V-VOLTA"},
+                "args": {"body": "Please send a date.", "about": ["S-262300-01"]},
+                "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                "confidence": 0.9,
+                "rationale": "late",
+            }
+        ]
+    }
+
+
+def test_permanent_effect_failure_escalates_and_is_not_retried_hourly(tmp_path):
+    env = Env(tmp_path, planner(_bad_email))
+    job = env.engine.start_job(GOAL)
+    (approval,) = env.engine.wake(job, "start").awaiting
+
+    assert env.engine.approve(approval).status == "failed"
+
+    # A failure that retrying cannot fix must not wake the job (and the planner) every
+    # hour forever; it goes to a human instead.
+    assert env.engine.next_wake_at(job) is None
+    reasons = [e.reason for e in env.engine.state(job).escalations]
+    assert reasons.count("effect_failed") == 1
+
+    env.engine.wake(job, "timer")  # re-proposed, fails again: escalated only once
+    reasons = [e.reason for e in env.engine.state(job).escalations]
+    assert reasons.count("effect_failed") == 1
+    assert env.outbound() == []
+
+
+def test_two_non_iso_dates_in_quote_escalate_as_ambiguous(tmp_path):
+    body = "Reenviaremos S-262300-01 el 20 de enero o el 27 de enero de 2027."
+    facts = {
+        **VOLTA_FACTS,
+        "submittal_ids": ["S-262300-01"],
+        "promised_date": "2027-01-20",
+        "quotes": [{"field": "promised_date", "text": "el 20 de enero o el 27 de enero"}],
+    }
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    msg = env.deliver("V-VOLTA", body)
+
+    result = env.engine.wake(job, "inbound")
+
+    assert result.executed == []
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert reasons == [(msg.id, "ambiguous_dates")]
+    assert env.submittal("S-262300-01")["status"] == "pending"
+
+
+def test_submitted_claim_needs_a_verified_quote(tmp_path):
+    submitted = {
+        **NO_INFO,
+        "submittal_ids": ["S-262300-01"],
+        "intent": "submitted",
+        "quotes": [{"field": "intent", "text": "we uploaded it yesterday"}],  # not in body
+    }
+    verified = {
+        **submitted,
+        "submittal_ids": ["S-262413-01"],
+        "quotes": [{"field": "intent", "text": "S-262413-01 was submitted today"}],
+    }
+    env = Env(tmp_path, planner(wait_only), extractor({"M-0001": submitted, "M-0002": verified}))
+    job = env.engine.start_job(GOAL)
+    m1 = env.deliver("V-VOLTA", "Thanks, S-262300-01 is in hand.", msg_id="M-0001")
+    env.deliver("V-VOLTA", "Hi, S-262413-01 was submitted today.", msg_id="M-0002")
+
+    env.engine.wake(job, "inbound")
+
+    assert env.submittal("S-262300-01")["status"] == "pending"  # unverified: not applied
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert reasons == [(m1.id, "low_confidence_extraction")]
+    assert env.submittal("S-262413-01")["status"] == "submitted"

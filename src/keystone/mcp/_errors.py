@@ -7,12 +7,16 @@ from collections.abc import Callable
 from mcp.server.mcpserver.exceptions import ToolError
 
 from keystone.harness.faults import ToolUnavailable
+from keystone.llm.cassette import CassetteCorrupt
 from keystone.llm.gateway import LLMUnavailable
 from keystone.world.service import UnknownParty
 
 # ValueError: bad input or wrong order of calls; KeyError: unknown id; ToolUnavailable:
-# an injected outage (retry later); LLMUnavailable (incl. ReplayMiss): no model answer.
-_CALLER_ERRORS = (ValueError, KeyError, UnknownParty, ToolUnavailable, LLMUnavailable)
+# an injected outage (retry later); LLMUnavailable (incl. ReplayMiss): no model answer;
+# CassetteCorrupt: the replay cassette is damaged (re-record it).
+_CALLER_ERRORS = (
+    ValueError, KeyError, UnknownParty, ToolUnavailable, LLMUnavailable, CassetteCorrupt
+)
 
 
 def tool_call[T](fn: Callable[[], T]) -> T:
