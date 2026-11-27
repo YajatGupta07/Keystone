@@ -60,7 +60,10 @@ class Outbox:
         if existing is not None:
             if existing.status in ("confirmed", "executed", "awaiting_approval", "rejected"):
                 return self._passive_outcome(existing)
-            # recorded / approved / failed: continue without a new intent event
+            # recorded / approved / failed: continue without a new intent event, and from
+            # here on act ONLY on the recorded action (what was shown for approval), never
+            # on the caller's copy, which may differ in fields the key ignores (body).
+            action = existing.action
         else:
             self.ledger.append(
                 job_id, EventKind.intent, {"key": key, "action": action.model_dump(mode="json")},

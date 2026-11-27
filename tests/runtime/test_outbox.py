@@ -267,3 +267,30 @@ def test_reconcile_leaves_waiting_and_note_intents(env):
     assert ob2.reconcile(JOB, T0) == []
     assert len(ledger2.events(JOB)) == n_events  # no empty reconcile event
     assert ob2.submit(JOB, n, gate(n, world2), T0).status == "executed"
+
+
+def test_resubmit_after_approval_sends_recorded_action(env):
+    ob, ledger, world = make(env)
+    a = act(args={"subject": "S", "body": "APPROVED BODY", "about": ["a"]})
+    out = ob.submit(JOB, a, gate(a, world), T0)
+    ledger.append(JOB, EventKind.approval_granted, {"approval_id": out.approval_id, "by": "pm"}, T0)
+    b = act(args={"subject": "S", "body": "UNAPPROVED DIFFERENT BODY", "about": ["a"]})
+    assert key_of(b) == out.key
+    assert ob.submit(JOB, b, gate(b, world), T0).status == "executed"
+    msgs = world.store.query("message")
+    assert [m["body"] for m in msgs] == ["APPROVED BODY"]
+    intent = next(e for e in ledger.events(JOB) if e.kind is EventKind.intent)
+    assert intent.payload["action"]["args"]["body"] == "APPROVED BODY"
+
+
+def test_submit_after_crash_after_execute_without_reconcile_no_resend(env):
+    ob, ledger, world = make(env, hook=crash_at("after_execute:send_email"))
+    a = act()
+    out = ob.submit(JOB, a, gate(a, world), T0)
+    ledger.append(JOB, EventKind.approval_granted, {"approval_id": out.approval_id, "by": "pm"}, T0)
+    with pytest.raises(SimulatedCrash):
+        ob.execute_approved(JOB, out.key, T0)
+    ob2, ledger2, world2 = make(env)
+    assert ob2.submit(JOB, a, gate(a, world2), T0).status == "executed"
+    assert len(world2.store.query("message")) == 1
+    assert fold(ledger2.events(JOB)).intents[out.key].status == "confirmed"
