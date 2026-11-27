@@ -64,6 +64,7 @@ from keystone.specialists.extract import (
     extract_reply,
     normalize_text,
     quote_contains_date,
+    quote_dates,
 )
 from keystone.world.models import Submittal
 from keystone.world.service import AGENT_ID, WorldService
@@ -402,7 +403,9 @@ class Engine:
 
         if facts.promised_date is not None and facts.intent in _DATED_INTENTS:
             date_quotes = [q.text for q in facts.quotes if q.field == "promised_date"]
-            if len({d for t in date_quotes for d in _ISO_DATE.findall(t)}) >= 2:
+            iso_dates = {d for t in date_quotes for d in _ISO_DATE.findall(t)}
+            month_days = {d for t in date_quotes for d in quote_dates(normalize_text(t))}
+            if len(iso_dates) >= 2 or len(month_days) >= 2:
                 escalate(
                     "ambiguous_dates",
                     f"Message {mid} states more than one date; which one is promised?",

@@ -25,6 +25,7 @@ __all__ = [
     "extract_reply",
     "normalize_text",
     "quote_contains_date",
+    "quote_dates",
     "verify_quotes",
 ]
 
@@ -109,6 +110,14 @@ def _month_days(text: str) -> set[tuple[int, int]]:
     out = {(_MONTHS[m.group(2).lower()], int(m.group(1))) for m in _DAY_FIRST.finditer(text)}
     out |= {(_MONTHS[m.group(1).lower()], int(m.group(2))) for m in _MONTH_FIRST.finditer(text)}
     out |= {(int(m.group(1)), int(m.group(2))) for m in _JA.finditer(text)}
+    return out
+
+
+def quote_dates(text: str) -> set[tuple[int, int]]:
+    """(month, day) of every date `text` states, in any accepted form (to spot two dates)."""
+    out = _month_days(text)
+    out |= {(int(m.group(2)), int(m.group(3))) for m in _ISO.finditer(text)}
+    out |= {(int(m.group(2)), int(m.group(1))) for m in _SLASH.finditer(text)}
     return out
 
 

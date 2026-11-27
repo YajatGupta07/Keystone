@@ -1107,3 +1107,23 @@ def test_permanent_effect_failure_escalates_and_is_not_retried_hourly(tmp_path):
     reasons = [e.reason for e in env.engine.state(job).escalations]
     assert reasons.count("effect_failed") == 1
     assert env.outbound() == []
+
+
+def test_two_non_iso_dates_in_quote_escalate_as_ambiguous(tmp_path):
+    body = "Reenviaremos S-262300-01 el 20 de enero o el 27 de enero de 2027."
+    facts = {
+        **VOLTA_FACTS,
+        "submittal_ids": ["S-262300-01"],
+        "promised_date": "2027-01-20",
+        "quotes": [{"field": "promised_date", "text": "el 20 de enero o el 27 de enero"}],
+    }
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    msg = env.deliver("V-VOLTA", body)
+
+    result = env.engine.wake(job, "inbound")
+
+    assert result.executed == []
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert reasons == [(msg.id, "ambiguous_dates")]
+    assert env.submittal("S-262300-01")["status"] == "pending"
