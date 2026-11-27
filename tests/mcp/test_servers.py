@@ -8,8 +8,11 @@ from mcp import Client
 from keystone.config import Config, LLMConfig, PathsConfig, ProviderConfig
 from keystone.harness.runner import grade
 from keystone.host import Host
+from keystone.llm.gateway import LLMUnavailable
 from keystone.mcp.keystone_server import build_keystone_server
 from keystone.mcp.world_server import build_world_server
+from keystone.testing import fake_policy
+from keystone.testing.fake_policy import a3_fake_responder
 
 REPO = Path(__file__).resolve().parents[2]
 KEYSTONE_TOOLS = {
@@ -26,18 +29,17 @@ KEYSTONE_TOOLS = {
     "sim_status",
     "sim_kill_and_restart",
 }
-WORLD_TOOLS = {
+WORLD_READ_TOOLS = {
     "mail_search",
     "mail_read",
-    "mail_send",
     "records_get",
     "records_query",
-    "records_update",
     "schedule_get",
     "contacts_get",
     "effects_lookup",
     "clock_now",
 }
+WORLD_WRITE_TOOLS = {"mail_send", "records_update"}
 
 
 def fake_config(tmp_path: Path) -> Config:
@@ -74,7 +76,7 @@ async def test_keystone_server_lists_tools(host):
 @pytest.mark.anyio
 async def test_world_server_lists_and_reads(host):
     async with Client(build_world_server(lambda: host.world)) as w:
-        assert {t.name for t in (await w.list_tools()).tools} == WORLD_TOOLS
+        assert {t.name for t in (await w.list_tools()).tools} == WORLD_READ_TOOLS
         async with Client(build_keystone_server(host)) as c:
             await call(c, "sim_load_scenario", {"scenario_id": "A3"})
             await call(c, "start_job")
@@ -105,6 +107,7 @@ async def test_mcp_flow_load_start_advance_approve(host):
         assert "A3" in (await call(c, "sim_list_scenarios"))["scenarios"]
         loaded = await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         assert loaded["scenario_id"] == "A3" and loaded["auto_approve"] is False
+        assert loaded["job_text"]
         job_id = (await call(c, "start_job"))["job_id"]
 
         approved = 0
@@ -181,28 +184,112 @@ async def test_mcp_errors_are_tool_errors(host):
 
 
 @pytest.mark.anyio
-async def test_auto_approve_scenario_runs_with_hours(host):
+async def test_world_server_is_read_only_by_default(host):
+    async with Client(build_world_server(lambda: host.world, allow_writes=True)) as w:
+        names = {t.name for t in (await w.list_tools()).tools}
+    assert names == WORLD_READ_TOOLS | WORLD_WRITE_TOOLS
+
+
+@pytest.mark.anyio
+async def test_sim_load_scenario_offers_no_auto_approve(host):
     async with Client(build_keystone_server(host)) as c:
-        await call(c, "sim_load_scenario", {"scenario_id": "A3", "auto_approve": True})
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+        assert "auto_approve" not in tools["sim_load_scenario"].input_schema["properties"]
+        loaded = await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        assert loaded["auto_approve"] is False
+
+
+@pytest.mark.anyio
+async def test_auto_approve_host_runs_with_hours(host):
+    host.load_scenario("A3", auto_approve=True)  # CLI/tests only, not an MCP option
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "start_job")
         status = await call(c, "sim_advance", {"hours": 2})
         assert status["sim_time"].startswith("2027-01-11T11:00")
         assert status["awaiting_approvals"] == []  # auto-approved at 11:00
+        assert status["stopped"] == "until"
         status = await call(c, "sim_advance", {"until_quiet": True})
         assert status["done"] is True
+        assert status["stopped"] == "finished"
 
 
-def test_host_replay_mode_uses_the_scenario_cassette(tmp_path):
-    h = Host(fake_config(tmp_path), tmp_path / "runs", mode="record", repo_root=REPO)
-    try:
-        h.load_scenario("A3")
-        h.start_job()
-        assert (tmp_path / "cassettes" / "A3" / "calls.jsonl").exists()
-    finally:
-        h.close()
-    replay = Host(fake_config(tmp_path), tmp_path / "runs", mode="replay", repo_root=REPO)
-    try:
-        replay.load_scenario("A3")
-        assert replay.start_job() == "J-0001"
-    finally:
-        replay.close()
+def flaky_responder(fail_on: set[int]):
+    calls = {"n": 0}
+
+    def responder(messages: list[dict]) -> str:
+        calls["n"] += 1
+        if calls["n"] in fail_on:
+            raise LLMUnavailable("model endpoint down")
+        return a3_fake_responder(messages)
+
+    return responder
+
+
+async def run_to_done(c: Client, max_rounds: int = 30) -> tuple[dict, int]:
+    """Advance/approve until done; return (final status, number of tool errors seen)."""
+    errors = 0
+    for _ in range(max_rounds):
+        result = await c.call_tool("sim_advance", {"until_quiet": True})
+        if result.is_error:
+            assert "LLMUnavailable" in result.content[0].text
+            errors += 1
+            continue
+        status = result.structured_content
+        if status["done"]:
+            return status, errors
+        assert status["stopped"] == "awaiting_human", status
+        for aid in status["awaiting_approvals"]:
+            await call(c, "approve", {"approval_id": aid})
+    raise AssertionError("job never finished")
+
+
+@pytest.mark.anyio
+async def test_llm_outage_on_start_job_is_retried(host, monkeypatch):
+    monkeypatch.setattr(fake_policy, "a3_fake_responder", flaky_responder({1}))
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        failed = await c.call_tool("start_job", {})
+        assert failed.is_error and "LLMUnavailable" in failed.content[0].text
+        status = await call(c, "sim_status")
+        assert status["job_id"] == "J-0001" and status["pending_timers"] == 1  # retry wake
+        final, errors = await run_to_done(c)
+        assert errors == 0 and final["stopped"] == "finished"
+        report = await call(c, "get_report")
+        assert report["at_risk"] == ["S-262300-01", "S-263213-01"]
+
+
+@pytest.mark.anyio
+async def test_llm_outage_during_sim_advance_is_retried(host, monkeypatch):
+    # calls 1-2 are the first wake's plan + decide; call 4 falls inside a later advance
+    monkeypatch.setattr(fake_policy, "a3_fake_responder", flaky_responder({4}))
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        await call(c, "start_job")
+        final, errors = await run_to_done(c)
+        assert errors == 1 and final["stopped"] == "finished"
+        report = await call(c, "get_report")
+        assert report["at_risk"] == ["S-262300-01", "S-263213-01"]
+    graded = grade(host.sim)
+    assert graded.invariants.violations == []
+
+
+def test_host_replay_never_calls_the_model(tmp_path, monkeypatch):
+    def full_run(mode: str) -> dict:
+        h = Host(fake_config(tmp_path), tmp_path / "runs", mode=mode, repo_root=REPO)
+        try:
+            h.load_scenario("A3", auto_approve=True)
+            h.start_job()
+            status = h.advance(until_quiet=True)
+            assert status["done"] is True
+            return h.report()
+        finally:
+            h.close()
+
+    recorded = full_run("record")
+    assert (tmp_path / "cassettes" / "A3" / "calls.jsonl").exists()
+
+    def never(messages: list[dict]) -> str:
+        raise AssertionError("replay must not call the provider")
+
+    monkeypatch.setattr(fake_policy, "a3_fake_responder", never)
+    assert full_run("replay") == recorded

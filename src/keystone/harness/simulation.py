@@ -38,7 +38,7 @@ from typing import Any
 from keystone.harness.clock import Timer, VirtualClock
 from keystone.harness.faults import FaultInjector, FaultRule, SimulatedCrash
 from keystone.harness.scenario import Scenario, parse_offset
-from keystone.llm.gateway import Gateway
+from keystone.llm.gateway import Gateway, LLMUnavailable
 from keystone.runtime.engine import Engine
 from keystone.runtime.gate import Gate
 from keystone.runtime.ledger import EventKind, Ledger
@@ -147,6 +147,7 @@ class Simulation:
         self.npc: NpcEngine | None = None
         self._restarts = 0
         self._job_id = ""
+        self.last_stop: str | None = None  # ``stopped`` of the latest step_until
         self._approvals_scheduled: set[str] = set()
         self._wake_times: set[datetime] = set()
 
@@ -251,6 +252,9 @@ class Simulation:
         except SimulatedCrash:
             self.restart()
             return  # the restart's own wake already scheduled the follow-ups
+        except LLMUnavailable:  # incl. ReplayMiss: the engine logged a wake_error
+            self._schedule_followups()  # ...so its 1h retry wake must still be scheduled
+            raise
         self._schedule_followups()
 
     def _schedule_followups(self) -> None:
@@ -321,8 +325,16 @@ class Simulation:
 
     def step_until(self, t: datetime | None = None, until_quiet: bool = False) -> dict:
         """Handle timers in order until ``t`` / the scenario end / the job is finished,
-        or (``until_quiet``) control passes to a human. Returns ``{sim_time, stopped}``,
-        ``stopped`` one of ``finished``, ``end``, ``until``, ``awaiting_approval``."""
+        or (``until_quiet``) control passes to a human. Returns ``{sim_time, stopped}``:
+
+        - ``finished``: the job is done and no NPC reply or auto-approval is to come;
+        - ``awaiting_human``: (until_quiet) approvals are pending and nothing else is due
+          now; the caller must approve or reject before time can move on;
+        - ``end``: the next timer lies beyond the scenario end;
+        - ``idle``: no timers left at all (nothing will happen by itself);
+        - ``until``: the next timer lies beyond ``t``.
+
+        ``LLMUnavailable`` propagates, with the engine's retry wake already scheduled."""
         self._require_job()
         stopped = ""
         for _ in range(MAX_ITERATIONS):
@@ -330,10 +342,13 @@ class Simulation:
                 stopped = "finished"
                 break
             if until_quiet and self._waiting_on_human():
-                stopped = "awaiting_approval"
+                stopped = "awaiting_human"
                 break
             at = self._clock.next_at()
-            if at is None or at > self.end:
+            if at is None:
+                stopped = "idle"
+                break
+            if at > self.end:
                 stopped = "end"
                 break
             if t is not None and at > t:
@@ -346,10 +361,11 @@ class Simulation:
                 self._call(lambda e, reason=reason: e.wake(self._job_id, reason))
         else:
             raise RuntimeError(f"scenario {self.scenario.id} did not settle in {MAX_ITERATIONS}")
-        if t is not None and stopped != "awaiting_approval":
+        if t is not None and stopped != "awaiting_human":
             target = min(t, self.end)
             if target > self._clock.now():
                 self._clock.advance_to(target)
+        self.last_stop = stopped
         return {"sim_time": self._clock.now(), "stopped": stopped}
 
     def _waiting_on_human(self) -> bool:

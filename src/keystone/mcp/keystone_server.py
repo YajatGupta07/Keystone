@@ -28,6 +28,7 @@ class SimStatus(BaseModel):
     escalations: int
     done: bool
     restarts: int
+    stopped: str | None = None  # why the latest sim_advance stopped
 
 
 class ScenarioList(BaseModel):
@@ -123,16 +124,12 @@ def build_keystone_server(host: Host) -> MCPServer:
         return ScenarioList(scenarios=tool_call(host.list_scenarios))
 
     @mcp.tool()
-    async def sim_load_scenario(
-        scenario_id: str, seed: int | None = None, auto_approve: bool = False
-    ) -> ScenarioLoaded:
+    async def sim_load_scenario(scenario_id: str, seed: int | None = None) -> ScenarioLoaded:
         """Load a scenario into a fresh simulated project, discarding any previous run.
-        Call this first. With auto_approve=false (default) YOU approve every Tier-2
-        action; true approves them automatically after the scenario's delay. seed is
-        recorded but unused (scenarios are fully scripted)."""
-        return ScenarioLoaded(
-            **tool_call(lambda: host.load_scenario(scenario_id, seed, auto_approve))
-        )
+        Call this first. Every Tier-2 action then waits for YOUR approve/reject (there
+        is no auto-approval over MCP). seed is recorded but unused (scenarios are fully
+        scripted)."""
+        return ScenarioLoaded(**tool_call(lambda: host.load_scenario(scenario_id, seed)))
 
     @mcp.tool()
     async def start_job(goal: str | None = None) -> JobStarted:
@@ -145,8 +142,14 @@ def build_keystone_server(host: Host) -> MCPServer:
     @mcp.tool()
     async def sim_advance(hours: float | None = None, until_quiet: bool = False) -> SimStatus:
         """Fast-forward simulated time. hours: move the clock that far. until_quiet: run
-        until Keystone needs a human (Tier-2 approvals awaiting) or is done. Neither: run
-        to the scenario end. Vendor replies, chases and escalations happen meanwhile."""
+        until Keystone needs a human or is done. Neither: run to the scenario end. Vendor
+        replies, chases and escalations happen meanwhile. The result's `stopped` says why
+        it stopped: "awaiting_human" (Tier-2 approvals are pending: call list_approvals
+        and approve or reject EACH before advancing again, or time will not move under
+        until_quiet), "finished" (job done), "end" (scenario end reached), "idle"
+        (nothing left to happen by itself) or "until" (the requested hours elapsed). A
+        model outage returns a tool error; the job retries in an hour of sim time, so
+        just call sim_advance again."""
         return SimStatus(**tool_call(lambda: host.advance(hours, until_quiet)))
 
     @mcp.tool()

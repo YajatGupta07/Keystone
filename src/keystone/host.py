@@ -32,7 +32,6 @@ from keystone.harness.simulation import REPO_ROOT, Simulation
 from keystone.llm.cassette import Cassette
 from keystone.llm.gateway import Gateway, make_provider
 from keystone.runtime.state import IntentRecord
-from keystone.testing.fake_policy import a3_fake_responder
 from keystone.world.service import WorldService
 
 __all__ = ["Host"]
@@ -108,7 +107,11 @@ class Host:
             cassette = Cassette(cassette_dir / scenario.id / "calls.jsonl")
 
         def gateway(cfg: ProviderConfig) -> Gateway:
-            responder = a3_fake_responder if cfg.kind == "fake" else None  # test-only
+            responder = None
+            if cfg.kind == "fake":  # test-only scripted policy, imported only when asked for
+                from keystone.testing import fake_policy
+
+                responder = fake_policy.a3_fake_responder
             provider = make_provider(cfg, responder=responder)
             return Gateway(provider, self.mode, cassette, self.config.pricing)
 
@@ -168,6 +171,7 @@ class Host:
             "escalations": len(state.escalations) if state else 0,
             "done": bool(state and state.status == "done"),
             "restarts": sim.restarts,
+            "stopped": sim.last_stop,
         }
 
     def job(self, job_id: str | None = None) -> dict:
