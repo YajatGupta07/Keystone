@@ -182,6 +182,24 @@ def test_world_errors_become_failed_with_class_name(env):
     assert ledger.events(JOB)[-1].payload["error"] == "ValueError"
 
 
+def test_approved_unknown_action_type_fails_instead_of_faking_success(env):
+    ob, ledger, world = make(env)
+    a = Action(
+        type="pay_invoice", step_id="p1", target={"party_id": "V-VOLTA"}, args={},
+        evidence=[EvidenceRef(kind="record", id=SUB)], confidence=0.9, rationale="r",
+    )
+    out = ob.submit(JOB, a, gate(a, world), T0)
+    assert out.status == "awaiting_approval"  # unknown types are Tier 2
+    ledger.append(JOB, EventKind.approval_granted, {"approval_id": out.approval_id, "by": "pm"}, T0)
+
+    done = ob.execute_approved(JOB, out.key, T0)
+
+    # nothing in the world can carry it out, so it must not be logged as executed
+    assert done.status == "failed" and done.error == "ValueError"
+    assert fold(ledger.events(JOB)).intents[out.key].status == "failed"
+    assert EventKind.effect_confirmed not in kinds(ledger)
+
+
 def test_reconcile_after_crash_after_execute_confirms_without_resend(env):
     ob, ledger, world = make(env, hook=crash_at("after_execute:send_email"))
     a = act()
