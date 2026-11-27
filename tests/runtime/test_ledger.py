@@ -59,3 +59,9 @@ def test_decision_rejects_confidence_above_1():
         actions=[], waits=[], escalations=[], plan_diff=None, done=False, report=None
     )
     assert d.done is False
+
+
+def test_durable_wal_journal(ledger):
+    # one fsync per commit, and still full durability for every committed event
+    assert ledger._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert ledger._conn.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL

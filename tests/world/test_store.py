@@ -204,3 +204,9 @@ def test_effect_recorded_lookup(store):
         store.append("effect_recorded", {"key": "k1", "kind": "email", "result": {}}, t(4))
     assert len(store.events()) == n
     assert store.effect("k1").result == {"msg": "m1"}
+
+
+def test_durable_wal_journal(store):
+    # one fsync per commit, and still full durability for every committed event
+    assert store._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert store._conn.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL

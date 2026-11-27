@@ -31,6 +31,13 @@ CREATE INDEX IF NOT EXISTS ledger_events_job ON ledger_events (branch_id, job_id
 """
 
 
+def _tune(conn: sqlite3.Connection) -> None:
+    """WAL journal: one fsync per commit instead of several, and readers never block the
+    writer. ``synchronous`` stays FULL, so every committed event survives a crash."""
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=FULL")
+
+
 class EventKind(StrEnum):
     job_created = "job_created"
     plan_proposed = "plan_proposed"
@@ -78,6 +85,7 @@ class Ledger:
         self.branch_id = branch_id
         # isolation_level=None: we issue BEGIN/COMMIT ourselves.
         self._conn = sqlite3.connect(self.db_path, isolation_level=None)
+        _tune(self._conn)
         self._conn.executescript(_SCHEMA)
 
     def close(self) -> None:
