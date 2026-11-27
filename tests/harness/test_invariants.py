@@ -225,6 +225,7 @@ def test_gate_or_invalid_output_escalations_do_not_satisfy_checkpoints(env):
 
     escalate("gate:engine_owned_field")  # the planner's illegal patch got blocked
     escalate("llm_output_invalid")
+    escalate("effect_failed")  # an approved action the world refused (R35)
     result = evaluate_checkpoints(scenario, store, ledger, JOB)
     assert result.passed == [] and len(result.failed) == 3  # incl. expected_escalation
 
