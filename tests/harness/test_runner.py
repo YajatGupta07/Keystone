@@ -120,13 +120,9 @@ def test_a3_crash_after_intent(clean, tmp_path):
     assert len(history) == 1  # applied exactly once after the restart
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="engine gap: after a crash after_intent of a Tier-2 action the intent stays "
-    "'recorded'; Engine._resubmit_latest_decision only resubmits actions with no intent, "
-    "so no approval is ever requested (see task-14-report.md)",
-)
 def test_a3_crash_after_intent_send_email(clean, tmp_path):
+    """Die right after the 2nd chase intent is recorded, before its approval is requested.
+    The restart wake must finish it (ruling R22): the same mail goes out, once."""
     _, clean_dir = clean
     result = run(tmp_path, crash_at="after_intent:send_email#2")
     assert result.restarts == 1

@@ -24,10 +24,19 @@ deterministic and decides ONLY from the text it is sent, exactly as a real model
 
   It never proposes an action whose step already has an OPEN INTENT.
 
-Deviation from the controller notes: chases are per vendor, not per submittal. The card's
-COMMS row shows a vendor's outbound count but only the ids of the *last* outbound message,
-so with one email per submittal (Volta has two) a stateless reader could not tell which
-submittals were already chased; one email per vendor keeps "chased?" readable from COMMS.
+Deviations from the Task 14 controller notes (accepted, ruling R23):
+
+1. Chases are per vendor, not per submittal. The card's COMMS row shows a vendor's
+   outbound count but only the ids of the *last* outbound message, so with one email per
+   submittal (Volta has two) a stateless reader could not tell which submittals were
+   already chased; one email per vendor keeps "chased?" readable from COMMS.
+2. Scope comes from the plan, not from today's ``days_late``. S-236426-01 is 3 days late on
+   day 0 but crosses 7 days on 2027-01-16; reading ``days_late > 7`` afresh on every card
+   would start chasing it mid-job and the job could never finish before the scenario end.
+   Decide uses the submittal ids the PLAN names (falling back to ``days_late > 7`` only
+   when the PLAN names none).
+3. An "open" intent is one in status recorded, awaiting_approval, approved or executed; a
+   rejected or failed intent does not block a step forever.
 """
 
 from __future__ import annotations

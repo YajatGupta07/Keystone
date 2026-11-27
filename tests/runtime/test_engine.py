@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from keystone.harness.clock import VirtualClock
-from keystone.harness.faults import FaultInjector, FaultRule
+from keystone.harness.faults import FaultInjector, FaultRule, SimulatedCrash
 from keystone.llm.cassette import Cassette
 from keystone.llm.gateway import FakeProvider, Gateway, ReplayMiss
 from keystone.runtime.engine import Engine, WakeResult
@@ -904,3 +904,87 @@ def test_normal_wake_does_not_resubmit_previous_decision(tmp_path):
 
     assert env.engine.wake(job, "timer").error is None
     assert gate.checked == ["chase-a"]  # the blocked action was not re-submitted
+
+
+# ---- crash recovery (ruling R22) ------------------------------------------------
+
+
+def crash_once(target):
+    fired = []
+
+    def hook(point):
+        if point == target and not fired:
+            fired.append(point)
+            raise SimulatedCrash(point)
+
+    return hook
+
+
+def restarted(env, tmp_path, planner_fn):
+    """A fresh process on the same files: new store, ledger, service, outbox and engine."""
+    env.store.close()
+    env.ledger.close()
+    store = WorldStore(tmp_path / "world.db")
+    ledger = Ledger(tmp_path / "ledger.db")
+    world = WorldService(store, env.clock)
+    engine = Engine(
+        ledger,
+        world,
+        Gateway(FakeProvider(planner_fn), "live", None, {}),
+        Gateway(FakeProvider(extractor({})), "live", None, {}),
+        env.clock,
+        Outbox(ledger, world),
+        Gate(),
+        T0.date(),
+    )
+    return engine, ledger, world
+
+
+def crash_after_first_intent(tmp_path):
+    """First wake proposes 4 chases; the process dies right after the 1st intent is logged.
+
+    Later decides only wait, as a model obeying "never re-propose an OPEN INTENT" would, so
+    only the engine can finish the half-done intent.
+    """
+    responder = planner(sequence(chase_late, wait_only))
+    env = Env(tmp_path, responder)
+    env.engine.outbox = Outbox(env.ledger, env.world, crash_once("after_intent:send_email"))
+    job = env.engine.start_job(GOAL)
+    with pytest.raises(SimulatedCrash):
+        env.engine.wake(job, "start")
+    intents = env.engine.state(job).intents
+    assert [i.status for i in intents.values()] == ["recorded"]
+    return env, job, responder, next(iter(intents))
+
+
+def test_crash_after_intent_resubmits_recorded_tier2_intent(tmp_path):
+    env, job, responder, key = crash_after_first_intent(tmp_path)
+    engine, ledger, world = restarted(env, tmp_path, responder)
+    ledger.append(job, EventKind.policy_eval, {"wake_error": "crash"}, T0)
+
+    result = engine.wake(job, "restart")
+
+    state = engine.state(job)
+    assert state.intents[key].status == "awaiting_approval"
+    assert len(result.awaiting) == 4  # the recorded one plus the 3 never submitted
+    assert sum(e.kind is EventKind.intent for e in ledger.events(job)) == 4  # no re-record
+    engine.approve(state.intents[key].approval_id)
+    engine.wake(job, "approval")
+    sent = [m for m in world.mail_search() if m.from_party == AGENT_ID]
+    assert len(sent) == 1
+
+
+def test_crash_resubmits_approved_intent_without_reapproval(tmp_path):
+    env, job, responder, key = crash_after_first_intent(tmp_path)
+    engine, ledger, world = restarted(env, tmp_path, responder)
+    # an approval that was granted before the process died, with no execution after it
+    ledger.append(job, EventKind.approval_requested, {"key": key, "approval_id": "AP-x"}, T0)
+    ledger.append(job, EventKind.approval_granted, {"approval_id": "AP-x", "by": "lee"}, T0)
+    ledger.append(job, EventKind.policy_eval, {"wake_error": "crash"}, T0)
+
+    engine.wake(job, "restart")
+
+    assert engine.state(job).intents[key].status == "confirmed"
+    assert sum(e.kind is EventKind.approval_requested for e in ledger.events(job)) == 4
+    sent = [m for m in world.mail_search() if m.from_party == AGENT_ID]
+    assert len(sent) == 1

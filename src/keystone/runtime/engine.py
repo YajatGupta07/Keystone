@@ -542,7 +542,9 @@ class Engine:
 
     def _resubmit_latest_decision(self, ctx: _Wake) -> None:
         """After a wake that stopped early, submit its decision's actions that never got an
-        intent. After a normal wake there is nothing to finish (blocked actions stay blocked).
+        intent, or whose intent is still "recorded" or "approved" (the outbox continues those
+        without a new intent event). After a normal wake there is nothing to finish (blocked
+        actions stay blocked).
         """
         events = self.ledger.events(ctx.job_id)
         errors = self._wake_errors(events)  # the last entry is this wake
@@ -558,7 +560,10 @@ class Engine:
         for raw in latest.payload["decision"].get("actions", []):
             action = Action.model_validate(raw)
             key = self._key(ctx.job_id, action)
-            if key not in intents:
+            # Also finish intents the dead wake left half-done (ruling R22): a "recorded"
+            # Tier-2 intent never got its approval request, and an "approved" one never ran.
+            # Reconcile already ran, so an approved intent whose effect exists is confirmed.
+            if key not in intents or intents[key].status in ("recorded", "approved"):
                 self._submit_proposed(ctx, action)
 
     @staticmethod
