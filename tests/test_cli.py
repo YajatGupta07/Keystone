@@ -34,7 +34,7 @@ REAL_TOML = FAKE_TOML.replace('"fake"', '"openai_compat"').replace(
 
 def write_config(tmp_path: Path, toml: str = FAKE_TOML) -> Path:
     path = tmp_path / "keystone.toml"
-    path.write_text(toml.format(cassettes=tmp_path / "cassettes"), encoding="utf-8")
+    path.write_text(toml.format(cassettes=(tmp_path / "cassettes").as_posix()), encoding="utf-8")
     return path
 
 
@@ -187,7 +187,7 @@ def test_bench_models_prints_table_and_writes_json(tmp_path, monkeypatch):
     assert seen["models"] == ["a:1b", "b:2b"] and seen["base_url"] == "http://x.test/v1"
     assert "a:1b" in result.output and "0.95" in result.output and "1234" in result.output
     (written,) = out.glob("*.json")
-    assert [r["model"] for r in json.loads(written.read_text())] == ["a:1b", "b:2b"]
+    assert [r["model"] for r in json.loads(written.read_text(encoding="utf-8"))] == ["a:1b", "b:2b"]
 
 
 def test_bench_models_exits_1_when_no_model_answers(tmp_path, monkeypatch):
@@ -206,5 +206,5 @@ def test_bench_models_exits_1_when_no_model_answers(tmp_path, monkeypatch):
 
 def test_committed_bench_cases_exist():
     cases = sorted((REPO / "bench" / "prompts").glob("*.json"))
-    kinds = [json.loads(p.read_text())["kind"] for p in cases]
+    kinds = [json.loads(p.read_text(encoding="utf-8"))["kind"] for p in cases]
     assert kinds.count("extract") == 10 and kinds.count("decide") == 10
