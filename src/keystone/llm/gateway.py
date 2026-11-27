@@ -1,0 +1,245 @@
+"""The single door every model call goes through.
+
+Forces schema-valid JSON (repairing at most twice), and records/replays calls via cassettes.
+"""
+
+import os
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal, Protocol, TypeVar
+
+import httpx
+from pydantic import BaseModel, ValidationError
+
+from keystone.config import Price, ProviderConfig
+from keystone.llm.cassette import Cassette, RawCompletion
+
+__all__ = [
+    "CallRecord",
+    "FakeProvider",
+    "Gateway",
+    "LLMOutputInvalid",
+    "LLMProvider",
+    "LLMUnavailable",
+    "OpenAICompatProvider",
+    "RawCompletion",
+    "ReplayMiss",
+    "make_provider",
+]
+
+T = TypeVar("T", bound=BaseModel)
+
+PARAMS = {"temperature": 0.0, "seed": 0}
+
+
+class LLMUnavailable(Exception):
+    """The provider could not be reached or returned an error."""
+
+
+class ReplayMiss(LLMUnavailable):
+    """Replay mode found no cassette entry for a request."""
+
+
+class LLMOutputInvalid(Exception):
+    """The model never produced schema-valid output within the repair budget."""
+
+    def __init__(self, last_text: str, errors: str):
+        super().__init__(f"LLM output invalid after repairs: {errors}")
+        self.last_text = last_text
+        self.errors = errors
+
+
+class LLMProvider(Protocol):
+    name: str
+    model: str
+
+    def complete(self, messages: list[dict], schema: dict, temperature: float) -> RawCompletion: ...
+
+
+class OpenAICompatProvider:
+    name = "openai_compat"
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        api_key: str | None,
+        timeout: float = 300,
+        transport: httpx.BaseTransport | None = None,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key
+        self.timeout = timeout
+        self.transport = transport
+
+    def complete(self, messages: list[dict], schema: dict, temperature: float) -> RawCompletion:
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "seed": 0,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "out", "schema": schema},
+            },
+        }
+        try:
+            with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
+                resp = client.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+            if not resp.is_success:
+                raise LLMUnavailable(f"provider returned HTTP {resp.status_code}")
+            data = resp.json()
+            text = data["choices"][0]["message"]["content"]
+        except LLMUnavailable:
+            raise
+        except httpx.HTTPError as e:
+            raise LLMUnavailable(f"provider request failed: {type(e).__name__}") from e
+        except (ValueError, KeyError, IndexError, TypeError) as e:
+            raise LLMUnavailable(f"malformed provider response: {type(e).__name__}") from e
+        usage = data.get("usage") or {}
+        return RawCompletion(text, usage.get("prompt_tokens"), usage.get("completion_tokens"))
+
+
+class FakeProvider:
+    """Deterministic provider for tests: `responder(messages)` returns the raw text."""
+
+    name = "fake"
+
+    def __init__(self, responder: Callable[[list[dict]], str], model: str = "fake"):
+        self.responder = responder
+        self.model = model
+
+    def complete(self, messages: list[dict], schema: dict, temperature: float) -> RawCompletion:
+        return RawCompletion(self.responder(messages), None, None)
+
+
+def make_provider(cfg: ProviderConfig, responder: Callable[[list[dict]], str] | None = None) -> LLMProvider:
+    if cfg.kind == "fake":
+        if responder is None:
+            raise ValueError("kind 'fake' requires a responder")
+        return FakeProvider(responder, model=cfg.model)
+    key = os.environ.get(cfg.api_key_env) if cfg.api_key_env else None
+    return OpenAICompatProvider(cfg.base_url, cfg.model, key or None)
+
+
+@dataclass(frozen=True)
+class CallRecord:
+    role: str
+    provider: str
+    model: str
+    input_tokens: int | None
+    output_tokens: int | None
+    latency_ms: float
+    cost_usd: float | None
+    cassette_hit: bool
+
+
+_THINK = re.compile(r"^<think>.*?</think>", re.DOTALL)
+_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
+
+
+def _clean(text: str) -> str:
+    text = text.strip()
+    text = _THINK.sub("", text).strip()
+    m = _FENCE.match(text)
+    if m:
+        text = m.group(1).strip()
+    return text
+
+
+def _sum(values: list[int | None]) -> int | None:
+    return None if any(v is None for v in values) else sum(values)  # type: ignore[arg-type]
+
+
+class Gateway:
+    def __init__(
+        self,
+        provider: LLMProvider,
+        mode: Literal["live", "record", "replay"],
+        cassette: Cassette | None,
+        pricing: dict[str, Price],
+    ):
+        if mode in ("record", "replay") and cassette is None:
+            raise ValueError(f"mode {mode!r} requires a cassette")
+        self.provider = provider
+        self.mode = mode
+        self.cassette = cassette
+        self.pricing = pricing
+
+    def _attempt(self, messages: list[dict], schema: dict) -> tuple[RawCompletion, float, bool, float | None]:
+        """One provider round. Returns (completion, latency_ms, cassette_hit, cost_usd)."""
+        completion: RawCompletion | None = None
+        latency_ms = 0.0
+        hit = False
+        key = None
+        if self.mode != "live":
+            assert self.cassette is not None
+            key = self.cassette.key(self.provider.name, self.provider.model, messages, schema, PARAMS)
+            entry = self.cassette.get_entry(key)
+            if entry is not None:
+                completion = RawCompletion(entry["text"], entry["input_tokens"], entry["output_tokens"])
+                latency_ms = float(entry["latency_ms"])
+                hit = True
+            elif self.mode == "replay":
+                raise ReplayMiss(f"no cassette entry for {self.provider.model} request {key[:12]}")
+        if completion is None:
+            start = time.perf_counter()
+            completion = self.provider.complete(messages, schema, PARAMS["temperature"])
+            latency_ms = (time.perf_counter() - start) * 1000
+            if self.mode == "record":
+                assert self.cassette is not None and key is not None
+                self.cassette.put(key, completion, latency_ms)
+        return completion, latency_ms, hit, self._cost(completion)
+
+    def _cost(self, rc: RawCompletion) -> float | None:
+        price = self.pricing.get(self.provider.model)
+        if price is None or rc.input_tokens is None or rc.output_tokens is None:
+            return None
+        return (rc.input_tokens * price.input_per_mtok + rc.output_tokens * price.output_per_mtok) / 1e6
+
+    def complete_json(
+        self, role: str, messages: list[dict], schema_model: type[T], max_repairs: int = 2
+    ) -> tuple[T, CallRecord]:
+        schema = schema_model.model_json_schema()
+        convo = list(messages)
+        completions: list[RawCompletion] = []
+        latencies: list[float] = []
+        hits: list[bool] = []
+        costs: list[float | None] = []
+        last_text, errors = "", ""
+        for _ in range(max_repairs + 1):
+            rc, latency, hit, cost = self._attempt(convo, schema)
+            completions.append(rc)
+            latencies.append(latency)
+            hits.append(hit)
+            costs.append(cost)
+            last_text = rc.text
+            try:
+                parsed = schema_model.model_validate_json(_clean(rc.text))
+            except ValidationError as e:
+                errors = "; ".join(f"{'.'.join(map(str, d['loc'])) or '<root>'}: {d['msg']}" for d in e.errors())
+            else:
+                record = CallRecord(
+                    role=role,
+                    provider=self.provider.name,
+                    model=self.provider.model,
+                    input_tokens=_sum([c.input_tokens for c in completions]),
+                    output_tokens=_sum([c.output_tokens for c in completions]),
+                    latency_ms=sum(latencies),
+                    cost_usd=None if any(c is None for c in costs) else sum(costs),  # type: ignore[arg-type]
+                    cassette_hit=all(hits),
+                )
+                return parsed, record
+            convo = convo + [
+                {"role": "assistant", "content": rc.text},
+                {
+                    "role": "user",
+                    "content": f"Your output did not match the schema: {errors}. "
+                    "Return only JSON matching the schema.",
+                },
+            ]
+        raise LLMOutputInvalid(last_text, errors)
