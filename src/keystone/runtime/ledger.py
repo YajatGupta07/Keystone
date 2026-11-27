@@ -1,0 +1,164 @@
+"""Append-only agent ledger backed by SQLite.
+
+The ledger is the agent's only memory; job state is a pure fold over it (see
+``state.fold``). One database file holds many branches; ``seq`` is numbered per
+branch from 1. ``wall_time`` is recorded for humans and never used for logic.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import UTC, date, datetime
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import BaseModel
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ledger_events (
+    branch_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    job_id TEXT NOT NULL,
+    sim_time TEXT NOT NULL,
+    wall_time TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    parent_seq INTEGER,
+    PRIMARY KEY (branch_id, seq)
+);
+CREATE INDEX IF NOT EXISTS ledger_events_job ON ledger_events (branch_id, job_id, seq);
+"""
+
+
+class EventKind(StrEnum):
+    job_created = "job_created"
+    plan_proposed = "plan_proposed"
+    plan_approved = "plan_approved"
+    plan_diff = "plan_diff"
+    wake = "wake"
+    observation = "observation"
+    decision = "decision"
+    intent = "intent"
+    approval_requested = "approval_requested"
+    approval_granted = "approval_granted"
+    approval_denied = "approval_denied"
+    effect_executed = "effect_executed"
+    effect_confirmed = "effect_confirmed"
+    effect_failed = "effect_failed"
+    reconcile = "reconcile"
+    specialist_call = "specialist_call"
+    escalation = "escalation"
+    report = "report"
+    memory_write = "memory_write"
+    policy_eval = "policy_eval"
+    restart = "restart"
+
+
+class LedgerEvent(BaseModel):
+    seq: int
+    branch_id: str
+    job_id: str
+    sim_time: datetime
+    wall_time: datetime
+    kind: EventKind
+    payload: dict
+    parent_seq: int | None = None
+
+
+def _json_default(value: object) -> str:
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    raise TypeError(f"{type(value).__name__} is not JSON serializable")
+
+
+class Ledger:
+    def __init__(self, db_path: Path, branch_id: str = "main") -> None:
+        self.db_path = Path(db_path)
+        self.branch_id = branch_id
+        # isolation_level=None: we issue BEGIN/COMMIT ourselves.
+        self._conn = sqlite3.connect(self.db_path, isolation_level=None)
+        self._conn.executescript(_SCHEMA)
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def append(
+        self,
+        job_id: str,
+        kind: EventKind,
+        payload: dict,
+        sim_time: datetime,
+        parent_seq: int | None = None,
+    ) -> int:
+        """Append one event and return its per-branch seq."""
+        kind = EventKind(kind)
+        payload_json = json.dumps(payload, default=_json_default, sort_keys=True)
+        wall = datetime.now(UTC).isoformat()
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            seq = self._conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM ledger_events WHERE branch_id = ?",
+                (self.branch_id,),
+            ).fetchone()[0]
+            self._conn.execute(
+                "INSERT INTO ledger_events (branch_id, seq, job_id, sim_time, wall_time, kind,"
+                " payload, parent_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    self.branch_id, seq, job_id, sim_time.isoformat(), wall, kind.value,
+                    payload_json, parent_seq,
+                ),
+            )
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        return seq
+
+    def events(self, job_id: str | None = None, upto_seq: int | None = None) -> list[LedgerEvent]:
+        sql = (
+            "SELECT seq, branch_id, job_id, sim_time, wall_time, kind, payload, parent_seq"
+            " FROM ledger_events WHERE branch_id = ?"
+        )
+        args: list = [self.branch_id]
+        if job_id is not None:
+            sql += " AND job_id = ?"
+            args.append(job_id)
+        if upto_seq is not None:
+            sql += " AND seq <= ?"
+            args.append(upto_seq)
+        rows = self._conn.execute(sql + " ORDER BY seq", args).fetchall()
+        return [
+            LedgerEvent(
+                seq=seq,
+                branch_id=branch,
+                job_id=job,
+                sim_time=datetime.fromisoformat(sim),
+                wall_time=datetime.fromisoformat(wall),
+                kind=EventKind(kind),
+                payload=json.loads(payload),
+                parent_seq=parent,
+            )
+            for seq, branch, job, sim, wall, kind, payload, parent in rows
+        ]
+
+    def fork(self, new_branch_id: str, upto_seq: int) -> Ledger:
+        """Copy events 1..upto_seq into a new branch (same seqs) and return its ledger."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            exists = self._conn.execute(
+                "SELECT 1 FROM ledger_events WHERE branch_id = ? LIMIT 1", (new_branch_id,)
+            ).fetchone()
+            if exists:
+                raise ValueError(f"branch {new_branch_id!r} already exists")
+            self._conn.execute(
+                "INSERT INTO ledger_events (branch_id, seq, job_id, sim_time, wall_time, kind,"
+                " payload, parent_seq) SELECT ?, seq, job_id, sim_time, wall_time, kind, payload,"
+                " parent_seq FROM ledger_events WHERE branch_id = ? AND seq <= ?",
+                (new_branch_id, self.branch_id, upto_seq),
+            )
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        return Ledger(self.db_path, branch_id=new_branch_id)
