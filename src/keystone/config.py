@@ -30,7 +30,7 @@ class Price(BaseModel):
 
 class PathsConfig(BaseModel):
     data_dir: Path = Path("data")
-    cassette_dir: Path = Path("tests/cassettes")
+    cassette_dir: Path = Path("cassettes")
     run_dir: Path = Path("runs")
 
 

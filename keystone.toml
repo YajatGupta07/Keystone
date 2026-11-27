@@ -13,5 +13,5 @@ model = "qwen3:8b"
 
 [paths]
 data_dir = "data"
-cassette_dir = "tests/cassettes"
+cassette_dir = "cassettes"
 run_dir = "runs"

@@ -40,6 +40,7 @@ from keystone.harness.runner import RunResult, run_scenario
 from keystone.harness.simulation import REPO_ROOT, CrashHook
 from keystone.host import Host, Mode, build_gateways, find_scenario
 from keystone.llm import bench
+from keystone.llm.cassette import CassetteCorrupt
 from keystone.llm.gateway import LLMUnavailable
 from keystone.mcp.keystone_server import build_keystone_server
 from keystone.mcp.world_server import build_world_server
@@ -113,8 +114,12 @@ def run(
             crash_at=crash_at,
             repo_root=REPO_ROOT,
         )
-    except LLMUnavailable:  # includes ReplayMiss
+    except LLMUnavailable as e:  # includes ReplayMiss
         typer.echo(NEEDS_KEY, err=True)
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    except CassetteCorrupt as e:
+        typer.echo(f"the cassette is damaged: {e}", err=True)
         raise typer.Exit(2) from None
     for line in _summary(scenario.id, mode, result):
         typer.echo(line)
@@ -212,3 +217,6 @@ def bench_models(
     path = out_dir / f"{datetime.now().strftime('%Y%m%dT%H%M%S')}.json"
     path.write_text(json.dumps([r.model_dump() for r in rows], indent=2) + "\n", encoding="utf-8")
     typer.echo(f"wrote {path}")
+    if all(r.unavailable == r.cases for r in rows):
+        typer.echo(f"warning: no model answered at {base_url}; is the server running?", err=True)
+        raise typer.Exit(1)

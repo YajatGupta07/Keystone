@@ -55,15 +55,38 @@ def test_cli_help_lists_commands_and_options():
         assert opt in bench_help
 
 
-def test_cli_replay_miss_exits_2(tmp_path):
+def test_cli_replay_miss_exits_2(tmp_path, monkeypatch):
+    def never(self, *args, **kwargs):
+        raise AssertionError("replay mode must not call the provider")
+
+    monkeypatch.setattr("keystone.llm.gateway.OpenAICompatProvider.complete", never)
     config = write_config(tmp_path, REAL_TOML)  # empty cassette dir, no network is reachable
     result = runner.invoke(
         app,
         ["run", "A3", "--mode", "replay", "--workdir", str(tmp_path / "w"), "--config", str(config)],
     )
     assert result.exit_code == 2
-    assert NEEDS_KEY in result.output
-    assert NEEDS_KEY == "this job needs a model key: set KEYSTONE_API_KEY or run with --mode live"
+    lines = result.output.splitlines()
+    assert lines[0] == "this job needs a model key: set KEYSTONE_API_KEY or run with --mode live"
+    assert NEEDS_KEY == lines[0]
+    assert "no cassette entry" in lines[1]  # the underlying cause
+
+
+def test_cli_corrupt_cassette_exits_2(tmp_path):
+    cassette = tmp_path / "cassettes" / "A3" / "calls.jsonl"
+    cassette.parent.mkdir(parents=True)
+    cassette.write_text('{"key": "a"}\nnot json\n{"key": "b"}\n', encoding="utf-8")
+    result = runner.invoke(
+        app,
+        ["run", "A3", "--mode", "replay", "--workdir", str(tmp_path / "w"),
+         "--config", str(write_config(tmp_path, REAL_TOML))],
+    )  # fmt: skip
+    assert result.exit_code == 2
+    assert "cassette is damaged" in result.output and "line 2" in result.output
+
+
+def test_default_cassette_dir_is_repo_root_cassettes():
+    assert load_config(REPO / "keystone.toml").paths.cassette_dir == Path("cassettes")
 
 
 def test_cli_demo_without_cassette_exits_2(tmp_path, monkeypatch):
@@ -165,6 +188,20 @@ def test_bench_models_prints_table_and_writes_json(tmp_path, monkeypatch):
     assert "a:1b" in result.output and "0.95" in result.output and "1234" in result.output
     (written,) = out.glob("*.json")
     assert [r["model"] for r in json.loads(written.read_text())] == ["a:1b", "b:2b"]
+
+
+def test_bench_models_exits_1_when_no_model_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        cli.bench,
+        "bench_models",
+        lambda models, cases_dir, base_url: [
+            BenchRow(model=m, cases=20, valid_json_rate=0.0, field_accuracy=0.0,
+                     p50_latency_ms=0.0, unavailable=20) for m in models
+        ],
+    )  # fmt: skip
+    result = runner.invoke(app, ["bench-models", "--models", "a", "--out-dir", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "no model answered" in result.output
 
 
 def test_committed_bench_cases_exist():

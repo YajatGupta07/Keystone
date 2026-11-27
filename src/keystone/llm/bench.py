@@ -16,15 +16,21 @@ Each case is a JSON file in ``bench/prompts`` (all synthetic):
 Either kind may carry literal ``"messages"`` instead, to freeze the prompt.
 
 ``valid_json_rate``: share of cases where the model produced schema-valid output within the
-gateway's repair loop. ``field_accuracy``: mean over ALL cases of the share of expected
-fields matched (a case with no valid output scores 0). ``p50_latency_ms``: median wall clock
-per case, repairs included. A provider error counts as invalid and is tallied in
-``unavailable`` so a down server is not mistaken for a bad model.
+gateway's repair loop. ``field_accuracy``: share of ALL cases answered exactly right. Scoring
+is all-or-nothing per case so empty or over-escalating output cannot earn partial credit:
+extract needs promised_date, submittal_ids and suspicious_instruction all equal; decide needs
+the set of (action type, target id) AND the set of escalation subjects equal (an empty
+expectation means the model must produce none). An escalation's subject is the submittal id it
+mentions, else its raw ``about`` text. ``p50_latency_ms``: median wall clock per case, repairs
+included, over cases the provider answered. A provider error counts as invalid and is tallied in
+``unavailable`` so a down server is not mistaken for a bad model. ``scores`` maps case name to
+its 0/1 score.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import statistics
 import time
 from collections.abc import Callable
@@ -57,6 +63,7 @@ class BenchRow(BaseModel):
     field_accuracy: float
     p50_latency_ms: float
     unavailable: int = 0
+    scores: dict[str, float] = {}
 
 
 def load_cases(cases_dir: Path) -> list[dict]:
@@ -91,11 +98,19 @@ def _score_extract(facts: ReplyFacts, expect: dict) -> float:
         checks.append(set(facts.submittal_ids) == set(expect["submittal_ids"]))
     if "suspicious_instruction" in expect:
         checks.append(facts.suspicious_instruction == expect["suspicious_instruction"])
-    return sum(checks) / len(checks) if checks else 1.0
+    return float(all(checks))
 
 
 def _target_id(target: dict) -> str | None:
     return target.get("party_id") or target.get("id")
+
+
+_SUBMITTAL_ID = re.compile(r"S-\d{6}-\d{2}")
+
+
+def _subject(about: str) -> str:
+    m = _SUBMITTAL_ID.search(about)
+    return m.group() if m else about.strip()
 
 
 def _score_decide(decision: Decision, expect: dict) -> float:
@@ -104,9 +119,9 @@ def _score_decide(decision: Decision, expect: dict) -> float:
         got = {(a.type, _target_id(a.target)) for a in decision.actions}
         checks.append(got == {(t, i) for t, i in expect["actions"]})
     if "escalation_about" in expect:
-        abouts = [e.about for e in decision.escalations]
-        checks.append(all(any(want in about for about in abouts) for want in expect["escalation_about"]))
-    return sum(checks) / len(checks) if checks else 1.0
+        got_about = {_subject(e.about) for e in decision.escalations}
+        checks.append(got_about == {_subject(a) for a in expect["escalation_about"]})
+    return float(all(checks))
 
 
 def _run_case(gateway: Gateway, case: dict) -> float:
@@ -133,28 +148,31 @@ def bench_models(
     for model in models:
         gateway = Gateway(provider_factory(base_url, model, None), "live", None, {})
         valid, unavailable = 0, 0
-        scores: list[float] = []
+        scores: dict[str, float] = {}
         latencies: list[float] = []
         for case in cases:
             start = time.perf_counter()
+            answered = True
             try:
                 score = _run_case(gateway, case)
                 valid += 1
             except LLMOutputInvalid:
                 score = 0.0
             except LLMUnavailable:
-                score, unavailable = 0.0, unavailable + 1
-            latencies.append((time.perf_counter() - start) * 1000)
-            scores.append(score)
+                score, answered, unavailable = 0.0, False, unavailable + 1
+            if answered:
+                latencies.append((time.perf_counter() - start) * 1000)
+            scores[case["name"]] = score
         n = len(cases)
         rows.append(
             BenchRow(
                 model=model,
                 cases=n,
                 valid_json_rate=valid / n if n else 0.0,
-                field_accuracy=sum(scores) / n if n else 0.0,
+                field_accuracy=sum(scores.values()) / n if n else 0.0,
                 p50_latency_ms=statistics.median(latencies) if latencies else 0.0,
                 unavailable=unavailable,
+                scores=scores,
             )
         )
     return rows
