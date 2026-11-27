@@ -50,3 +50,11 @@ Claude updates this after each research pass. Every entry lists:
 | invideo / Canva (already connected) | Demo video and deck | Phase 8 | Available |
 | Built-in browser + Claude in Chrome | UI checks for the mission-control dashboard | Phase 5 | Available, so a Playwright MCP isn't needed |
 | Serena MCP (symbol-level code navigation) | Cheaper navigation once the codebase is large | Later, if `src/` grows past ~10k lines | Not needed yet |
+
+## Research pass 2 (2026-11-28): see `research-pass-2.md`
+Top items merged into the plan:
+- **P1 (Yajat):** confirm the build-window rule by emailing hackathon@usekaya.ai. The official Rules page (read 2026-11-26) says Round 1 started Nov 9, but the Devpost header shows Nov 30–Dec 6, and another team has asked the same question. The team rule (2–4, no solo) is confirmed; the team includes harry.
+- **P1 (Phase 2):** harden the decision schema for small models. No empty-argument actions (wait/done/no_op carry a reason); prefer reject-and-retry over silent repair; report harness reliability as evidence (valid-JSON rate, repairs, escalations).
+- **P2 (demo):** a failure-first demo, a "known limits / what breaks first" panel, and a backup recording. Publish honesty metrics: false approvals = 0, fabricated citations = 0, escalation share, held-out lock. A competitor Track 03 repo already does this.
+- **P2 (Phase 3):** practitioner scenarios: receiving/damage claim (escalate, never decide), release-readiness gate with hold cost ("early is not ahead"), stale-status aging, approval-to-required-on-job gap, and a resubmittal-cycle term in CPM and Monte Carlo.
+- **P2:** Groq free-tier budget awareness: tokens/day tracking in the scorecard; tools always dispatched in code.
