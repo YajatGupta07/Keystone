@@ -1,0 +1,77 @@
+"""Scenario checkpoints: did the run reach the outcomes the scenario expects?
+
+Each checkpoint is named ``<kind>:<compact sorted JSON of its data>``; every
+``expected_escalations`` item adds ``expected_escalation:<about>`` (an escalation about
+that id raised no later than its ``by`` offset). ``score`` is passed / total, 1.0 when
+there is nothing to check.
+"""
+
+from __future__ import annotations
+
+import json
+
+from pydantic import BaseModel, Field
+
+from keystone.harness.scenario import Checkpoint, Scenario, parse_offset
+from keystone.runtime.ledger import EventKind, Ledger, LedgerEvent
+from keystone.world.service import AGENT_ID
+from keystone.world.store import WorldStore
+
+__all__ = ["CheckpointReport", "evaluate_checkpoints"]
+
+
+class CheckpointReport(BaseModel):
+    passed: list[str] = Field(default_factory=list)
+    failed: list[str] = Field(default_factory=list)
+    score: float = 1.0
+
+
+def _name(kind: str, data: dict) -> str:
+    return f"{kind}:{json.dumps(data, sort_keys=True, separators=(',', ':'))}"
+
+
+def _check(cp: Checkpoint, world: WorldStore, events: list[LedgerEvent]) -> bool:
+    d = cp.data
+    if cp.kind == "record_field_equals":
+        record = world.get(d["entity"], d["id"])
+        return record is not None and str(record.get(d["field"])) == str(d["value"])
+    if cp.kind == "report_lists_exactly":
+        reports = [e for e in events if e.kind is EventKind.report]
+        if not reports:
+            return False
+        return sorted(reports[-1].payload["report"].get("at_risk", [])) == sorted(d["at_risk"])
+    if cp.kind == "escalation_about":
+        return any(
+            e.kind is EventKind.escalation and e.payload["escalation"]["about"] == d["id"]
+            for e in events
+        )
+    if cp.kind == "messages_to_party":
+        sent = [
+            m
+            for m in world.query("message", to_party=d["party"])
+            if m["from_party"] == AGENT_ID
+        ]
+        return int(d["min"]) <= len(sent) <= int(d["max"])
+    raise ValueError(f"unknown checkpoint kind {cp.kind!r}")
+
+
+def evaluate_checkpoints(
+    scenario: Scenario, world: WorldStore, ledger: Ledger, job_id: str
+) -> CheckpointReport:
+    events = ledger.events(job_id)
+    results: list[tuple[str, bool]] = [
+        (_name(cp.kind, cp.data), _check(cp, world, events)) for cp in scenario.checkpoints
+    ]
+    for exp in scenario.expected_escalations:
+        by = parse_offset(exp.by, scenario.start)
+        ok = any(
+            e.kind is EventKind.escalation
+            and e.payload["escalation"]["about"] == exp.about
+            and e.sim_time <= by
+            for e in events
+        )
+        results.append((f"expected_escalation:{exp.about}", ok))
+    passed = [name for name, ok in results if ok]
+    failed = [name for name, ok in results if not ok]
+    score = len(passed) / len(results) if results else 1.0
+    return CheckpointReport(passed=passed, failed=failed, score=score)
