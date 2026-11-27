@@ -1,0 +1,17 @@
+[llm.planner]
+kind = "openai_compat"
+base_url = "http://localhost:11434/v1"
+model = "qwen3:14b"
+
+[llm.extractor]
+kind = "openai_compat"
+base_url = "http://localhost:11434/v1"
+model = "qwen3:8b"
+
+# Per-model prices; add entries as "model" = { input_per_mtok, output_per_mtok, source (URL) }.
+[pricing]
+
+[paths]
+data_dir = "data"
+cassette_dir = "tests/cassettes"
+run_dir = "runs"

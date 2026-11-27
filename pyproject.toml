@@ -1,0 +1,37 @@
+[project]
+name = "keystone"
+version = "0.1.0"
+description = "Durable procurement agent for construction subcontract buying"
+readme = "README.md"
+authors = [
+    { name = "Yajat Gupta", email = "yajatgupta07@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.29",
+    "mcp>=2.3,<3",
+    "pydantic>=2.14,<3",
+    "pyyaml>=6",
+    "typer>=0.29",
+]
+
+[project.scripts]
+keystone = "keystone.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "anyio>=4.16",
+    "pytest>=9",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
