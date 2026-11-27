@@ -184,6 +184,23 @@ async def test_mcp_errors_are_tool_errors(host):
 
 
 @pytest.mark.anyio
+async def test_damaged_cassette_is_a_readable_tool_error(tmp_path):
+    cassette = tmp_path / "cassettes" / "A3" / "calls.jsonl"
+    cassette.parent.mkdir(parents=True)
+    cassette.write_text('not json\n{"key": "k", "text": "x"}\n', encoding="utf-8")
+    h = Host(fake_config(tmp_path), tmp_path / "runs", mode="replay", repo_root=REPO)
+    try:
+        async with Client(build_keystone_server(h)) as c:
+            await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+            result = await c.call_tool("start_job", {})
+            assert result.is_error
+            assert "CassetteCorrupt" in result.content[0].text
+            assert "line 1" in result.content[0].text
+    finally:
+        h.close()
+
+
+@pytest.mark.anyio
 async def test_world_server_is_read_only_by_default(host):
     async with Client(build_world_server(lambda: host.world, allow_writes=True)) as w:
         names = {t.name for t in (await w.list_tools()).tools}
