@@ -83,6 +83,7 @@ class Ledger:
     def __init__(self, db_path: Path, branch_id: str = "main") -> None:
         self.db_path = Path(db_path)
         self.branch_id = branch_id
+        self._cache: list[LedgerEvent] = []  # every event read so far, in seq order
         # isolation_level=None: we issue BEGIN/COMMIT ourselves.
         self._conn = sqlite3.connect(self.db_path, isolation_level=None)
         _tune(self._conn)
@@ -124,19 +125,27 @@ class Ledger:
         return seq
 
     def events(self, job_id: str | None = None, upto_seq: int | None = None) -> list[LedgerEvent]:
-        sql = (
-            "SELECT seq, branch_id, job_id, sim_time, wall_time, kind, payload, parent_seq"
-            " FROM ledger_events WHERE branch_id = ?"
-        )
-        args: list = [self.branch_id]
-        if job_id is not None:
-            sql += " AND job_id = ?"
-            args.append(job_id)
-        if upto_seq is not None:
-            sql += " AND seq <= ?"
-            args.append(upto_seq)
-        rows = self._conn.execute(sql + " ORDER BY seq", args).fetchall()
+        """This branch's events in seq order, optionally one job's and/or up to a seq.
+
+        The log is append-only, so parsed events are cached and each call reads only the
+        rows appended since the last one (by any connection). Treat the returned events as
+        read-only: they are shared between calls.
+        """
+        self._read_new()
         return [
+            e
+            for e in self._cache
+            if (job_id is None or e.job_id == job_id) and (upto_seq is None or e.seq <= upto_seq)
+        ]
+
+    def _read_new(self) -> None:
+        last = self._cache[-1].seq if self._cache else 0
+        rows = self._conn.execute(
+            "SELECT seq, branch_id, job_id, sim_time, wall_time, kind, payload, parent_seq"
+            " FROM ledger_events WHERE branch_id = ? AND seq > ? ORDER BY seq",
+            (self.branch_id, last),
+        ).fetchall()
+        self._cache.extend(
             LedgerEvent(
                 seq=seq,
                 branch_id=branch,
@@ -148,7 +157,7 @@ class Ledger:
                 parent_seq=parent,
             )
             for seq, branch, job, sim, wall, kind, payload, parent in rows
-        ]
+        )
 
     def fork(self, new_branch_id: str, upto_seq: int) -> Ledger:
         """Copy events 1..upto_seq into a new branch (same seqs) and return its ledger."""
