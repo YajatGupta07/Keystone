@@ -427,7 +427,15 @@ class Engine:
             patch = {"status": "resubmit_promised", "promised_date": promised.isoformat()}
             rationale = "vendor promised date"
         elif facts.intent == "submitted":
-            quote = facts.quotes[0].text if facts.quotes else None
+            if not facts.quotes:  # every quote failed verification: nothing backs the claim
+                escalate(
+                    "low_confidence_extraction",
+                    f"{mid} reportedly says a submittal was submitted, but no quote could be "
+                    "verified; please confirm it",
+                    ["confirm", "ignore"],
+                )
+                return
+            quote = facts.quotes[0].text
             patch = {"status": "submitted"}
             rationale = "vendor reports the submittal submitted"
         else:

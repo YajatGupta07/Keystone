@@ -1127,3 +1127,28 @@ def test_two_non_iso_dates_in_quote_escalate_as_ambiguous(tmp_path):
     reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
     assert reasons == [(msg.id, "ambiguous_dates")]
     assert env.submittal("S-262300-01")["status"] == "pending"
+
+
+def test_submitted_claim_needs_a_verified_quote(tmp_path):
+    submitted = {
+        **NO_INFO,
+        "submittal_ids": ["S-262300-01"],
+        "intent": "submitted",
+        "quotes": [{"field": "intent", "text": "we uploaded it yesterday"}],  # not in body
+    }
+    verified = {
+        **submitted,
+        "submittal_ids": ["S-262413-01"],
+        "quotes": [{"field": "intent", "text": "S-262413-01 was submitted today"}],
+    }
+    env = Env(tmp_path, planner(wait_only), extractor({"M-0001": submitted, "M-0002": verified}))
+    job = env.engine.start_job(GOAL)
+    m1 = env.deliver("V-VOLTA", "Thanks, S-262300-01 is in hand.", msg_id="M-0001")
+    env.deliver("V-VOLTA", "Hi, S-262413-01 was submitted today.", msg_id="M-0002")
+
+    env.engine.wake(job, "inbound")
+
+    assert env.submittal("S-262300-01")["status"] == "pending"  # unverified: not applied
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert reasons == [(m1.id, "low_confidence_extraction")]
+    assert env.submittal("S-262413-01")["status"] == "submitted"
