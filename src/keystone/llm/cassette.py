@@ -14,6 +14,10 @@ class RawCompletion:
     output_tokens: int | None
 
 
+class CassetteCorrupt(Exception):
+    """A cassette has a malformed line that is not a torn final write."""
+
+
 class Cassette:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -35,17 +39,25 @@ class Cassette:
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     def get_entry(self, key: str) -> dict | None:
-        """First stored entry for `key`, or None."""
+        """First stored entry for `key`, or None.
+
+        A malformed LAST line is a torn write (a crash mid-append) and is skipped; a malformed
+        line anywhere else means the file is damaged and raises ``CassetteCorrupt``.
+        """
         if not self.path.exists():
             return None
         with self.path.open(encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
+            lines = [(n, line.strip()) for n, line in enumerate(f, 1) if line.strip()]
+        for index, (n, line) in enumerate(lines):
+            try:
                 entry = json.loads(line)
-                if entry["key"] == key:
-                    return entry
+                entry_key = entry["key"]
+            except (ValueError, KeyError, TypeError) as e:
+                if index == len(lines) - 1:
+                    continue
+                raise CassetteCorrupt(f"{self.path}: malformed cassette line {n}") from e
+            if entry_key == key:
+                return entry
         return None
 
     def get(self, key: str) -> RawCompletion | None:

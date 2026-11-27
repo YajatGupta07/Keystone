@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -204,3 +204,17 @@ def test_prompts_load_from_package():
     decide_md, plan_md = load_prompt("decide"), load_prompt("plan")
     assert "-2" in decide_md and "done=true" in decide_md and "party" in decide_md
     assert "3" in plan_md and "8" in plan_md
+
+
+def test_comms_counts_outbound_per_party_and_submittal(world):
+    world.mail_send("V-VOLTA", "S-262300-01", "Please update S-262300-01.", None, "k1")
+    world._clock.advance_to(T0 + timedelta(days=3))
+    world.mail_send(
+        "V-VOLTA", "Follow-up", "Again: S-262300-01 and S-262413-01.", None, "k2"
+    )
+    card = build_state_card(state(), world, [], None)
+    comms = card.split("## COMMS\n")[1].split("\n## ")[0].splitlines()
+    assert comms[0].startswith("V-VOLTA: outbound=2 last_outbound=2027-01-14T09:00:00")
+    assert comms[1] == "  S-262300-01: outbound=2 last_outbound=2027-01-14T09:00:00"
+    assert comms[2] == "  S-262413-01: outbound=1 last_outbound=2027-01-14T09:00:00"
+    assert len(comms) == 3

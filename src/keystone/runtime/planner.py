@@ -105,30 +105,41 @@ def _risk_lines(risk: list[RiskItem] | None) -> list[str]:
 
 
 def _comms_lines(world: WorldService, known_ids: list[str]) -> list[str]:
+    """One entry per party: the summary row, then one indented row per submittal the agent
+    has written to that party about (outbound count and time of the last one), so a model can
+    apply "at most 2 chases per item, at least 3 business days apart" without arithmetic."""
     by_party: dict[str, dict] = {}
     for m in world.mail_search():
         outbound = m.from_party == AGENT_ID
         info = by_party.setdefault(
             m.to_party if outbound else m.from_party,
-            {"out": 0, "last_out": None, "about": [], "last_in": None},
+            {"out": 0, "last_out": None, "about": [], "last_in": None, "items": {}},
         )
         if outbound:
             text = f"{m.subject} {m.body}"
             info["out"] += 1
             info["last_out"] = m.sent_at
             info["about"] = [s for s in known_ids if s in text]
+            for sid in info["about"]:
+                count, _ = info["items"].get(sid, (0, None))
+                info["items"][sid] = (count + 1, m.sent_at)
         else:
             info["last_in"] = m.sent_at
-    lines = []
+    entries = []
     for pid in sorted(by_party):
         i = by_party[pid]
         last_out = _iso(i["last_out"]) if i["last_out"] else "never"
         last_in = _iso(i["last_in"]) if i["last_in"] else "never"
-        lines.append(
+        head = (
             f"{pid}: outbound={i['out']} last_outbound={last_out} "
             f"about={','.join(i['about']) or 'none'} last_inbound={last_in}"
         )
-    return lines
+        rows = [head]
+        for sid in sorted(i["items"]):
+            count, last = i["items"][sid]
+            rows.append(f"  {sid}: outbound={count} last_outbound={_iso(last)}")
+        entries.append("\n".join(rows))
+    return entries
 
 
 def _record_lines(world: WorldService, now: datetime) -> tuple[list[str], list[str]]:

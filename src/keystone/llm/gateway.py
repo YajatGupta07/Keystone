@@ -94,6 +94,8 @@ class OpenAICompatProvider:
                 raise LLMUnavailable(f"provider returned HTTP {resp.status_code}")
             data = resp.json()
             text = data["choices"][0]["message"]["content"]
+            if not isinstance(text, str):
+                raise LLMUnavailable("empty model content")
         except LLMUnavailable:
             raise
         except httpx.HTTPError as e:
@@ -204,6 +206,8 @@ class Gateway:
     def complete_json(
         self, role: str, messages: list[dict], schema_model: type[T], max_repairs: int = 2
     ) -> tuple[T, CallRecord]:
+        if max_repairs < 0:
+            raise ValueError("max_repairs must be >= 0")
         schema = schema_model.model_json_schema()
         convo = list(messages)
         completions: list[RawCompletion] = []

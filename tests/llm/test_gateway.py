@@ -229,3 +229,20 @@ def test_fake_provider():
     p = FakeProvider(lambda m: '{"n": 1}')
     assert p.name == "fake" and p.model == "fake"
     assert p.complete(MSGS, {}, 0.0).text == '{"n": 1}'
+
+
+@pytest.mark.parametrize("content", [None, 42, ["x"]])
+def test_openai_compat_non_string_content_is_unavailable(content):
+    transport = httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+    )
+    p = OpenAICompatProvider("http://x.test/v1", "m", None, transport=transport)
+    with pytest.raises(LLMUnavailable, match="empty model content"):
+        p.complete(MSGS, {}, 0.0)
+
+
+def test_gateway_negative_max_repairs_is_a_value_error():
+    prov = Scripted('{"n": 1}')
+    with pytest.raises(ValueError, match="max_repairs"):
+        Gateway(prov, "live", None, {}).complete_json("r", MSGS, Out, max_repairs=-1)
+    assert prov.calls == []

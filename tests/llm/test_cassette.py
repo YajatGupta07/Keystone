@@ -35,3 +35,28 @@ def test_get_returns_first_entry_and_persists_across_instances(tmp_path: Path):
     c.put("k", RawCompletion("first", None, None), latency_ms=1.0)
     c.put("k", RawCompletion("second", None, None), latency_ms=2.0)
     assert Cassette(path).get("k") == RawCompletion("first", None, None)
+
+
+def test_torn_trailing_line_is_skipped(tmp_path: Path):
+    path = tmp_path / "c.jsonl"
+    c = Cassette(path)
+    c.put("k", RawCompletion("text", 1, 2))
+    with path.open("a", encoding="utf-8") as f:
+        f.write('{"key": "k2", "te')  # a crash mid-append: no newline, truncated JSON
+    assert c.get("k") == RawCompletion("text", 1, 2)
+    assert c.get("k2") is None
+
+
+def test_malformed_middle_line_raises_corrupt(tmp_path: Path):
+    import pytest
+
+    from keystone.llm.cassette import CassetteCorrupt
+
+    path = tmp_path / "c.jsonl"
+    c = Cassette(path)
+    c.put("a", RawCompletion("1", None, None))
+    with path.open("a", encoding="utf-8") as f:
+        f.write("not json\n")
+    c.put("b", RawCompletion("2", None, None))
+    with pytest.raises(CassetteCorrupt, match="line 2"):
+        c.get("b")
