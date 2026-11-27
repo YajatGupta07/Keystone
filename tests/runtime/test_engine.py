@@ -1051,3 +1051,20 @@ def test_dead_wake_before_its_decision_does_not_replay_an_older_one(tmp_path):
     engine, _, _ = restarted(env, tmp_path, responder, gate=gate)
     engine.wake(job, "restart")
     assert gate.checked == []  # the first wake's blocked action was not replayed
+
+
+def test_two_consecutive_stopped_wakes_still_replay_decision(tmp_path):
+    # contacts_get (the gate's recipient check) is down for two calls: the first wake logs
+    # its decision then stops on the 1st chase; the retry wake stops on its replay too.
+    faults = FaultInjector([FaultRule("contacts_get", T0, None, 2)])
+    env = Env(tmp_path, chase_then_wait(), faults=faults)
+    job = env.engine.start_job(GOAL)
+    assert env.engine.wake(job, "start").error == "tool_unavailable"
+    assert env.engine.wake(job, "timer").error == "tool_unavailable"
+    assert env.engine.state(job).intents == {}
+
+    result = env.engine.wake(job, "timer")  # the outage has cleared
+
+    assert result.error is None
+    assert len(result.awaiting) == 4
+    assert len(env.events(job, EventKind.decision)) == 2  # the replayed one + a wait-only one

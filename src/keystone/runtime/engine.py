@@ -463,6 +463,21 @@ class Engine:
                     errors[-1] = None
         return errors
 
+    @staticmethod
+    def _last_finished_wake_end(events: list) -> int:
+        """Seq of the ``wake_end`` of the most recent wake that finished (no ``wake_error``);
+        0 if none has. The wake in progress has no ``wake_end`` yet, so it never counts."""
+        last, errored = 0, False
+        for e in events:
+            if e.kind is EventKind.wake:
+                errored = False
+            elif e.kind is EventKind.policy_eval:
+                if "wake_error" in e.payload:
+                    errored = True
+                elif e.payload.get("wake_end") and not errored:
+                    last = e.seq
+        return last
+
     def _mark_wake_error(self, ctx: _Wake, error: str) -> None:
         """Log that this wake stopped early (``policy_eval {wake_error}``; fold ignores it)."""
         self._append(ctx, EventKind.policy_eval, {"wake_error": error})
@@ -557,22 +572,22 @@ class Engine:
         self._submit(ctx, action)
 
     def _resubmit_latest_decision(self, ctx: _Wake) -> None:
-        """After a wake that stopped early or died, submit the actions of the decision IT made
-        that never got an intent (half-done intents were already finished by
-        ``_resubmit_open_intents``). After a wake that finished there is nothing to do
-        (blocked actions stay blocked), and an older wake's decision is never replayed.
+        """Finish the latest decision iff it was made after the most recent FINISHED wake
+        (ruling R26): submit its actions that never got an intent (half-done intents were
+        already finished by ``_resubmit_open_intents``).
+
+        A decision older than the last finished wake was fully handled by that wake (its
+        blocked actions stay blocked), so it is never replayed. A decision made since then
+        belongs to a wake that stopped early or died, however many stopped or dead wakes
+        followed it, so it is replayed until a wake gets through it.
         """
         events = self.ledger.events(ctx.job_id)
-        errors = self._wake_errors(events)  # the last entry is this wake
-        if len(errors) < 2 or errors[-2] is None:
-            return
-        wake_seqs = [ev.seq for ev in events if ev.kind is EventKind.wake]
         latest = None
         for ev in events:
             if ev.kind is EventKind.decision:
                 latest = ev
-        if latest is None or latest.seq < wake_seqs[-2]:
-            return  # the stopped wake never reached its decision
+        if latest is None or latest.seq < self._last_finished_wake_end(events):
+            return
         intents = self.state(ctx.job_id).intents
         for raw in latest.payload["decision"].get("actions", []):
             action = Action.model_validate(raw)
