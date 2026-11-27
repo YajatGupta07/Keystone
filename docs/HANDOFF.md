@@ -294,6 +294,7 @@ Expected caveat: `uv run keystone demo` currently exits 2 with "this job needs a
    - What are the IP terms?
 
 ## 11. Working with two people and two Claudes on one repo
+- **Platforms:** Yajat is on macOS; a collaborator (harry) is on **Windows 11**. Always pass `encoding="utf-8"` to `read_text`, `write_text` and `open`. Write paths into TOML with `.as_posix()`. Commit 7df98f6 shows the pattern.
 - **Branches:** never commit to `main` directly. Each person or Claude works on its own branch (for example `yajat/phase2-trust`, `friend/task17-readme`) and opens a PR into `phase-0-1-durable-core` (or `main` after the merge). Pull before starting.
 - **Split by files** to avoid conflicts. Good split: one person on Task 17 docs while the other does the Groq run, or later one on Phase 2 runtime and the other on the Phase 5 UI.
 - **Keep the ledger alive.** Append your rulings and progress to `docs/handoff/build-ledger.md` (the shared copy) in the same format, and commit it.
