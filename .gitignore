@@ -1,0 +1,8 @@
+.superpowers/
+.venv/
+__pycache__/
+*.pyc
+runs/
+.pytest_cache/
+.ruff_cache/
+*.db
