@@ -1,0 +1,261 @@
+{
+  "synthetic": true,
+  "_note": "All organizations, people and emails in this file are fictional (synthetic data for the Keystone demo). Emails use the reserved example.test domain.",
+  "party": [
+    {
+      "id": "P-PM",
+      "org": "Project Alpha Owner (synthetic)",
+      "name": "Lee Park",
+      "role": "owner",
+      "email": "lee.park@example.test",
+      "timezone": "UTC",
+      "language": "en"
+    },
+    {
+      "id": "V-VOLTA",
+      "org": "Volta Switchgear Co.",
+      "name": "Ana Ruiz",
+      "role": "vendor",
+      "email": "ana.ruiz@example.test",
+      "timezone": "America/Chicago",
+      "language": "en"
+    },
+    {
+      "id": "V-DYNAGEN",
+      "org": "DynaGen Power S.A.",
+      "name": "Diego Morales",
+      "role": "vendor",
+      "email": "diego.morales@example.test",
+      "timezone": "America/Mexico_City",
+      "language": "es"
+    },
+    {
+      "id": "V-POLAR",
+      "org": "Polar Chillers Ltd.",
+      "name": "Grace Holt",
+      "role": "vendor",
+      "email": "grace.holt@example.test",
+      "timezone": "UTC",
+      "language": "en"
+    },
+    {
+      "id": "V-STEADY",
+      "org": "SteadyState UPS KK",
+      "name": "Kenji Sato",
+      "role": "vendor",
+      "email": "kenji.sato@example.test",
+      "timezone": "Asia/Tokyo",
+      "language": "ja"
+    },
+    {
+      "id": "ARCH",
+      "org": "Kestrel Architects",
+      "name": "Priya Nair",
+      "role": "architect",
+      "email": "priya.nair@example.test",
+      "timezone": "UTC",
+      "language": "en"
+    },
+    {
+      "id": "KEYSTONE",
+      "org": "Keystone (agent)",
+      "name": "Keystone",
+      "role": "agent",
+      "email": "keystone@example.test",
+      "timezone": "UTC",
+      "language": "en"
+    }
+  ],
+  "equipment": [
+    {
+      "id": "SWGR-2A",
+      "kind": "switchgear",
+      "rating": "480V 4000A",
+      "location": "Hall 2"
+    },
+    {
+      "id": "SWBD-2B",
+      "kind": "switchboard",
+      "rating": "480V 2000A",
+      "location": "Hall 2"
+    },
+    {
+      "id": "GEN-2A",
+      "kind": "generator",
+      "rating": "2.5MW",
+      "location": "Hall 2 yard"
+    },
+    {
+      "id": "UPS-2A",
+      "kind": "ups",
+      "rating": "1.2MW",
+      "location": "Hall 2"
+    },
+    {
+      "id": "CH-2A",
+      "kind": "chiller",
+      "rating": "1500 tons",
+      "location": "Hall 2 roof"
+    },
+    {
+      "id": "CBL-2",
+      "kind": "cable",
+      "rating": "MV feeders",
+      "location": "Hall 2"
+    }
+  ],
+  "activity": [
+    {
+      "id": "A100",
+      "name": "Hall 2 slab and cure",
+      "duration_days": 30,
+      "predecessors": []
+    },
+    {
+      "id": "A110",
+      "name": "Set SWGR-2A",
+      "duration_days": 5,
+      "predecessors": [
+        "A100"
+      ]
+    },
+    {
+      "id": "A120",
+      "name": "Set SWBD-2B",
+      "duration_days": 4,
+      "predecessors": [
+        "A110"
+      ]
+    },
+    {
+      "id": "A130",
+      "name": "Set GEN-2A",
+      "duration_days": 6,
+      "predecessors": [
+        "A100"
+      ]
+    },
+    {
+      "id": "A140",
+      "name": "Set UPS-2A",
+      "duration_days": 4,
+      "predecessors": [
+        "A120"
+      ]
+    },
+    {
+      "id": "A150",
+      "name": "Set CH-2A",
+      "duration_days": 7,
+      "predecessors": [
+        "A100"
+      ]
+    },
+    {
+      "id": "A160",
+      "name": "Electrical terminations",
+      "duration_days": 15,
+      "predecessors": [
+        "A140",
+        "A130"
+      ]
+    },
+    {
+      "id": "A170",
+      "name": "Mechanical piping",
+      "duration_days": 10,
+      "predecessors": [
+        "A150"
+      ]
+    },
+    {
+      "id": "A180",
+      "name": "Energization & IST",
+      "duration_days": 10,
+      "predecessors": [
+        "A160",
+        "A170"
+      ]
+    }
+  ],
+  "submittal": [
+    {
+      "id": "S-262300-01",
+      "spec_section": "26 23 00",
+      "equipment_id": "SWGR-2A",
+      "vendor_id": "V-VOLTA",
+      "status": "pending",
+      "due": "2026-12-21",
+      "review_days": 10,
+      "fab_lead_days": 20,
+      "needed_for": "A110",
+      "promised_date": null,
+      "history": []
+    },
+    {
+      "id": "S-262413-01",
+      "spec_section": "26 24 13",
+      "equipment_id": "SWBD-2B",
+      "vendor_id": "V-VOLTA",
+      "status": "pending",
+      "due": "2026-12-28",
+      "review_days": 10,
+      "fab_lead_days": 15,
+      "needed_for": "A120",
+      "promised_date": null,
+      "history": []
+    },
+    {
+      "id": "S-263213-01",
+      "spec_section": "26 32 13",
+      "equipment_id": "GEN-2A",
+      "vendor_id": "V-DYNAGEN",
+      "status": "pending",
+      "due": "2026-12-30",
+      "review_days": 10,
+      "fab_lead_days": 25,
+      "needed_for": "A130",
+      "promised_date": null,
+      "history": []
+    },
+    {
+      "id": "S-236426-01",
+      "spec_section": "23 64 26",
+      "equipment_id": "CH-2A",
+      "vendor_id": "V-POLAR",
+      "status": "pending",
+      "due": "2027-01-08",
+      "review_days": 10,
+      "fab_lead_days": 30,
+      "needed_for": "A150",
+      "promised_date": null,
+      "history": []
+    },
+    {
+      "id": "S-263353-01",
+      "spec_section": "26 33 53",
+      "equipment_id": "UPS-2A",
+      "vendor_id": "V-STEADY",
+      "status": "revise_resubmit",
+      "due": "2026-12-24",
+      "review_days": 10,
+      "fab_lead_days": 10,
+      "needed_for": "A140",
+      "promised_date": null,
+      "history": []
+    },
+    {
+      "id": "S-260519-01",
+      "spec_section": "26 05 19",
+      "equipment_id": "CBL-2",
+      "vendor_id": "V-VOLTA",
+      "status": "approved",
+      "due": "2026-12-01",
+      "review_days": 10,
+      "fab_lead_days": 5,
+      "needed_for": "A160",
+      "promised_date": null,
+      "history": []
+    }
+  ]
+}
