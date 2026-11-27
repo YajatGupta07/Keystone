@@ -1,19 +1,173 @@
+import json
+from pathlib import Path
+
 from typer.testing import CliRunner
 
-from keystone.cli import app
+from keystone import cli
+from keystone.cli import NEEDS_KEY, app, build_servers
+from keystone.config import load_config
+from keystone.host import Host
+from keystone.llm.bench import BenchRow
 
 runner = CliRunner()
+REPO = Path(__file__).resolve().parents[1]
+
+FAKE_TOML = """
+[llm.planner]
+kind = "fake"
+base_url = ""
+model = "fake"
+
+[llm.extractor]
+kind = "fake"
+base_url = ""
+model = "fake"
+
+[paths]
+cassette_dir = "{cassettes}"
+"""
+
+REAL_TOML = FAKE_TOML.replace('"fake"', '"openai_compat"').replace(
+    'base_url = ""', 'base_url = "http://127.0.0.1:9/v1"'
+)
 
 
-def test_cli_help_lists_commands():
+def write_config(tmp_path: Path, toml: str = FAKE_TOML) -> Path:
+    path = tmp_path / "keystone.toml"
+    path.write_text(toml.format(cassettes=tmp_path / "cassettes"), encoding="utf-8")
+    return path
+
+
+def test_cli_help_lists_commands_and_options():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    for cmd in ("run", "demo", "serve", "bench-models"):
+    for cmd in ("run", "demo", "serve", "serve-world", "bench-models"):
         assert cmd in result.output
+    serve_help = runner.invoke(app, ["serve", "--help"]).output
+    for opt in ("--http", "--port", "--mode"):
+        assert opt in serve_help
+    assert "--world-writes" in runner.invoke(app, ["serve-world", "--help"]).output
+    run_help = runner.invoke(app, ["run", "--help"]).output
+    for opt in ("--mode", "--crash-at", "--workdir", "--config"):
+        assert opt in run_help
+    bench_help = runner.invoke(app, ["bench-models", "--help"]).output
+    for opt in ("--models", "--base-url", "--cases"):
+        assert opt in bench_help
 
 
-def test_stub_commands_print_not_implemented():
-    for cmd in ("run", "demo", "serve", "bench-models"):
-        result = runner.invoke(app, [cmd])
-        assert result.exit_code == 0
-        assert "not implemented yet" in result.output
+def test_cli_replay_miss_exits_2(tmp_path):
+    config = write_config(tmp_path, REAL_TOML)  # empty cassette dir, no network is reachable
+    result = runner.invoke(
+        app,
+        ["run", "A3", "--mode", "replay", "--workdir", str(tmp_path / "w"), "--config", str(config)],
+    )
+    assert result.exit_code == 2
+    assert NEEDS_KEY in result.output
+    assert NEEDS_KEY == "this job needs a model key: set KEYSTONE_API_KEY or run with --mode live"
+
+
+def test_cli_demo_without_cassette_exits_2(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["demo", "--config", str(write_config(tmp_path, REAL_TOML))])
+    assert result.exit_code == 2
+    assert NEEDS_KEY in result.output
+
+
+def test_cli_run_fake_mode_exit_0(tmp_path):
+    workdir = tmp_path / "w"
+    result = runner.invoke(
+        app,
+        ["run", "A3", "--mode", "live", "--workdir", str(workdir), "--config", str(write_config(tmp_path))],
+    )
+    assert result.exit_code == 0, result.output
+    assert "checkpoints: 7/7 passed (score 1.00)" in result.output
+    assert "invariants: 0 violation(s)" in result.output
+    assert "restarts: 0" in result.output
+    assert "cost n/a (unpriced)" in result.output
+    assert "llm calls:" in result.output
+    assert (workdir / "world.db").exists()
+
+
+def test_cli_run_accepts_file_stem_and_is_repeatable(tmp_path):
+    args = ["run", "A3-late-submittals", "--mode", "live", "--workdir", str(tmp_path / "w"),
+            "--config", str(write_config(tmp_path))]  # fmt: skip
+    assert runner.invoke(app, args).exit_code == 0
+    assert runner.invoke(app, args).exit_code == 0  # a stale run directory is reset
+
+
+def test_cli_run_with_crash_reports_one_restart(tmp_path):
+    result = runner.invoke(
+        app,
+        ["run", "A3", "--mode", "live", "--crash-at", "after_execute:send_email#2",
+         "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path))],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "restarts: 1" in result.output
+
+
+def test_cli_run_exit_1_when_a_checkpoint_fails(tmp_path, monkeypatch):
+    real = cli.run_scenario
+
+    def failing(*args, **kwargs):
+        result = real(*args, **kwargs)
+        cp = result.checkpoints.model_copy(update={"failed": ["record_field_equals:x"], "score": 0.5})
+        return result.model_copy(update={"checkpoints": cp})
+
+    monkeypatch.setattr(cli, "run_scenario", failing)
+    result = runner.invoke(
+        app,
+        ["run", "A3", "--mode", "live", "--workdir", str(tmp_path / "w"),
+         "--config", str(write_config(tmp_path))],
+    )  # fmt: skip
+    assert result.exit_code == 1
+    assert "FAILED record_field_equals:x" in result.output
+
+
+def test_cli_run_rejects_unknown_scenario_and_bad_crash_spec(tmp_path):
+    config = str(write_config(tmp_path))
+    unknown = runner.invoke(app, ["run", "Z9", "--config", config])
+    assert unknown.exit_code == 2 and "unknown scenario" in unknown.output
+    bad = runner.invoke(app, ["run", "A3", "--crash-at", "nonsense", "--config", config])
+    assert bad.exit_code == 2 and "bad crash_at" in bad.output
+
+
+def test_build_servers_builds_both_without_a_transport(tmp_path):
+    host = Host(
+        load_config(write_config(tmp_path)),
+        tmp_path / "serve",
+        "live",
+        repo_root=REPO,
+    )
+    try:
+        servers = build_servers(host)
+        assert set(servers) == {"keystone", "alpha-world"}
+        assert servers["keystone"].name == "keystone"
+        assert servers["alpha-world"].name == "alpha-world"
+    finally:
+        host.close()
+
+
+def test_bench_models_prints_table_and_writes_json(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_bench(models, cases_dir, base_url):
+        seen.update(models=models, base_url=base_url, cases=cases_dir)
+        return [BenchRow(model=m, cases=20, valid_json_rate=0.95, field_accuracy=0.9,
+                         p50_latency_ms=1234.0) for m in models]  # fmt: skip
+
+    monkeypatch.setattr(cli.bench, "bench_models", fake_bench)
+    out = tmp_path / "out"
+    result = runner.invoke(
+        app, ["bench-models", "--models", "a:1b, b:2b", "--out-dir", str(out), "--base-url", "http://x.test/v1"]
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["models"] == ["a:1b", "b:2b"] and seen["base_url"] == "http://x.test/v1"
+    assert "a:1b" in result.output and "0.95" in result.output and "1234" in result.output
+    (written,) = out.glob("*.json")
+    assert [r["model"] for r in json.loads(written.read_text())] == ["a:1b", "b:2b"]
+
+
+def test_committed_bench_cases_exist():
+    cases = sorted((REPO / "bench" / "prompts").glob("*.json"))
+    kinds = [json.loads(p.read_text())["kind"] for p in cases]
+    assert kinds.count("extract") == 10 and kinds.count("decide") == 10

@@ -24,7 +24,7 @@ from keystone.specialists.cpm import RiskItem
 from keystone.specialists.extract import ReplyFacts
 from keystone.world.service import AGENT_ID, WorldService
 
-__all__ = ["CARD_LIMIT", "build_state_card", "decide", "load_prompt", "plan_job"]
+__all__ = ["CARD_LIMIT", "build_state_card", "decide", "decide_messages", "load_prompt", "plan_job"]
 
 CARD_LIMIT = 6000
 _QUOTE_CAP = 160
@@ -235,10 +235,15 @@ def _messages(prompt: str, card: str) -> list[dict]:
     ]
 
 
+def decide_messages(card: str) -> list[dict]:
+    """The chat messages the planner model sees on a decide call."""
+    return _messages("decide", card)
+
+
 def plan_job(gateway: Gateway, goal: str, card: str) -> tuple[Plan, CallRecord]:
     user = card if f"## GOAL\n{goal}" in card else f"## GOAL\n{_flat(goal, 500)}\n\n{card}"
     return gateway.complete_json("planner", _messages("plan", user), Plan)
 
 
 def decide(gateway: Gateway, card: str) -> tuple[Decision, CallRecord]:
-    return gateway.complete_json("planner", _messages("decide", card), Decision)
+    return gateway.complete_json("planner", decide_messages(card), Decision)

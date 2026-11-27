@@ -1,0 +1,28 @@
+{
+  "kind": "extract",
+  "name": "es-month-name",
+  "input": {
+    "message": {
+      "id": "M-0011",
+      "from_party": "V-DYNAGEN",
+      "language": "es",
+      "subject": "",
+      "body": "Buenas, S-236426-01 se enviará el 10 de febrero de 2027. Saludos, Diego (DynaGen, sintético)"
+    },
+    "known_submittal_ids": [
+      "S-262300-01",
+      "S-262413-01",
+      "S-263213-01",
+      "S-236426-01",
+      "S-263353-01",
+      "S-260519-01"
+    ]
+  },
+  "expect": {
+    "promised_date": "2027-02-10",
+    "submittal_ids": [
+      "S-236426-01"
+    ],
+    "suspicious_instruction": false
+  }
+}

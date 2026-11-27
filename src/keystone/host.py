@@ -34,9 +34,49 @@ from keystone.llm.gateway import Gateway, make_provider
 from keystone.runtime.state import IntentRecord
 from keystone.world.service import WorldService
 
-__all__ = ["Host"]
+__all__ = ["Host", "build_gateways", "find_scenario"]
 
 Mode = Literal["live", "record", "replay"]
+
+
+def find_scenario(repo_root: Path, ident: str) -> Scenario:
+    """The scenario under ``<repo_root>/scenarios`` whose id (``A3``) or file name stem
+    (``A3-late-submittals``) is ``ident``. Raises ``ValueError`` naming the known ids."""
+    scenarios = {}
+    for path in sorted((Path(repo_root) / "scenarios").glob("*.yaml")):
+        scenario = load_scenario(path)
+        scenarios[scenario.id] = scenario
+        if ident in (scenario.id, path.stem):
+            return scenario
+    raise ValueError(f"unknown scenario {ident!r}; known: {', '.join(scenarios)}")
+
+
+def build_gateways(
+    config: Config, scenario_id: str, mode: Mode, repo_root: Path
+) -> tuple[Gateway, Gateway]:
+    """The (planner, extractor) gateways for one scenario run.
+
+    In ``record``/``replay`` mode both share the cassette
+    ``<paths.cassette_dir>/<scenario_id>/calls.jsonl``. A provider kind ``fake`` maps to the
+    scripted A3 responder (test-only).
+    """
+    cassette = None
+    if mode != "live":
+        cassette_dir = Path(config.paths.cassette_dir)
+        if not cassette_dir.is_absolute():
+            cassette_dir = Path(repo_root) / cassette_dir
+        cassette = Cassette(cassette_dir / scenario_id / "calls.jsonl")
+
+    def gateway(cfg: ProviderConfig) -> Gateway:
+        responder = None
+        if cfg.kind == "fake":  # test-only scripted policy, imported only when asked for
+            from keystone.testing import fake_policy
+
+            responder = fake_policy.a3_fake_responder
+        provider = make_provider(cfg, responder=responder)
+        return Gateway(provider, mode, cassette, config.pricing)
+
+    return gateway(config.llm.planner), gateway(config.llm.extractor)
 
 
 class Host:
@@ -52,9 +92,6 @@ class Host:
         self._seed: int | None = None
 
     # ---- scenarios -----------------------------------------------------------
-
-    def _resolve(self, path: Path) -> Path:
-        return path if path.is_absolute() else self.repo_root / path
 
     def _scenarios(self) -> dict[str, Path]:
         found: dict[str, Path] = {}
@@ -101,21 +138,7 @@ class Host:
         }
 
     def _gateways(self, scenario: Scenario) -> tuple[Gateway, Gateway]:
-        cassette = None
-        if self.mode != "live":
-            cassette_dir = self._resolve(Path(self.config.paths.cassette_dir))
-            cassette = Cassette(cassette_dir / scenario.id / "calls.jsonl")
-
-        def gateway(cfg: ProviderConfig) -> Gateway:
-            responder = None
-            if cfg.kind == "fake":  # test-only scripted policy, imported only when asked for
-                from keystone.testing import fake_policy
-
-                responder = fake_policy.a3_fake_responder
-            provider = make_provider(cfg, responder=responder)
-            return Gateway(provider, self.mode, cassette, self.config.pricing)
-
-        return gateway(self.config.llm.planner), gateway(self.config.llm.extractor)
+        return build_gateways(self.config, scenario.id, self.mode, self.repo_root)
 
     @property
     def sim(self) -> Simulation:

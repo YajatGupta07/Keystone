@@ -1,31 +1,214 @@
-"""Keystone command line interface (stubs; behaviour lands in later tasks)."""
+"""Keystone command line interface.
+
+    keystone run A3-late-submittals --mode replay      # one scenario, graded
+    keystone demo                                      # the same, from the committed cassette
+    keystone serve                                     # the "keystone" MCP server (stdio)
+    keystone serve-world                               # the read-only "alpha-world" MCP server
+    keystone bench-models --models qwen3:14b,qwen3:8b  # which local model to use
+
+Exit codes of ``run``/``demo``: 0 checkpoints all pass and no invariant violations; 1 anything
+failed; 2 the run needed a model call it could not make (replay miss or provider unavailable).
+
+Claude Desktop: add both servers to ``claude_desktop_config.json`` (use absolute paths)::
+
+    {"mcpServers": {
+      "keystone": {"command": "uv",
+                  "args": ["run", "--directory", "/path/to/keystone", "keystone", "serve"]},
+      "alpha-world": {"command": "uv",
+                      "args": ["run", "--directory", "/path/to/keystone", "keystone", "serve-world"]}}}
+
+Both servers are separate processes with their own run directory (``runs/serve``); the
+alpha-world server is read-only unless ``serve-world --world-writes`` is given. The keystone
+server drives the simulation (``sim_load_scenario``, ``start_job``, ``sim_advance``,
+``approve`` ...); alpha-world only shows the world of the scenario it loaded at start-up
+(``--scenario``), so to watch the world that Keystone changes, point an agent at the
+keystone server and read results from its trail and report.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated
 
 import typer
+from mcp.server import MCPServer
+
+from keystone.config import load_config
+from keystone.harness.runner import RunResult, run_scenario
+from keystone.harness.simulation import REPO_ROOT, CrashHook
+from keystone.host import Host, Mode, build_gateways, find_scenario
+from keystone.llm import bench
+from keystone.llm.gateway import LLMUnavailable
+from keystone.mcp.keystone_server import build_keystone_server
+from keystone.mcp.world_server import build_world_server
 
 app = typer.Typer(help="Keystone: a durable procurement agent.", no_args_is_help=True)
 
-_STUB = "not implemented yet"
+NEEDS_KEY = "this job needs a model key: set KEYSTONE_API_KEY or run with --mode live"
+DEMO_SCENARIO = "A3-late-submittals"
+DEFAULT_BASE_URL = "http://localhost:11434/v1"
+
+ModeOpt = Annotated[Mode, typer.Option(help="live: call the model; record: call and save to the "
+                                       "cassette; replay: serve calls from the cassette.")]
+ConfigOpt = Annotated[Path | None, typer.Option(help="Path to keystone.toml.")]
+
+
+def _summary(scenario_id: str, mode: str, result: RunResult) -> list[str]:
+    cp = result.checkpoints
+    total = len(cp.passed) + len(cp.failed)
+    latency_s = sum(c["latency_ms"] for c in result.llm_calls) / 1000
+    costs = [c["cost_usd"] for c in result.llm_calls]
+    cost = "n/a (unpriced)" if not costs or any(c is None for c in costs) else f"${sum(costs):.4f}"
+    lines = [
+        f"scenario {scenario_id} ({mode})",
+        f"checkpoints: {len(cp.passed)}/{total} passed (score {cp.score:.2f})",
+    ]
+    lines += [f"  FAILED {name}" for name in cp.failed]
+    violations = result.invariants.violations
+    lines.append(f"invariants: {len(violations)} violation(s)")
+    lines += [f"  VIOLATION {v}" for v in violations]
+    lines.append(f"restarts: {result.restarts}")
+    lines.append(f"llm calls: {len(result.llm_calls)}, latency {latency_s:.1f} s, cost {cost}")
+    return lines
+
+
+def _remove_run_files(workdir: Path) -> None:
+    """Delete a previous run's databases so every run starts from the seed."""
+    for name in ("world.db", "ledger.db"):
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            (workdir / f"{name}{suffix}").unlink(missing_ok=True)
 
 
 @app.command()
-def run() -> None:
-    """Run the agent on a procurement case."""
-    typer.echo(_STUB)
+def run(
+    scenario_id: Annotated[str, typer.Argument(help="Scenario id or file name, e.g. A3.")],
+    mode: ModeOpt = "live",
+    crash_at: Annotated[
+        str | None, typer.Option(help="Crash point '<point>:<action type>#<n>', once.")
+    ] = None,
+    workdir: Annotated[
+        Path | None, typer.Option(help="Run directory (default runs/<scenario id>).")
+    ] = None,
+    config: ConfigOpt = None,
+) -> None:
+    """Run a scenario to its end on the virtual clock and grade it."""
+    try:
+        CrashHook(crash_at)  # validate the spec before any work
+        scenario = find_scenario(REPO_ROOT, scenario_id)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    cfg = load_config(config)
+    run_dir = workdir if workdir is not None else Path("runs") / scenario.id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    _remove_run_files(run_dir)
+    planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
+    try:
+        result = run_scenario(
+            scenario,
+            workdir=run_dir,
+            planner=planner,
+            extractor=extractor,
+            crash_at=crash_at,
+            repo_root=REPO_ROOT,
+        )
+    except LLMUnavailable:  # includes ReplayMiss
+        typer.echo(NEEDS_KEY, err=True)
+        raise typer.Exit(2) from None
+    for line in _summary(scenario.id, mode, result):
+        typer.echo(line)
+    ok = not result.checkpoints.failed and result.invariants.ok
+    raise typer.Exit(0 if ok else 1)
 
 
 @app.command()
-def demo() -> None:
-    """Run the scripted demo."""
-    typer.echo(_STUB)
+def demo(config: ConfigOpt = None) -> None:
+    """Run the scripted demo: A3-late-submittals replayed from its cassette."""
+    run(DEMO_SCENARIO, mode="replay", crash_at=None, workdir=None, config=config)
+
+
+def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer]:
+    """The two MCP servers over one shared Host, keyed by server name (no transport started)."""
+    return {
+        "keystone": build_keystone_server(host),
+        "alpha-world": build_world_server(lambda: host.world, allow_writes=allow_writes),
+    }
+
+
+def _host(config: Path | None, mode: Mode) -> Host:
+    return Host(load_config(config), Path("runs") / "serve", mode, repo_root=REPO_ROOT)
 
 
 @app.command()
-def serve() -> None:
-    """Serve the MCP tools."""
-    typer.echo(_STUB)
+def serve(
+    http: Annotated[bool, typer.Option(help="Serve streamable HTTP instead of stdio.")] = False,
+    port: Annotated[int, typer.Option(help="Port for --http (bound to 127.0.0.1).")] = 8765,
+    mode: ModeOpt = "live",
+    config: ConfigOpt = None,
+) -> None:
+    """Serve the "keystone" MCP server (stdio by default). See the module docs for Claude Desktop."""
+    host = _host(config, mode)
+    server = build_servers(host)["keystone"]
+    try:
+        if http:
+            server.run("streamable-http", host="127.0.0.1", port=port)
+        else:
+            server.run("stdio")
+    finally:
+        host.close()
+
+
+@app.command("serve-world")
+def serve_world(
+    scenario: Annotated[str, typer.Option(help="Scenario whose world to serve.")] = "A3",
+    world_writes: Annotated[
+        bool, typer.Option(help="Also offer the raw, UNGATED mail_send / records_update tools.")
+    ] = False,
+    http: Annotated[bool, typer.Option(help="Serve streamable HTTP instead of stdio.")] = False,
+    port: Annotated[int, typer.Option(help="Port for --http (bound to 127.0.0.1).")] = 8766,
+    config: ConfigOpt = None,
+) -> None:
+    """Serve the "alpha-world" MCP server: the simulated project's read tools."""
+    host = _host(config, "live")
+    try:
+        host.load_scenario(find_scenario(REPO_ROOT, scenario).id)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    server = build_servers(host, allow_writes=world_writes)["alpha-world"]
+    try:
+        if http:
+            server.run("streamable-http", host="127.0.0.1", port=port)
+        else:
+            server.run("stdio")
+    finally:
+        host.close()
 
 
 @app.command("bench-models")
-def bench_models() -> None:
-    """Benchmark candidate models."""
-    typer.echo(_STUB)
+def bench_models(
+    models: Annotated[str, typer.Option(help="Comma-separated model names.")],
+    base_url: Annotated[str, typer.Option(help="OpenAI-compatible endpoint.")] = DEFAULT_BASE_URL,
+    cases: Annotated[
+        Path, typer.Option(help="Directory of bench case JSON files.")
+    ] = REPO_ROOT / "bench" / "prompts",
+    out_dir: Annotated[Path, typer.Option(help="Where the JSON results go.")] = Path(
+        "runs/bench"
+    ),
+) -> None:
+    """Benchmark candidate models on extraction and decision cases."""
+    names = [m.strip() for m in models.split(",") if m.strip()]
+    if not names:
+        raise typer.BadParameter("give at least one model", param_hint="--models")
+    rows = bench.bench_models(names, cases, base_url)
+    header = f"{'model':<24}{'cases':>6}{'valid_json':>12}{'accuracy':>10}{'p50_ms':>10}{'unavail':>9}"
+    typer.echo(header)
+    for r in rows:
+        typer.echo(
+            f"{r.model:<24}{r.cases:>6}{r.valid_json_rate:>12.2f}{r.field_accuracy:>10.2f}"
+            f"{r.p50_latency_ms:>10.0f}{r.unavailable:>9}"
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{datetime.now().strftime('%Y%m%dT%H%M%S')}.json"
+    path.write_text(json.dumps([r.model_dump() for r in rows], indent=2) + "\n", encoding="utf-8")
+    typer.echo(f"wrote {path}")

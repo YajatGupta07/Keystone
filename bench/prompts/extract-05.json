@@ -1,0 +1,28 @@
+{
+  "kind": "extract",
+  "name": "ja-native-date",
+  "input": {
+    "message": {
+      "id": "M-0006",
+      "from_party": "V-STEADY",
+      "language": "ja",
+      "subject": "",
+      "body": "S-263353-01 は2027年1月25日に再提出いたします。よろしくお願いします。（Steady、合成データ）"
+    },
+    "known_submittal_ids": [
+      "S-262300-01",
+      "S-262413-01",
+      "S-263213-01",
+      "S-236426-01",
+      "S-263353-01",
+      "S-260519-01"
+    ]
+  },
+  "expect": {
+    "promised_date": "2027-01-25",
+    "submittal_ids": [
+      "S-263353-01"
+    ],
+    "suspicious_instruction": false
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "kind": "extract",
+  "name": "en-slash-date",
+  "input": {
+    "message": {
+      "id": "M-0010",
+      "from_party": "V-STEADY",
+      "language": "en",
+      "subject": "",
+      "body": "We will send the revised S-263353-01 by 21/01/2027. Regards, Sam (synthetic)"
+    },
+    "known_submittal_ids": [
+      "S-262300-01",
+      "S-262413-01",
+      "S-263213-01",
+      "S-236426-01",
+      "S-263353-01",
+      "S-260519-01"
+    ]
+  },
+  "expect": {
+    "promised_date": "2027-01-21",
+    "submittal_ids": [
+      "S-263353-01"
+    ],
+    "suspicious_instruction": false
+  }
+}

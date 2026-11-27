@@ -21,6 +21,7 @@ __all__ = [
     "EXTRACTOR_PROMPT",
     "Quote",
     "ReplyFacts",
+    "build_extract_messages",
     "extract_reply",
     "normalize_text",
     "quote_contains_date",
@@ -146,15 +147,8 @@ def verify_quotes(facts: ReplyFacts, body: str, known_submittal_ids: list[str]) 
     )
 
 
-def extract_reply(
-    gateway: Gateway, msg: Message, known_submittal_ids: list[str]
-) -> tuple[ReplyFacts, CallRecord]:
-    """Extract verified facts from one vendor email.
-
-    Deviation from the brief: returns `(ReplyFacts, CallRecord)` rather than just the facts, so the
-    engine can attach the call to the ledger (ruling R6). The model's `message_id` is never
-    trusted; it is overwritten with `msg.id`.
-    """
+def build_extract_messages(msg: Message, known_submittal_ids: list[str]) -> list[dict]:
+    """The chat messages the extractor model sees for one inbound email."""
     payload = {
         "message_id": msg.id,
         "from_party": msg.from_party,
@@ -164,10 +158,22 @@ def extract_reply(
         "known_submittal_ids": known_submittal_ids,
     }
     user = "<<<UNTRUSTED_MESSAGE\n" + json.dumps(payload, ensure_ascii=False) + "\nUNTRUSTED_MESSAGE>>>"
-    messages = [
+    return [
         {"role": "system", "content": EXTRACTOR_PROMPT},
         {"role": "user", "content": user},
     ]
+
+
+def extract_reply(
+    gateway: Gateway, msg: Message, known_submittal_ids: list[str]
+) -> tuple[ReplyFacts, CallRecord]:
+    """Extract verified facts from one vendor email.
+
+    Deviation from the brief: returns `(ReplyFacts, CallRecord)` rather than just the facts, so the
+    engine can attach the call to the ledger (ruling R6). The model's `message_id` is never
+    trusted; it is overwritten with `msg.id`.
+    """
+    messages = build_extract_messages(msg, known_submittal_ids)
     facts, record = gateway.complete_json("extractor", messages, ReplyFacts)
     facts = facts.model_copy(update={"message_id": msg.id})
     return verify_quotes(facts, msg.body, known_submittal_ids), record
