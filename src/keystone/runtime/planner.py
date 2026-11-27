@@ -32,7 +32,10 @@ _TEXT_CAP = 200
 
 _ARG_SHAPES = {
     "read": 'target {"entity", "id"}',
-    "update_record": 'target {"entity", "id"}, args {"patch": {...}}',
+    "update_record": (
+        'target {"entity": "submittal", "id"}, args {"patch": {"notes": str}} only; '
+        "status, promised_date and every other field are engine-owned"
+    ),
     "note": 'target {}, args {"text"}',
     "send_email": (
         'target {"party_id"}, args {"subject", "body", "about": [submittal ids], "thread_id"?}'

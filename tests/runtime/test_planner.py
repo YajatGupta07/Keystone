@@ -120,6 +120,16 @@ def test_state_card_under_limit_with_40_submittals(world, store):
     assert "S-262300-01" in card
 
 
+def test_card_advertises_notes_only_update_record(world):
+    card = build_state_card(state(), world, [], None)
+    lines = [ln for ln in card.splitlines() if ln.startswith("update_record (tier 1):")]
+    assert len(lines) == 1
+    line = lines[0]
+    assert '"entity": "submittal"' in line and '"notes"' in line
+    assert "{...}" not in line  # no free-form patch
+    assert "status" in line and "promised_date" in line and "engine-owned" in line
+
+
 def test_card_never_contains_inbound_body(world, store):
     store.append(
         "message_delivered",
