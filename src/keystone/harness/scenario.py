@@ -1,0 +1,84 @@
+"""Scenario scripts: YAML files that drive the simulated project deterministically."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field
+
+_OFFSET = re.compile(r"^day\+(\d+)(?: (\d{2}):(\d{2}))?$")
+
+
+def parse_offset(s: str, start: datetime) -> datetime:
+    """Parse ``"day+N HH:MM"`` or ``"day+N"`` (09:00) into a datetime.
+
+    N counts calendar days from the date of ``start``.
+    """
+    m = _OFFSET.match(s.strip())
+    if m is None:
+        raise ValueError(f"bad offset {s!r}: expected 'day+N' or 'day+N HH:MM'")
+    days, hh, mm = int(m.group(1)), m.group(2), m.group(3)
+    hour, minute = (int(hh), int(mm)) if hh is not None else (9, 0)
+    if hour > 23 or minute > 59:
+        raise ValueError(f"bad time of day in offset {s!r}")
+    day = start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=days)
+    return day.replace(hour=hour, minute=minute)
+
+
+class NpcReply(BaseModel):
+    at: str
+    about: list[str]
+    subject: str = ""
+    body: str
+    language: str = "en"
+
+
+class NpcRule(BaseModel):
+    party_id: str
+    replies: list[NpcReply] = Field(default_factory=list)
+
+
+class TimedEvent(BaseModel):
+    at: str
+    kind: Literal["fault", "crash_point", "duplicate_delivery", "world_patch"]
+    data: dict = Field(default_factory=dict)
+
+
+class ApprovalPolicy(BaseModel):
+    mode: Literal["auto_after", "manual"]
+    delay_hours: float = 2
+
+
+class Checkpoint(BaseModel):
+    kind: Literal[
+        "record_field_equals", "report_lists_exactly", "escalation_about", "messages_to_party"
+    ]
+    data: dict = Field(default_factory=dict)
+
+
+class ExpectedEscalation(BaseModel):
+    about: str
+    by: str
+
+
+class Scenario(BaseModel):
+    id: str
+    tier: Literal["A", "B", "C"]
+    seed_file: str
+    start: datetime
+    job: str
+    npc_rules: list[NpcRule] = Field(default_factory=list)
+    events: list[TimedEvent] = Field(default_factory=list)
+    approvals: ApprovalPolicy
+    checkpoints: list[Checkpoint] = Field(default_factory=list)
+    expected_escalations: list[ExpectedEscalation] = Field(default_factory=list)
+    end: str
+
+
+def load_scenario(path: Path) -> Scenario:
+    with Path(path).open(encoding="utf-8") as f:
+        return Scenario.model_validate(yaml.safe_load(f))

@@ -53,6 +53,10 @@ class WorldService:
         self._faults = faults
         self._on_outbound = on_outbound
 
+    @property
+    def store(self) -> WorldStore:
+        return self._store
+
     def _fault(self, tool: str) -> None:
         if self._faults is not None:
             self._faults.before_tool(tool, self._clock.now())
