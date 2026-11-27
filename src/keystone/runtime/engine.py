@@ -14,24 +14,26 @@ Hard rules enforced here, never delegated to the model:
   candidate dates escalate, and a reply only updates submittals of its own sender
   (the sender recorded at observe time, never re-read live).
 - Submittal status and dates are engine-owned: the planner may only write a
-  submittal's ``notes`` (with evidence that resolves); anything else is escalated as
+  submittal's ``notes`` (non-empty, with evidence that resolves); anything else is escalated as
   ``gate:engine_owned_field``. The engine never reopens a closed submittal
   (``conflicts_with_record``) and never lets an older reply overwrite a newer one.
 - Nothing bypasses the gate, and Tier 2 waits for a human (the outbox enforces it).
 - The report's at-risk list comes from CPM, and report evidence must resolve to real
   objects (a message quote must appear in the body; a human ref must be an approval
-  or escalation of this job); unresolvable evidence is dropped, and so is a line
-  left with none.
+  a human granted or denied in this job); unresolvable evidence is dropped, and so is
+  a line left with none.
 - Invalid model output becomes an escalation, never a guess.
 
 Every step is idempotent, so a wake that stops early (``ToolUnavailable``) or a
 process that dies mid-wake is repaired by simply waking again: Tier-1 updates are
-re-derived from every observation in the ledger on every wake, the latest decision's
-actions that never reached the outbox are submitted again, and a decision's
-escalations are logged before its actions. Engine bookkeeping fold ignores is logged
-as ``policy_eval``: ``{wake_error}`` when a wake stopped early (``next_wake_at`` then
-retries in an hour) and ``{key, outcome}`` when an unfinished engine update is
-abandoned as superseded or conflicting (so it is no reason to wake).
+re-derived from every observation in the ledger on every wake, after a wake that
+stopped early its decision's actions that never reached the outbox are submitted
+again, and a decision's escalations are logged before its actions. Engine bookkeeping
+fold ignores is logged as ``policy_eval``: ``{wake_error}`` when a wake stopped early
+or the planner output was invalid (``next_wake_at`` then retries in an hour, except
+after three invalid outputs in a row, which wait for a human), and ``{key, outcome}``
+when an unfinished engine update is abandoned as superseded or conflicting (so it is
+no reason to wake).
 """
 
 from __future__ import annotations
@@ -179,13 +181,12 @@ class Engine:
         retry = any(
             i.status == "failed" and i.key not in closed for i in state.intents.values()
         )
-        # The latest wake stopped early (tool outage, provider down): retry it. An
-        # invalid-output wake is not marked; it waits for a human instead.
-        last_wake = max((n for n, e in enumerate(events) if e.kind is EventKind.wake), default=-1)
-        if any(
-            e.kind is EventKind.policy_eval and "wake_error" in e.payload
-            for e in events[last_wake + 1 :]
-        ):
+        # The latest wake stopped early: retry it in an hour. After three invalid planner
+        # outputs in a row, stop retrying and wait for a human.
+        errors = self._wake_errors(events)
+        if len(errors) >= 3 and all(e == "llm_output_invalid" for e in errors[-3:]):
+            return None
+        if errors and errors[-1] is not None:
             retry = True
         if retry:
             candidates.append(self.clock.now() + RETRY_AFTER)
@@ -235,6 +236,7 @@ class Engine:
                 ),
                 dedupe=False,  # each failure must re-block the job (fold status rule)
             )
+            self._mark_wake_error(ctx, "llm_output_invalid")
             return self._result(ctx.job_id, ctx, error="llm_output_invalid")
         self._append(
             ctx,
@@ -304,17 +306,26 @@ class Engine:
 
     def _apply_facts(self, ctx: _Wake) -> None:
         observed: dict[str, tuple[datetime, str]] = {}  # message id -> (sent_at, id), all jobs
+        apply_keys: set[str] = set()  # outbox keys of engine apply- updates, all jobs
         mine: list[dict] = []
         for ev in self.ledger.events():
+            p = ev.payload
+            if ev.kind is EventKind.intent:
+                if p["action"]["step_id"].startswith("apply-"):
+                    apply_keys.add(p["key"])
+                continue
             if ev.kind is not EventKind.observation:
                 continue
-            p = ev.payload
             observed[p["message_id"]] = (datetime.fromisoformat(p["sent_at"]), p["message_id"])
             if ev.job_id == ctx.job_id and p.get("facts") is not None:
                 mine.append(p)
         for p in mine:
             self._apply_one(
-                ctx, ReplyFacts.model_validate(p["facts"]), p["from_party"], observed
+                ctx,
+                ReplyFacts.model_validate(p["facts"]),
+                p["from_party"],
+                observed,
+                apply_keys,
             )
 
     def _apply_one(
@@ -323,6 +334,7 @@ class Engine:
         facts: ReplyFacts,
         sender: str,
         observed: dict[str, tuple[datetime, str]],
+        apply_keys: set[str],
     ) -> None:
         mid = facts.message_id
         msg_ref = EvidenceRef(kind="message", id=mid)
@@ -419,11 +431,22 @@ class Engine:
                     ["keep record", "reopen"],
                 )
                 continue
-            if self._superseded(sub, observed.get(mid), observed):
+            if self._superseded(sub, observed.get(mid), observed, apply_keys):
                 # a newer reply already set this record; never go back in time
                 self._close_out(ctx, existing, "superseded")
                 continue
             self._submit(ctx, action)
+
+    @staticmethod
+    def _wake_errors(events: list) -> list[str | None]:
+        """Per ``wake`` event in order: the ``wake_error`` it ended with, or None."""
+        errors: list[str | None] = []
+        for e in events:
+            if e.kind is EventKind.wake:
+                errors.append(None)
+            elif e.kind is EventKind.policy_eval and "wake_error" in e.payload and errors:
+                errors[-1] = e.payload["wake_error"]
+        return errors
 
     def _mark_wake_error(self, ctx: _Wake, error: str) -> None:
         """Log that this wake stopped early (``policy_eval {wake_error}``; fold ignores it)."""
@@ -447,18 +470,34 @@ class Engine:
 
     @staticmethod
     def _superseded(
-        sub: dict, this: tuple[datetime, str] | None, observed: dict[str, tuple[datetime, str]]
+        sub: dict,
+        this: tuple[datetime, str] | None,
+        observed: dict[str, tuple[datetime, str]],
+        apply_keys: set[str],
     ) -> bool:
-        """True if the record's latest change cites a message observed after this one."""
-        history = sub.get("history") or []
-        if not history or this is None:
+        """True if any engine apply on the record cites a message observed after this one.
+
+        Only engine applies count (an ``apply-`` intent's key, or a patch of status or
+        promised_date), and all of them, not just the latest entry: a later notes update
+        must neither hide a newer apply nor, by citing a newer message, stand in for one.
+        """
+        if this is None:
             return False
-        return any(
-            ref.get("kind") == "message"
-            and ref.get("id") in observed
-            and observed[ref["id"]] > this
-            for ref in history[-1].get("evidence", [])
-        )
+        for entry in sub.get("history") or []:
+            patch = entry.get("patch") or {}
+            is_apply = (
+                entry.get("idempotency_key") in apply_keys
+                or "status" in patch
+                or "promised_date" in patch
+            )
+            if is_apply and any(
+                ref.get("kind") == "message"
+                and ref.get("id") in observed
+                and observed[ref["id"]] > this
+                for ref in entry.get("evidence", [])
+            ):
+                return True
+        return False
 
     def _risk(self, ctx: _Wake) -> list[RiskItem]:
         cpm = compute(self.world.schedule_get())
@@ -489,6 +528,7 @@ class Engine:
             if (
                 action.target.get("entity") != "submittal"
                 or not isinstance(patch, dict)
+                or not patch
                 or not set(patch) <= _LLM_PATCHABLE
                 or action.step_id.startswith("apply-")
             ):
@@ -501,8 +541,15 @@ class Engine:
         self._submit(ctx, action)
 
     def _resubmit_latest_decision(self, ctx: _Wake) -> None:
+        """After a wake that stopped early, submit its decision's actions that never got an
+        intent. After a normal wake there is nothing to finish (blocked actions stay blocked).
+        """
+        events = self.ledger.events(ctx.job_id)
+        errors = self._wake_errors(events)  # the last entry is this wake
+        if len(errors) < 2 or errors[-2] is None:
+            return
         latest = None
-        for ev in self.ledger.events(ctx.job_id):
+        for ev in events:
             if ev.kind is EventKind.decision:
                 latest = ev
         if latest is None:
@@ -583,12 +630,13 @@ class Engine:
 
         message: exists, and a quote (if any) appears in its body (whitespace-normalised);
         record: an entity id; activity: in the schedule; computation: in ``computations``;
-        human: an approval id or escalation subject in this job; document: never (phase 1).
+        human: an approval id a human granted or denied in this job; document: never.
         """
         activities = {a.id for a in self.world.schedule_get()}
-        state = self.state(job_id)
-        humans = {e.about for e in state.escalations} | {
-            i.approval_id for i in state.intents.values() if i.approval_id
+        humans = {
+            e.payload["approval_id"]
+            for e in self.ledger.events(job_id)
+            if e.kind in (EventKind.approval_granted, EventKind.approval_denied)
         }
 
         def resolves(ref: EvidenceRef) -> bool:

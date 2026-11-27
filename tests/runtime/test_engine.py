@@ -712,26 +712,28 @@ def test_next_wake_after_invalid_output_waits_for_human(tmp_path):
     env = Env(tmp_path, lambda messages: "not json")
     job = env.engine.start_job(GOAL)
     assert env.engine.wake(job, "start").error == "llm_output_invalid"
-    assert env.engine.next_wake_at(job) is None
+    assert env.engine.next_wake_at(job) == T0 + timedelta(hours=1)  # retry once in a while
+    assert env.engine.wake(job, "retry").error == "llm_output_invalid"
+    assert env.engine.next_wake_at(job) == T0 + timedelta(hours=1)
+    assert env.engine.wake(job, "retry").error == "llm_output_invalid"
+    assert env.engine.next_wake_at(job) is None  # 3 in a row: wait for a human
 
 
 def test_claim_check_requires_real_human_refs_and_real_quotes(tmp_path):
-    def chase_steady(card):
-        return {
-            "actions": [a for a in chase_late(card)["actions"]
-                        if a["target"]["party_id"] == "V-STEADY"],
-            "escalations": [
-                {
-                    "about": "V-STEADY",
-                    "question": "Call them?",
-                    "options": ["call", "wait"],
-                    "confidence": 0.8,
-                    "reason": "vendor_silent",
-                }
-            ],
-        }
+    def chase_and_escalate(card):
+        d = chase_late(card)
+        d["escalations"] = [
+            {
+                "about": "S-262300-01",
+                "question": "Accept the delay?",
+                "options": ["accept", "push"],
+                "confidence": 0.8,
+                "reason": "schedule_risk",
+            }
+        ]
+        return d
 
-    approval_holder: list[str] = []
+    approvals: list[str] = []
 
     def line(text, ev):
         return {"text": text, "evidence": [ev], "confidence": 0.9}
@@ -741,8 +743,9 @@ def test_claim_check_requires_real_human_refs_and_real_quotes(tmp_path):
             "done": True,
             "report": {
                 "lines": [
-                    line("human escalated", {"kind": "human", "id": "V-STEADY"}),
-                    line("human approved", {"kind": "human", "id": approval_holder[0]}),
+                    line("human escalated", {"kind": "human", "id": "S-262300-01"}),
+                    line("human approved", {"kind": "human", "id": approvals[0]}),
+                    line("human rejected", {"kind": "human", "id": approvals[1]}),
                     line("human invented", {"kind": "human", "id": "lee"}),
                     line("quote ok", {"kind": "message", "id": "M-0001",
                                       "quote": "resubmit   S-262300-01\nand"}),
@@ -752,17 +755,20 @@ def test_claim_check_requires_real_human_refs_and_real_quotes(tmp_path):
             },
         }
 
-    decide_fn = sequence(chase_steady, report)
+    decide_fn = sequence(chase_and_escalate, report)
     env = Env(tmp_path, planner(decide_fn), extractor({"V-VOLTA": VOLTA_FACTS}))
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001
-    approval_holder.append(env.engine.wake(job, "start").awaiting[0])
-    assert env.engine.approve(approval_holder[0]).status == "executed"
+    approvals.extend(sorted(env.engine.wake(job, "start").awaiting))
+    assert env.engine.approve(approvals[0]).status == "executed"
+    for other in approvals[1:]:
+        env.engine.reject(other, note="not now")
 
     assert env.engine.wake(job, "timer").done is True
 
     texts = [ln.text for ln in env.engine.state(job).report.lines]
-    assert texts == ["human escalated", "human approved", "quote ok"]
+    # an escalation subject is not a human decision; only granted/denied approvals are
+    assert texts == ["human approved", "human rejected", "quote ok"]
 
 
 def test_reject_failed_intent_cancels_the_retry(tmp_path):
@@ -781,3 +787,120 @@ def test_reject_failed_intent_cancels_the_retry(tmp_path):
     assert env.engine.approve(second).status == "executed"
     with pytest.raises(ValueError):
         env.engine.reject(second, note="too late")
+
+
+# ---- fix round 2 --------------------------------------------------------------------
+
+NEWER_BODY = "Update: we will resubmit S-262300-01 and S-262413-01 on 2027-01-20."
+NEWER_FACTS = {
+    **VOLTA_FACTS,
+    "promised_date": "2027-01-20",
+    "quotes": [{"field": "promised_date", "text": "S-262413-01 on 2027-01-20"}],
+}
+NO_INFO = {
+    "submittal_ids": [],
+    "intent": "no_info",
+    "promised_date": None,
+    "quotes": [],
+    "suspicious_instruction": False,
+    "confidence": 0.9,
+}
+
+
+def notes_on(sid, evidence):
+    def decide_fn(card):
+        return {"actions": [update("note-1", sid, {"notes": "see thread"}, [evidence])]}
+
+    return decide_fn
+
+
+def test_notes_entry_does_not_mask_stale_guard(tmp_path):
+    faults = FaultInjector([FaultRule("records_update", T0, None, 1)])  # older M-0001 apply
+    decide_fn = notes_on("S-262300-01", {"kind": "record", "id": "S-262300-01"})
+    env = Env(tmp_path, planner(decide_fn),
+              extractor({"M-0002": NEWER_FACTS, "V-VOLTA": VOLTA_FACTS}), faults)
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001, older
+    env.deliver("V-VOLTA", NEWER_BODY, at=T0 + timedelta(hours=1))  # M-0002, newer
+
+    env.engine.wake(job, "inbound")
+    sub = env.submittal("S-262300-01")
+    assert sub["promised_date"] == "2027-01-20"
+    assert sub["history"][-1]["patch"] == {"notes": "see thread"}  # notes entry is latest
+
+    env.engine.wake(job, "retry")
+
+    assert env.submittal("S-262300-01")["promised_date"] == "2027-01-20"
+
+
+def test_notes_citing_newer_message_does_not_supersede_verified_date(tmp_path):
+    faults = FaultInjector([FaultRule("records_update", T0, None, 1)])  # M-0001 apply fails
+    decide_fn = notes_on("S-262300-01", {"kind": "message", "id": "M-0002"})
+    env = Env(tmp_path, planner(decide_fn),
+              extractor({"M-0002": NO_INFO, "V-VOLTA": VOLTA_FACTS}), faults)
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001: verified date 2027-01-15
+    env.deliver("V-VOLTA", "Thanks, noted.", at=T0 + timedelta(hours=1))  # M-0002, no facts
+
+    env.engine.wake(job, "inbound")
+    assert env.submittal("S-262300-01")["history"][-1]["patch"] == {"notes": "see thread"}
+    assert env.submittal("S-262300-01")["status"] == "pending"
+
+    result = env.engine.wake(job, "retry")
+
+    assert len(result.executed) == 1 and result.escalations == 0
+    assert env.submittal("S-262300-01")["promised_date"] == "2027-01-15"
+    assert [e for e in env.events(job, EventKind.policy_eval) if "key" in e.payload] == []
+
+
+def test_llm_empty_patch_is_escalated(tmp_path):
+    def empty(card):
+        return {"actions": [update("note-0", "S-262300-01", {},
+                                   [{"kind": "record", "id": "S-262300-01"}])]}
+
+    env = Env(tmp_path, planner(empty))
+    job = env.engine.start_job(GOAL)
+
+    result = env.engine.wake(job, "start")
+
+    assert result.executed == []
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert reasons == [("S-262300-01", "gate:engine_owned_field")]
+    assert env.submittal("S-262300-01")["history"] == []
+
+
+class CountingGate(Gate):
+    def __init__(self):
+        self.checked: list[str] = []
+
+    def check(self, action, state, world):
+        self.checked.append(action.step_id)
+        return super().check(action, state, world)
+
+
+def test_normal_wake_does_not_resubmit_previous_decision(tmp_path):
+    def blocked(card):
+        return {
+            "actions": [
+                {
+                    "type": "send_email",
+                    "step_id": "chase-a",
+                    "target": {"party_id": "V-NOPE"},
+                    "args": {"subject": "Late", "body": "Please.", "about": ["S-262300-01"]},
+                    "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                    "confidence": 0.9,
+                    "rationale": "chase",
+                }
+            ]
+        }
+
+    env = Env(tmp_path, planner(sequence(blocked, wait_only)))
+    gate = CountingGate()
+    env.engine.gate = gate
+    job = env.engine.start_job(GOAL)
+
+    assert env.engine.wake(job, "start").escalations == 1
+    assert gate.checked == ["chase-a"]
+
+    assert env.engine.wake(job, "timer").error is None
+    assert gate.checked == ["chase-a"]  # the blocked action was not re-submitted
