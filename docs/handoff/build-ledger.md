@@ -113,3 +113,4 @@ Spec: docs/keystone-design.md (reachable). Branch: phase-0-1-durable-core. Base 
 - Task 16 round 2: fix round 1 → resume a056a49 (it must work in ~/Desktop/keystone, now back on the feature branch; the wt worktree was removed).
 - Task 16 round 2: fix round 1 implementer DONE (df988de, R34), 262 passed. Re-review dispatched.
 - Task 16 round 2: fix round 1/5 (all addressed; R34 verified by probes: retry-after 0 → 20 retries × 1.0s then LLMUnavailable). Task 16 CODE COMPLETE (commits 1fba4a2..df988de). Remaining: Groq bench + recording (needs GROQ_API_KEY). Minor deferred: load_cases AttributeError on non-dict JSON. Handoff doc docs/HANDOFF.md written for Yajat's friend.
+- Research pass 2 merged (docs/research/research-pass-2.md + backlog). Build window: official rules say Round 1 started Nov 9; Yajat should still email to confirm.
