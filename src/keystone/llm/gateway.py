@@ -3,6 +3,7 @@
 Forces schema-valid JSON (repairing at most twice), and records/replays calls via cassettes.
 """
 
+import math
 import os
 import re
 import time
@@ -33,7 +34,7 @@ T = TypeVar("T", bound=BaseModel)
 
 PARAMS = {"temperature": 0.0, "seed": 0}
 _RETRY_STATUS = (429, 503)
-_BACKOFF_START, _BACKOFF_CAP = 2.0, 60.0
+_BACKOFF_START, _BACKOFF_CAP, _MIN_WAIT = 2.0, 60.0, 1.0
 
 
 class LLMUnavailable(Exception):
@@ -72,7 +73,11 @@ class OpenAICompatProvider:
         transport: httpx.BaseTransport | None = None,
         max_retry_wait_s: float = 300,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        max_retry_attempts: int = 20,
     ):
+        self.clock = clock
+        self.max_retry_attempts = max_retry_attempts
         self.max_retry_wait_s = max_retry_wait_s
         self.sleep = sleep
         self.base_url = base_url.rstrip("/")
@@ -82,28 +87,38 @@ class OpenAICompatProvider:
         self.transport = transport
 
     def _post_with_backoff(self, client: httpx.Client, body: dict, headers: dict) -> httpx.Response:
-        """POST, waiting out HTTP 429/503: the ``retry-after`` seconds if the server gives
-        them, else 2 s doubling to a 60 s cap, until ``max_retry_wait_s`` would be exceeded."""
-        waited, attempt = 0.0, 0
+        """POST, waiting out HTTP 429/503, within one ``complete()`` call (the gateway's repair
+        loop may call it again, each with a fresh budget).
+
+        Each wait is the ``retry-after`` seconds if the server gives them, else 2 s doubling to
+        a 60 s cap, and never under 1 s. Gives up with LLMUnavailable after
+        ``max_retry_attempts`` retries, or before a wait that would take the elapsed time
+        (request time plus sleeps, on the monotonic clock) past ``max_retry_wait_s``.
+        """
+        start = self.clock()
+        attempt = 0
         while True:
-            resp = client.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+            resp = self._post(client, body, headers)
             if resp.status_code not in _RETRY_STATUS:
                 return resp
-            wait = min(_BACKOFF_START * 2**attempt, _BACKOFF_CAP)
+            wait = min(_BACKOFF_CAP, _BACKOFF_START * 2 ** min(attempt, 6))
             try:
                 hinted = float(resp.headers["retry-after"])
-                if hinted >= 0:
-                    wait = hinted
+                if math.isfinite(hinted) and hinted >= 0:
+                    wait = max(hinted, _MIN_WAIT)
             except (KeyError, ValueError):
                 pass
-            if waited + wait > self.max_retry_wait_s:
+            elapsed = self.clock() - start
+            if attempt >= self.max_retry_attempts or elapsed + wait > self.max_retry_wait_s:
                 raise LLMUnavailable(
                     f"rate limited: HTTP {resp.status_code} still returned after "
-                    f"waiting {waited:.0f}s"
+                    f"{attempt} retries and {elapsed:.0f}s"
                 )
             self.sleep(wait)
-            waited += wait
             attempt += 1
+
+    def _post(self, client: httpx.Client, body: dict, headers: dict) -> httpx.Response:
+        return client.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
 
     def complete(self, messages: list[dict], schema: dict, temperature: float) -> RawCompletion:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
@@ -156,7 +171,11 @@ def make_provider(cfg: ProviderConfig, responder: Callable[[list[dict]], str] | 
         return FakeProvider(responder, model=cfg.model)
     key = os.environ.get(cfg.api_key_env) if cfg.api_key_env else None
     return OpenAICompatProvider(
-        cfg.base_url, cfg.model, key or None, max_retry_wait_s=cfg.max_retry_wait_s
+        cfg.base_url,
+        cfg.model,
+        key or None,
+        max_retry_wait_s=cfg.max_retry_wait_s,
+        max_retry_attempts=cfg.max_retry_attempts,
     )
 
 

@@ -16,7 +16,8 @@ class ProviderConfig(BaseModel):
     base_url: str
     model: str
     api_key_env: str | None = None
-    max_retry_wait_s: float = 300  # total time to wait out HTTP 429/503 before giving up
+    max_retry_wait_s: float = 300  # elapsed time spent waiting out HTTP 429/503 per call
+    max_retry_attempts: int = 20  # and the most retries per call
 
 
 class LLMConfig(BaseModel):

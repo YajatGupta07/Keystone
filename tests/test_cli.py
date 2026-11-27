@@ -281,3 +281,18 @@ def test_bench_models_with_groq_profile(tmp_path, monkeypatch):
         "base_url": "https://api.groq.com/openai/v1",
         "api_key": "test-key",
     }
+
+
+def test_bench_models_bad_cases_dir_is_a_usage_error(tmp_path):
+    missing = runner.invoke(app, ["bench-models", "--models", "m", "--cases", str(tmp_path / "nope")])
+    assert missing.exit_code == 2 and "no bench cases" in missing.output
+    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
+    broken = runner.invoke(app, ["bench-models", "--models", "m", "--cases", str(tmp_path)])
+    assert broken.exit_code == 2 and "bad.json" in broken.output
+    (tmp_path / "bad.json").write_text('{"kind": "decide", "name": "x", "expect": {}}')
+    partial = runner.invoke(app, ["bench-models", "--models", "m", "--cases", str(tmp_path)])
+    assert partial.exit_code == 2 and "missing" in partial.output
+
+
+def test_typer_app_hides_locals_in_tracebacks():
+    assert app.pretty_exceptions_show_locals is False

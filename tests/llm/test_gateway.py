@@ -248,18 +248,38 @@ def test_gateway_negative_max_repairs_is_a_value_error():
     assert prov.calls == []
 
 
-def _retrying(responses, sleeps, budget=300, key="topsecret"):
-    """A provider whose transport answers from `responses` (one per call) and whose sleep
-    records instead of sleeping."""
+class FakeTime:
+    """Injectable sleep + monotonic clock: sleeping advances the clock, nothing really waits."""
+
+    def __init__(self, per_request: float = 0.0):
+        self.now, self.per_request, self.sleeps = 0.0, per_request, []
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def clock(self) -> float:
+        return self.now
+
+
+def _retrying(responses, sleeps, budget=300, key="topsecret", attempts=20, per_request=0.0):
+    """A provider whose transport answers from `responses` (one per call, the last repeating)
+    and whose sleeps are recorded into `sleeps` instead of happening."""
     calls = []
+    ft = FakeTime()
 
     def handler(request):
         calls.append(request)
+        ft.now += per_request
         return responses[min(len(calls), len(responses)) - 1]
+
+    def sleep(seconds):
+        ft.sleep(seconds)
+        sleeps.append(seconds)
 
     p = OpenAICompatProvider(
         "http://x.test/v1", "m", key, transport=httpx.MockTransport(handler),
-        max_retry_wait_s=budget, sleep=sleeps.append,
+        max_retry_wait_s=budget, sleep=sleep, clock=ft.clock, max_retry_attempts=attempts,
     )  # fmt: skip
     return p, calls
 
@@ -311,3 +331,38 @@ def test_400_is_not_retried():
 def test_make_provider_passes_retry_budget(monkeypatch):
     cfg = ProviderConfig(kind="openai_compat", base_url="http://x", model="m", max_retry_wait_s=42)
     assert make_provider(cfg).max_retry_wait_s == 42
+
+
+def test_retry_after_zero_is_floored_and_attempts_are_capped():
+    sleeps: list[float] = []
+    p, calls = _retrying([httpx.Response(429, headers={"retry-after": "0"})], sleeps, attempts=5)
+    with pytest.raises(LLMUnavailable, match="rate limited.*5 retries"):
+        p.complete(MSGS, {}, 0.0)
+    assert sleeps == [1.0] * 5 and len(calls) == 6
+
+
+def test_default_attempt_cap_bounds_endless_429s_without_overflow():
+    sleeps: list[float] = []
+    p, calls = _retrying([httpx.Response(429)], sleeps, budget=10**9)
+    with pytest.raises(LLMUnavailable, match="rate limited"):
+        p.complete(MSGS, {}, 0.0)
+    assert len(calls) == 21 and len(sleeps) == 20
+    assert sleeps[:8] == [2, 4, 8, 16, 32, 60, 60, 60] and max(sleeps) == 60
+
+
+def test_budget_counts_request_time_not_only_sleeps():
+    sleeps: list[float] = []
+    # every request takes 4 s; waits are 2, 4, 8: the third wait would end at 18+8 > 15, and
+    # sleeps alone (2+4+8 = 14) would have fit the budget
+    p, calls = _retrying([httpx.Response(429)], sleeps, budget=15, per_request=4.0)
+    with pytest.raises(LLMUnavailable, match="rate limited"):
+        p.complete(MSGS, {}, 0.0)
+    assert sleeps == [2, 4] and len(calls) == 3
+
+
+def test_nan_and_garbage_retry_after_fall_back_to_backoff():
+    for bad in ("nan", "soon", "-3"):
+        sleeps: list[float] = []
+        p, _ = _retrying([httpx.Response(429, headers={"retry-after": bad}), OK], sleeps)
+        p.complete(MSGS, {}, 0.0)
+        assert sleeps == [2.0]

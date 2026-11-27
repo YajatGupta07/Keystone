@@ -76,7 +76,15 @@ _SCORED_KEYS = {
 
 
 def load_cases(cases_dir: Path) -> list[dict]:
-    cases = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(Path(cases_dir).glob("*.json"))]
+    paths = sorted(Path(cases_dir).glob("*.json"))
+    if not paths:
+        raise ValueError(f"no bench cases (*.json) in {cases_dir}")
+    cases = []
+    for path in paths:
+        try:
+            cases.append(json.loads(path.read_text(encoding="utf-8")))
+        except ValueError as e:  # includes JSONDecodeError and bad UTF-8
+            raise ValueError(f"bench case {path.name} is not valid JSON: {e}") from e
     for case in cases:
         if case.get("kind") not in ("extract", "decide"):
             raise ValueError(f"bench case {case.get('name')!r}: kind must be extract or decide")

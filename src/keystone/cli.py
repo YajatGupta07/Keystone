@@ -46,7 +46,11 @@ from keystone.llm.gateway import LLMUnavailable
 from keystone.mcp.keystone_server import build_keystone_server
 from keystone.mcp.world_server import build_world_server
 
-app = typer.Typer(help="Keystone: a durable procurement agent.", no_args_is_help=True)
+app = typer.Typer(
+    help="Keystone: a durable procurement agent.",
+    no_args_is_help=True,
+    pretty_exceptions_show_locals=False,  # tracebacks must never print API keys
+)
 
 NEEDS_KEY = "this job needs a model key: set KEYSTONE_API_KEY or run with --mode live"
 DEMO_SCENARIO = "A3-late-submittals"
@@ -57,7 +61,10 @@ ModeOpt = Annotated[Mode, typer.Option(help="live: call the model; record: call 
 ConfigOpt = Annotated[Path | None, typer.Option(help="Path to keystone.toml.")]
 ProfileOpt = Annotated[
     str | None,
-    typer.Option(help="Model profile, e.g. groq (default: $KEYSTONE_PROFILE, else keystone.toml)."),
+    typer.Option(
+        help="Model profile, e.g. groq (default: $KEYSTONE_PROFILE, else keystone.toml). "
+        "Replay with a profile needs a cassette recorded with that profile."
+    ),
 ]
 
 
@@ -244,6 +251,10 @@ def bench_models(
     names = [m.strip() for m in (models or "").split(",") if m.strip()]
     if not names:
         raise typer.BadParameter("give at least one model", param_hint="--models")
+    try:
+        bench.load_cases(cases)
+    except (ValueError, OSError) as e:
+        raise typer.BadParameter(str(e), param_hint="--cases") from e
     rows = bench.bench_models(names, cases, base_url, api_key=api_key)
     header = f"{'model':<24}{'cases':>6}{'valid_json':>12}{'accuracy':>10}{'p50_ms':>10}{'unavail':>9}"
     typer.echo(header)

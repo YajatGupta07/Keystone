@@ -11,7 +11,8 @@ model = "qwen3:8b"
 # Hosted alternative: Groq free tier (30 RPM, 8K TPM per model). Use it with
 #   export GROQ_API_KEY=...   (never put the key in this file)
 #   keystone run A3 --profile groq        (or KEYSTONE_PROFILE=groq)
-# which is the built-in profile equivalent to:
+# which is the built-in profile equivalent to the block below. Cassettes are per model: a
+# groq-profile replay needs a cassette recorded with the groq profile.
 #
 # [llm.planner]
 # kind = "openai_compat"
