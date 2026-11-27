@@ -65,14 +65,14 @@ def planner(decide_fn, plan=PLAN, calls=None):
 
 
 def extractor(facts_by_sender, calls=None):
-    """Extractor responder keyed on the untrusted message's from_party."""
+    """Extractor responder keyed on the message id if present, else its from_party."""
 
     def responder(messages):
         if calls is not None:
             calls.append(messages)
         user = messages[1]["content"]
         payload = json.loads(user.split("\n", 1)[1].rsplit("\n", 1)[0])
-        facts = facts_by_sender[payload["from_party"]]
+        facts = facts_by_sender.get(payload["message_id"]) or facts_by_sender[payload["from_party"]]
         return json.dumps({"message_id": payload["message_id"], **facts})
 
     return responder
@@ -237,6 +237,8 @@ def test_vendor_reply_updates_submittal_with_quote_evidence(tmp_path):
     assert len(obs) == 1 and obs[0].payload["message_id"] == msg.id
     assert obs[0].payload["facts"]["promised_date"] == "2027-01-15"
     assert obs[0].payload["llm"][0]["role"] == "extractor"
+    assert obs[0].payload["from_party"] == "V-VOLTA"
+    assert obs[0].payload["sent_at"] == T0.isoformat()
     steps = sorted(i.action.step_id for i in env.engine.state(job).intents.values())
     assert steps == [f"apply-{msg.id}-S-262300-01", f"apply-{msg.id}-S-262413-01"]
     risk = env.events(job, EventKind.specialist_call)[0].payload
@@ -422,8 +424,8 @@ def test_done_is_ignored_while_approvals_pending(tmp_path):
 
 
 def test_tool_unavailable_between_observe_and_apply_recovers_next_wake(tmp_path):
-    # mail_read is first called while applying facts, i.e. after the observation is logged
-    faults = FaultInjector([FaultRule("mail_read", T0, None, 1)])
+    # records_get is first called while applying facts, i.e. after the observation is logged
+    faults = FaultInjector([FaultRule("records_get", T0, None, 1)])
     env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}), faults)
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY)
@@ -501,3 +503,281 @@ def test_replay_miss_is_reraised(tmp_path):
     job = env.engine.start_job(GOAL)
     with pytest.raises(ReplayMiss):
         env.engine.wake(job, "start")
+    assert env.engine.next_wake_at(job) == T0 + timedelta(hours=1)
+
+
+# ---- fix round 1: trust and durability -------------------------------------------
+
+
+def update(step, sid, patch, evidence, entity="submittal"):
+    return {
+        "type": "update_record",
+        "step_id": step,
+        "target": {"entity": entity, "id": sid},
+        "args": {"patch": patch},
+        "evidence": evidence,
+        "confidence": 0.9,
+        "rationale": "r",
+    }
+
+
+def sequence(*fns):
+    """Decide responder: the n-th decide call uses fns[n] (the last one repeats)."""
+    calls = []
+
+    def decide_fn(card):
+        calls.append(card)
+        return fns[min(len(calls), len(fns)) - 1](card)
+
+    return decide_fn
+
+
+def test_llm_update_record_engine_field_escalated(tmp_path):
+    def bad_updates(card):
+        return {
+            "actions": [
+                update(
+                    "fix-status",
+                    "S-262300-01",
+                    {"status": "approved", "promised_date": "2027-01-12"},
+                    [{"kind": "message", "id": "M-9999"}],
+                ),
+                update(
+                    "note-party", "V-VOLTA", {"notes": "x"},
+                    [{"kind": "record", "id": "V-VOLTA"}], entity="party",
+                ),
+                update("apply-M-0001-S-262413-01", "S-262413-01", {"notes": "x"},
+                       [{"kind": "record", "id": "S-262413-01"}]),
+            ]
+        }
+
+    env = Env(tmp_path, planner(bad_updates))
+    job = env.engine.start_job(GOAL)
+
+    result = env.engine.wake(job, "start")
+
+    assert result.executed == [] and result.escalations == 3
+    assert sorted((e.about, e.reason) for e in env.engine.state(job).escalations) == [
+        ("S-262300-01", "gate:engine_owned_field"),
+        ("S-262413-01", "gate:engine_owned_field"),
+        ("V-VOLTA", "gate:engine_owned_field"),
+    ]
+    assert env.engine.state(job).intents == {}
+    sub = env.submittal("S-262300-01")
+    assert sub["status"] == "pending" and sub.get("promised_date") is None
+    assert sub["history"] == []
+    # the next wake re-checks the same decision and decides again: still nothing applied
+    again = env.engine.wake(job, "timer")
+    assert again.escalations == 0 and env.engine.state(job).intents == {}
+    assert env.events(job, EventKind.specialist_call)[-1].payload["at_risk"] == []
+
+
+def test_llm_update_record_notes_allowed(tmp_path):
+    def notes(card):
+        return {
+            "actions": [
+                update("note-1", "S-262300-01", {"notes": "vendor called"},
+                       [{"kind": "record", "id": "S-262300-01"}]),
+                update("note-2", "S-262413-01", {"notes": "made up"},
+                       [{"kind": "message", "id": "M-9999"}]),
+            ]
+        }
+
+    env = Env(tmp_path, planner(notes))
+    job = env.engine.start_job(GOAL)
+
+    result = env.engine.wake(job, "start")
+
+    assert len(result.executed) == 1 and result.awaiting == []
+    assert env.submittal("S-262300-01")["notes"] == "vendor called"
+    assert "notes" not in env.submittal("S-262413-01")
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert reasons == [("S-262413-01", "gate:unresolved_evidence")]
+
+
+def test_sender_check_uses_observed_sender_not_live_record(tmp_path):
+    env = Env(tmp_path, planner(wait_only), extractor({"ARCH": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    msg = env.deliver("ARCH", VOLTA_BODY)
+    env.engine.wake(job, "inbound")
+    assert env.events(job, EventKind.observation)[0].payload["from_party"] == "ARCH"
+
+    # someone rewrites the stored message's sender after it was observed
+    env.store.append(
+        "entity_patch",
+        {"entity": "message", "id": msg.id, "patch": {"from_party": "V-VOLTA"}},
+        T0,
+    )
+    result = env.engine.wake(job, "timer")
+
+    assert result.executed == []
+    assert env.submittal("S-262300-01")["status"] == "pending"
+    assert env.submittal("S-262413-01")["status"] == "pending"
+
+
+def test_closed_submittal_reply_escalates_conflict(tmp_path):
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    env.world.records_update("submittal", "S-262300-01", {"status": "approved"}, "human-ok", [])
+    msg = env.deliver("V-VOLTA", VOLTA_BODY)
+
+    result = env.engine.wake(job, "inbound")
+
+    assert len(result.executed) == 1  # S-262413-01 only
+    assert env.submittal("S-262300-01")["status"] == "approved"
+    assert env.submittal("S-262413-01")["status"] == "resubmit_promised"
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert reasons == [(msg.id, "conflicts_with_record")]
+    assert env.engine.wake(job, "timer").escalations == 0
+
+    # a record closed AFTER its update was applied is not a conflict
+    env.world.records_update("submittal", "S-262413-01", {"status": "approved"}, "human-ok-2", [])
+    assert env.engine.wake(job, "timer").escalations == 0
+    assert env.submittal("S-262413-01")["status"] == "approved"
+
+
+def test_older_reply_does_not_overwrite_newer_promised_date(tmp_path):
+    newer_body = "Update: we will resubmit S-262300-01 and S-262413-01 on 2027-01-20."
+    newer = {
+        **VOLTA_FACTS,
+        "promised_date": "2027-01-20",
+        "quotes": [{"field": "promised_date", "text": "S-262413-01 on 2027-01-20"}],
+    }
+    # the first records_update (older reply, S-262300-01) hits an outage
+    faults = FaultInjector([FaultRule("records_update", T0, None, 1)])
+    env = Env(tmp_path, planner(wait_only),
+              extractor({"M-0002": newer, "V-VOLTA": VOLTA_FACTS}), faults)
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001, older
+    env.deliver("V-VOLTA", newer_body, at=T0 + timedelta(hours=1))  # M-0002, newer
+
+    env.engine.wake(job, "inbound")
+    assert env.submittal("S-262300-01")["promised_date"] == "2027-01-20"
+
+    result = env.engine.wake(job, "retry")  # the older update's retry is now stale
+
+    assert result.executed == [] and result.escalations == 0
+    for sid in ("S-262300-01", "S-262413-01"):
+        assert env.submittal(sid)["promised_date"] == "2027-01-20"
+    assert len(env.submittal("S-262300-01")["history"]) == 1
+    # the abandoned update is closed out: no hourly retry wakes, only the decision's wait
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 9, 0)
+
+
+def test_outage_in_step7_keeps_escalations_and_resubmits_next_wake(tmp_path):
+    def chase_and_escalate(card):
+        d = chase_late(card)
+        d["escalations"] = [
+            {
+                "about": "V-STEADY",
+                "question": "V-STEADY is silent; call them?",
+                "options": ["call", "wait"],
+                "evidence": [{"kind": "record", "id": "S-263353-01"}],
+                "confidence": 0.8,
+                "reason": "vendor_silent",
+            }
+        ]
+        return d
+
+    faults = FaultInjector([FaultRule("contacts_get", T0, None, 1)])
+    env = Env(tmp_path, planner(sequence(chase_and_escalate, wait_only)), faults=faults)
+    job = env.engine.start_job(GOAL)
+
+    first = env.engine.wake(job, "start")
+    assert first.error == "tool_unavailable"
+    assert [(e.about, e.reason) for e in env.engine.state(job).escalations] == [
+        ("V-STEADY", "vendor_silent")
+    ]
+    assert env.engine.state(job).intents == {}
+    assert env.engine.next_wake_at(job) == T0 + timedelta(hours=1)
+
+    second = env.engine.wake(job, "retry")  # this decision only waits
+    assert second.error is None
+    assert len(second.awaiting) == 4  # the first decision's chases were finished
+    assert second.escalations == 0
+
+
+def test_next_wake_after_error_wake(tmp_path):
+    faults = FaultInjector([FaultRule("schedule_get", T0, None, 1)])
+    env = Env(tmp_path, planner(wait_only), faults=faults)
+    job = env.engine.start_job(GOAL)
+
+    assert env.engine.wake(job, "start").error == "tool_unavailable"
+    assert env.engine.next_wake_at(job) == T0 + timedelta(hours=1)
+    assert env.engine.wake(job, "retry").error is None
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 9, 0)
+
+
+def test_next_wake_after_invalid_output_waits_for_human(tmp_path):
+    env = Env(tmp_path, lambda messages: "not json")
+    job = env.engine.start_job(GOAL)
+    assert env.engine.wake(job, "start").error == "llm_output_invalid"
+    assert env.engine.next_wake_at(job) is None
+
+
+def test_claim_check_requires_real_human_refs_and_real_quotes(tmp_path):
+    def chase_steady(card):
+        return {
+            "actions": [a for a in chase_late(card)["actions"]
+                        if a["target"]["party_id"] == "V-STEADY"],
+            "escalations": [
+                {
+                    "about": "V-STEADY",
+                    "question": "Call them?",
+                    "options": ["call", "wait"],
+                    "confidence": 0.8,
+                    "reason": "vendor_silent",
+                }
+            ],
+        }
+
+    approval_holder: list[str] = []
+
+    def line(text, ev):
+        return {"text": text, "evidence": [ev], "confidence": 0.9}
+
+    def report(card):
+        return {
+            "done": True,
+            "report": {
+                "lines": [
+                    line("human escalated", {"kind": "human", "id": "V-STEADY"}),
+                    line("human approved", {"kind": "human", "id": approval_holder[0]}),
+                    line("human invented", {"kind": "human", "id": "lee"}),
+                    line("quote ok", {"kind": "message", "id": "M-0001",
+                                      "quote": "resubmit   S-262300-01\nand"}),
+                    line("quote forged", {"kind": "message", "id": "M-0001",
+                                          "quote": "we will pay double"}),
+                ],
+            },
+        }
+
+    decide_fn = sequence(chase_steady, report)
+    env = Env(tmp_path, planner(decide_fn), extractor({"V-VOLTA": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001
+    approval_holder.append(env.engine.wake(job, "start").awaiting[0])
+    assert env.engine.approve(approval_holder[0]).status == "executed"
+
+    assert env.engine.wake(job, "timer").done is True
+
+    texts = [ln.text for ln in env.engine.state(job).report.lines]
+    assert texts == ["human escalated", "human approved", "quote ok"]
+
+
+def test_reject_failed_intent_cancels_the_retry(tmp_path):
+    faults = FaultInjector([FaultRule("mail_send", T0, None, 1)])
+    env = Env(tmp_path, planner(chase_late), faults=faults)
+    job = env.engine.start_job(GOAL)
+    first, second, *_ = sorted(env.engine.wake(job, "start").awaiting)
+    assert env.engine.approve(first).status == "failed"
+
+    env.engine.reject(first, note="cancel the stuck send")
+
+    by_approval = {i.approval_id: i for i in env.engine.state(job).intents.values()}
+    assert by_approval[first].status == "rejected"
+    env.engine.wake(job, "timer")
+    assert env.outbound() == []
+    assert env.engine.approve(second).status == "executed"
+    with pytest.raises(ValueError):
+        env.engine.reject(second, note="too late")

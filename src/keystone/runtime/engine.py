@@ -11,22 +11,33 @@ Hard rules enforced here, never delegated to the model:
 
 - Inbound text is untrusted. Only extractor facts whose quotes were verified against
   the body are used, a suspicious message changes nothing, low confidence or two
-  candidate dates escalate, and a reply only updates submittals of its own sender.
+  candidate dates escalate, and a reply only updates submittals of its own sender
+  (the sender recorded at observe time, never re-read live).
+- Submittal status and dates are engine-owned: the planner may only write a
+  submittal's ``notes`` (with evidence that resolves); anything else is escalated as
+  ``gate:engine_owned_field``. The engine never reopens a closed submittal
+  (``conflicts_with_record``) and never lets an older reply overwrite a newer one.
 - Nothing bypasses the gate, and Tier 2 waits for a human (the outbox enforces it).
 - The report's at-risk list comes from CPM, and report evidence must resolve to real
-  objects; unresolvable evidence is dropped, and so is a line left with none.
+  objects (a message quote must appear in the body; a human ref must be an approval
+  or escalation of this job); unresolvable evidence is dropped, and so is a line
+  left with none.
 - Invalid model output becomes an escalation, never a guess.
 
 Every step is idempotent, so a wake that stops early (``ToolUnavailable``) or a
-process that dies mid-wake is repaired by simply waking again. In particular, Tier-1
-updates are re-derived from every observation in the ledger on every wake: their
-outbox keys make re-application a no-op, and an update that never ran (crash or
-outage between ``observation`` and the update) runs on the next wake.
+process that dies mid-wake is repaired by simply waking again: Tier-1 updates are
+re-derived from every observation in the ledger on every wake, the latest decision's
+actions that never reached the outbox are submitted again, and a decision's
+escalations are logged before its actions. Engine bookkeeping fold ignores is logged
+as ``policy_eval``: ``{wake_error}`` when a wake stopped early (``next_wake_at`` then
+retries in an hour) and ``{key, outcome}`` when an unfinished engine update is
+abandoned as superseded or conflicting (so it is no reason to wake).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 
@@ -34,15 +45,20 @@ from pydantic import BaseModel, Field
 
 from keystone.harness.clock import VirtualClock
 from keystone.harness.faults import ToolUnavailable
-from keystone.llm.gateway import Gateway, LLMOutputInvalid
+from keystone.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable
 from keystone.runtime.decisions import Action, Escalation, EvidenceRef, Report
-from keystone.runtime.gate import Gate
+from keystone.runtime.gate import Gate, idempotency_key
 from keystone.runtime.ledger import EventKind, Ledger
 from keystone.runtime.outbox import Outbox, Outcome
 from keystone.runtime.planner import build_state_card, decide, plan_job
 from keystone.runtime.state import IntentRecord, JobState, fold
 from keystone.specialists.cpm import RiskItem, compute, submittal_schedule_risk
-from keystone.specialists.extract import ReplyFacts, _quote_contains_date, extract_reply
+from keystone.specialists.extract import (
+    ReplyFacts,
+    extract_reply,
+    normalize_text,
+    quote_contains_date,
+)
 from keystone.world.models import Submittal
 from keystone.world.service import AGENT_ID, WorldService
 
@@ -54,6 +70,8 @@ _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
 _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
 _RECORD_ENTITIES = ("submittal", "party", "equipment", "message")
+_LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-owned
+_SETTLED = frozenset({"executed", "confirmed"})
 
 
 class WakeResult(BaseModel):
@@ -125,7 +143,11 @@ class Engine:
         try:
             return self._run(ctx)
         except ToolUnavailable:
+            self._mark_wake_error(ctx, "tool_unavailable")
             return self._result(job_id, ctx, error="tool_unavailable")
+        except LLMUnavailable as exc:  # includes ReplayMiss: recorded, then re-raised
+            self._mark_wake_error(ctx, type(exc).__name__)
+            raise
 
     def approve(self, approval_id: str, by: str = "human") -> Outcome:
         job_id, record = self._find_approval(approval_id)
@@ -138,8 +160,8 @@ class Engine:
 
     def reject(self, approval_id: str, note: str) -> None:
         job_id, record = self._find_approval(approval_id)
-        if record.status != "awaiting_approval":
-            raise ValueError(f"{approval_id} is {record.status}, not awaiting approval")
+        if record.status not in ("awaiting_approval", "failed"):
+            raise ValueError(f"{approval_id} is {record.status}; only awaiting or failed")
         self.ledger.append(
             job_id,
             EventKind.approval_denied,
@@ -148,20 +170,35 @@ class Engine:
         )
 
     def next_wake_at(self, job_id: str) -> datetime | None:
-        state = self.state(job_id)
+        events = self.ledger.events(job_id)
+        state = fold(events)
         if state.status == "done":
             return None
         candidates = [w.until for w in state.waits]
-        if any(i.status == "failed" for i in state.intents.values()):
+        closed = self._closed(job_id)
+        retry = any(
+            i.status == "failed" and i.key not in closed for i in state.intents.values()
+        )
+        # The latest wake stopped early (tool outage, provider down): retry it. An
+        # invalid-output wake is not marked; it waits for a human instead.
+        last_wake = max((n for n, e in enumerate(events) if e.kind is EventKind.wake), default=-1)
+        if any(
+            e.kind is EventKind.policy_eval and "wake_error" in e.payload
+            for e in events[last_wake + 1 :]
+        ):
+            retry = True
+        if retry:
             candidates.append(self.clock.now() + RETRY_AFTER)
         return min(candidates, default=None)
 
     # ---- the wake ---------------------------------------------------------
 
     def _run(self, ctx: _Wake) -> WakeResult:
-        # 2. reconcile, then retry approved work that failed on a tool outage
+        # 2. reconcile; retry approved work that failed on a tool outage; finish the
+        #    latest decision's actions that a stopped wake never submitted
         self.outbox.reconcile(ctx.job_id, ctx.now)
         self._retry_outage_failures(ctx)
+        self._resubmit_latest_decision(ctx)
 
         # 3. new inbound mail -> verified facts
         new_facts = self._observe_inbound(ctx)
@@ -205,17 +242,20 @@ class Engine:
             {"decision": decision.model_dump(mode="json"), "llm": [asdict(record)]},
         )
 
-        # 7. every action through the gate and the outbox
-        for action in decision.actions:
-            self._submit(ctx, action)
-
-        # 8. escalations, then the claim-checked report when truly done
+        # 7. escalations first (an outage while submitting must not lose them), then
+        #    every action through the engine guard, the gate and the outbox
         for esc in decision.escalations:
             self._escalate(ctx, esc)
+        for action in decision.actions:
+            self._submit_proposed(ctx, action)
+
+        # 8. the claim-checked report, only when truly done
         state = self.state(ctx.job_id)
         pending = any(i.status == "awaiting_approval" for i in state.intents.values())
         if decision.done and not pending:
-            report, dropped = self._claim_check(decision.report or Report(), risk)
+            report, dropped = self._claim_check(
+                ctx.job_id, decision.report or Report(), risk
+            )
             self._append(
                 ctx,
                 EventKind.report,
@@ -251,6 +291,9 @@ class Engine:
                 EventKind.observation,
                 {
                     "message_id": msg.id,
+                    # sender and time as observed now; later wakes never re-read them live
+                    "from_party": msg.from_party,
+                    "sent_at": msg.sent_at.isoformat(),
                     "facts": facts.model_dump(mode="json"),
                     "llm": [asdict(record)],
                 },
@@ -260,11 +303,27 @@ class Engine:
         return new_facts
 
     def _apply_facts(self, ctx: _Wake) -> None:
-        for ev in self.ledger.events(ctx.job_id):
-            if ev.kind is EventKind.observation and ev.payload.get("facts") is not None:
-                self._apply_one(ctx, ReplyFacts.model_validate(ev.payload["facts"]))
+        observed: dict[str, tuple[datetime, str]] = {}  # message id -> (sent_at, id), all jobs
+        mine: list[dict] = []
+        for ev in self.ledger.events():
+            if ev.kind is not EventKind.observation:
+                continue
+            p = ev.payload
+            observed[p["message_id"]] = (datetime.fromisoformat(p["sent_at"]), p["message_id"])
+            if ev.job_id == ctx.job_id and p.get("facts") is not None:
+                mine.append(p)
+        for p in mine:
+            self._apply_one(
+                ctx, ReplyFacts.model_validate(p["facts"]), p["from_party"], observed
+            )
 
-    def _apply_one(self, ctx: _Wake, facts: ReplyFacts) -> None:
+    def _apply_one(
+        self,
+        ctx: _Wake,
+        facts: ReplyFacts,
+        sender: str,
+        observed: dict[str, tuple[datetime, str]],
+    ) -> None:
         mid = facts.message_id
         msg_ref = EvidenceRef(kind="message", id=mid)
 
@@ -308,7 +367,7 @@ class Engine:
                 return
             promised = facts.promised_date
             quote = next(
-                (t for t in date_quotes if _quote_contains_date(" ".join(t.split()), promised)),
+                (t for t in date_quotes if quote_contains_date(normalize_text(t), promised)),
                 None,
             )
             if quote is None:  # verify_quotes guarantees one; never act without it
@@ -327,11 +386,23 @@ class Engine:
         else:
             return
 
-        if not facts.submittal_ids:
-            return
-        sender = self.world.mail_read(mid).from_party
+        intents = self.state(ctx.job_id).intents
         for sid in facts.submittal_ids:
-            if self.world.records_get("submittal", sid)["vendor_id"] != sender:
+            action = Action(
+                type="update_record",
+                step_id=f"apply-{mid}-{sid}",
+                target={"entity": "submittal", "id": sid},
+                args={"patch": patch},
+                evidence=[EvidenceRef(kind="message", id=mid, quote=quote)],
+                confidence=facts.confidence,
+                rationale=rationale,
+            )
+            key = self._key(ctx.job_id, action)
+            existing = intents.get(key)
+            if existing is not None and existing.status in _SETTLED:
+                continue  # already applied; later changes to the record are not conflicts
+            sub = self.world.records_get("submittal", sid)
+            if sub["vendor_id"] != sender:
                 escalate(
                     "sender_not_vendor",
                     f"Message {mid} from {sender} makes claims about submittals of another "
@@ -339,18 +410,55 @@ class Engine:
                     ["ignore", "review"],
                 )
                 continue
-            self._submit(
-                ctx,
-                Action(
-                    type="update_record",
-                    step_id=f"apply-{mid}-{sid}",
-                    target={"entity": "submittal", "id": sid},
-                    args={"patch": patch},
-                    evidence=[EvidenceRef(kind="message", id=mid, quote=quote)],
-                    confidence=facts.confidence,
-                    rationale=rationale,
-                ),
-            )
+            if sub["status"] in _CLOSED_STATUSES:
+                self._close_out(ctx, existing, "conflicts_with_record")
+                escalate(
+                    "conflicts_with_record",
+                    f"Message {mid} says {sid} will be resubmitted or was submitted, but the "
+                    f"record is {sub['status']}; which is right?",
+                    ["keep record", "reopen"],
+                )
+                continue
+            if self._superseded(sub, observed.get(mid), observed):
+                # a newer reply already set this record; never go back in time
+                self._close_out(ctx, existing, "superseded")
+                continue
+            self._submit(ctx, action)
+
+    def _mark_wake_error(self, ctx: _Wake, error: str) -> None:
+        """Log that this wake stopped early (``policy_eval {wake_error}``; fold ignores it)."""
+        self._append(ctx, EventKind.policy_eval, {"wake_error": error})
+
+    def _close_out(self, ctx: _Wake, intent: IntentRecord | None, outcome: str) -> None:
+        """Mark an unfinished engine update as abandoned, so it is no reason to wake again.
+
+        Logged as ``policy_eval {key, outcome}`` (fold ignores it; ``next_wake_at`` reads it).
+        """
+        if intent is None or intent.status in _SETTLED or intent.key in self._closed(ctx.job_id):
+            return
+        self._append(ctx, EventKind.policy_eval, {"key": intent.key, "outcome": outcome})
+
+    def _closed(self, job_id: str) -> set[str]:
+        return {
+            e.payload["key"]
+            for e in self.ledger.events(job_id)
+            if e.kind is EventKind.policy_eval and "key" in e.payload
+        }
+
+    @staticmethod
+    def _superseded(
+        sub: dict, this: tuple[datetime, str] | None, observed: dict[str, tuple[datetime, str]]
+    ) -> bool:
+        """True if the record's latest change cites a message observed after this one."""
+        history = sub.get("history") or []
+        if not history or this is None:
+            return False
+        return any(
+            ref.get("kind") == "message"
+            and ref.get("id") in observed
+            and observed[ref["id"]] > this
+            for ref in history[-1].get("evidence", [])
+        )
 
     def _risk(self, ctx: _Wake) -> list[RiskItem]:
         cpm = compute(self.world.schedule_get())
@@ -373,23 +481,63 @@ class Engine:
         )
         return risk
 
+    def _submit_proposed(self, ctx: _Wake, action: Action) -> None:
+        """Submit a planner-proposed action. The planner may only write a submittal's notes;
+        statuses and dates are engine-owned, set only from verified facts."""
+        if action.type == "update_record":
+            patch = action.args.get("patch")
+            if (
+                action.target.get("entity") != "submittal"
+                or not isinstance(patch, dict)
+                or not set(patch) <= _LLM_PATCHABLE
+                or action.step_id.startswith("apply-")
+            ):
+                self._block(ctx, action, "engine_owned_field")
+                return
+            resolves = self._evidence_checker(ctx.job_id, self._all_computation_ids())
+            if not all(resolves(e) for e in action.evidence):
+                self._block(ctx, action, "unresolved_evidence")
+                return
+        self._submit(ctx, action)
+
+    def _resubmit_latest_decision(self, ctx: _Wake) -> None:
+        latest = None
+        for ev in self.ledger.events(ctx.job_id):
+            if ev.kind is EventKind.decision:
+                latest = ev
+        if latest is None:
+            return
+        intents = self.state(ctx.job_id).intents
+        for raw in latest.payload["decision"].get("actions", []):
+            action = Action.model_validate(raw)
+            key = self._key(ctx.job_id, action)
+            if key not in intents:
+                self._submit_proposed(ctx, action)
+
+    @staticmethod
+    def _key(job_id: str, action: Action) -> str:
+        return idempotency_key(job_id, action.step_id, action.type, action.target, action.args)
+
+    def _block(self, ctx: _Wake, action: Action, reason: str) -> None:
+        about = action.target.get("party_id") or action.target.get("id") or action.step_id
+        self._escalate(
+            ctx,
+            Escalation(
+                about=str(about),
+                question=f"Proposed {action.type} (step {action.step_id}) was blocked "
+                f"by the gate: {reason}. Revise or cancel it?",
+                options=["revise", "cancel"],
+                evidence=action.evidence,
+                confidence=1.0,
+                reason=f"gate:{reason}",
+            ),
+        )
+
     def _submit(self, ctx: _Wake, action: Action) -> None:
         state = self.state(ctx.job_id)
         result = self.gate.check(action, state, self.world)
         if not result.allowed:
-            about = action.target.get("party_id") or action.target.get("id") or action.step_id
-            self._escalate(
-                ctx,
-                Escalation(
-                    about=str(about),
-                    question=f"Proposed {action.type} (step {action.step_id}) was blocked "
-                    f"by the gate: {result.reason}. Revise or cancel it?",
-                    options=["revise", "cancel"],
-                    evidence=action.evidence,
-                    confidence=1.0,
-                    reason=f"gate:{result.reason}",
-                ),
-            )
+            self._block(ctx, action, result.reason)
             return
         outcome = self.outbox.submit(ctx.job_id, action, result, ctx.now)
         if outcome.status == "executed":
@@ -399,47 +547,75 @@ class Engine:
         """Re-run intents whose last failure was a tool outage (after reconcile, so safe).
 
         A failed Tier-2 intent was already approved (only approved work executes), so
-        the outbox re-executes the recorded action without a second approval.
+        the outbox re-executes the recorded action without a second approval. Engine
+        ``apply-`` updates are skipped here: ``_apply_facts`` retries them after its
+        conflict and staleness checks.
         """
         last_error: dict[str, str] = {}
         for ev in self.ledger.events(ctx.job_id):
             if ev.kind is EventKind.effect_failed:
                 last_error[ev.payload["key"]] = ev.payload["error"]
         for record in self.state(ctx.job_id).intents.values():
+            if record.action.step_id.startswith("apply-"):
+                continue
             if record.status == "failed" and last_error.get(record.key) == "tool_unavailable":
                 self._submit(ctx, record.action)
 
-    def _claim_check(self, report: Report, risk: list[RiskItem]) -> tuple[Report, int]:
-        computations = {f"cpm-risk:{r.submittal_id}" for r in risk}
-        activities = {a.id for a in self.world.schedule_get()}
+    def _claim_check(
+        self, job_id: str, report: Report, risk: list[RiskItem]
+    ) -> tuple[Report, int]:
+        resolves = self._evidence_checker(job_id, {f"cpm-risk:{r.submittal_id}" for r in risk})
         lines = []
         for line in report.lines:
-            kept = [e for e in line.evidence if self._resolves(e, activities, computations)]
+            kept = [e for e in line.evidence if resolves(e)]
             if kept:
                 lines.append(line.model_copy(update={"evidence": kept}))
         at_risk = sorted(r.submittal_id for r in risk if r.at_risk is True)
         return Report(lines=lines, at_risk=at_risk), len(report.lines) - len(lines)
 
-    def _resolves(self, ref: EvidenceRef, activities: set[str], computations: set[str]) -> bool:
-        if ref.kind == "message":
-            try:
-                self.world.mail_read(ref.id)
-            except KeyError:
-                return False
-            return True
-        if ref.kind == "record":
-            for entity in _RECORD_ENTITIES:
+    def _all_computation_ids(self) -> set[str]:
+        return {f"cpm-risk:{s['id']}" for s in self.world.records_query("submittal")}
+
+    def _evidence_checker(
+        self, job_id: str, computations: set[str]
+    ) -> Callable[[EvidenceRef], bool]:
+        """Build a predicate: does this evidence ref resolve to something real?
+
+        message: exists, and a quote (if any) appears in its body (whitespace-normalised);
+        record: an entity id; activity: in the schedule; computation: in ``computations``;
+        human: an approval id or escalation subject in this job; document: never (phase 1).
+        """
+        activities = {a.id for a in self.world.schedule_get()}
+        state = self.state(job_id)
+        humans = {e.about for e in state.escalations} | {
+            i.approval_id for i in state.intents.values() if i.approval_id
+        }
+
+        def resolves(ref: EvidenceRef) -> bool:
+            if ref.kind == "message":
                 try:
-                    self.world.records_get(entity, ref.id)
+                    body = self.world.mail_read(ref.id).body
                 except KeyError:
-                    continue
-                return True
+                    return False
+                quote = normalize_text(ref.quote or "")
+                return not quote or quote in normalize_text(body)
+            if ref.kind == "record":
+                for entity in _RECORD_ENTITIES:
+                    try:
+                        self.world.records_get(entity, ref.id)
+                    except KeyError:
+                        continue
+                    return True
+                return False
+            if ref.kind == "activity":
+                return ref.id in activities
+            if ref.kind == "computation":
+                return ref.id in computations
+            if ref.kind == "human":
+                return ref.id in humans
             return False
-        if ref.kind == "activity":
-            return ref.id in activities
-        if ref.kind == "computation":
-            return ref.id in computations
-        return ref.kind == "human"  # documents are not resolvable in phase 1
+
+        return resolves
 
     # ---- helpers ------------------------------------------------------------
 

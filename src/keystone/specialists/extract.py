@@ -17,7 +17,15 @@ from pydantic import BaseModel, Field
 from keystone.llm.gateway import CallRecord, Gateway
 from keystone.world.models import Message
 
-__all__ = ["EXTRACTOR_PROMPT", "Quote", "ReplyFacts", "extract_reply", "verify_quotes"]
+__all__ = [
+    "EXTRACTOR_PROMPT",
+    "Quote",
+    "ReplyFacts",
+    "extract_reply",
+    "normalize_text",
+    "quote_contains_date",
+    "verify_quotes",
+]
 
 EXTRACTOR_PROMPT = """\
 You extract structured facts from one vendor email about construction submittals.
@@ -91,7 +99,8 @@ _ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _JA = re.compile(r"(\d{1,2})月\s*(\d{1,2})日")
 
 
-def _norm(text: str) -> str:
+def normalize_text(text: str) -> str:
+    """Collapse all whitespace runs to single spaces (how quotes are compared to bodies)."""
     return " ".join(text.split())
 
 
@@ -102,7 +111,7 @@ def _month_days(text: str) -> set[tuple[int, int]]:
     return out
 
 
-def _quote_contains_date(text: str, d: date) -> bool:
+def quote_contains_date(text: str, d: date) -> bool:
     """True if `text` states `d`. Day-month forms carry no year, so only month and day are compared."""
     for m in _ISO.finditer(text):
         if (int(m.group(1)), int(m.group(2)), int(m.group(3))) == (d.year, d.month, d.day):
@@ -115,13 +124,15 @@ def _quote_contains_date(text: str, d: date) -> bool:
 
 def verify_quotes(facts: ReplyFacts, body: str, known_submittal_ids: list[str]) -> ReplyFacts:
     """Return a new ReplyFacts keeping only what the email text actually supports."""
-    norm_body = _norm(body)
-    quotes = [q for q in facts.quotes if _norm(q.text) and _norm(q.text) in norm_body]
+    norm_body = normalize_text(body)
+    quotes = [
+        q for q in facts.quotes if normalize_text(q.text) and normalize_text(q.text) in norm_body
+    ]
     promised = facts.promised_date
     confidence = facts.confidence
     if promised is not None:
         evidence = [q.text for q in quotes if q.field == "promised_date"]
-        if not any(_quote_contains_date(_norm(t), promised) for t in evidence):
+        if not any(quote_contains_date(normalize_text(t), promised) for t in evidence):
             promised = None
             confidence *= 0.5  # once per call, however many checks failed
     known = set(known_submittal_ids)
