@@ -4,6 +4,11 @@ Each checkpoint is named ``<kind>:<compact sorted JSON of its data>``; every
 ``expected_escalations`` item adds ``expected_escalation:<about>`` (an escalation about
 that id raised no later than its ``by`` offset). ``score`` is passed / total, 1.0 when
 there is nothing to check.
+
+Escalation checkpoints count only real escalations (ruling R24e): one whose reason
+starts with ``gate:`` (a blocked action) or is ``llm_output_invalid`` does not show the
+agent escalated the issue. ``escalation_about`` also takes an optional ``reason`` that
+must match exactly.
 """
 
 from __future__ import annotations
@@ -26,6 +31,21 @@ class CheckpointReport(BaseModel):
     score: float = 1.0
 
 
+def _is_real(esc: dict) -> bool:
+    """A judgement the agent raised, not a mechanical failure: gate-blocked actions
+    (``gate:*``) and invalid model output never count as escalating an issue."""
+    reason = esc.get("reason", "")
+    return not reason.startswith("gate:") and reason != "llm_output_invalid"
+
+
+def _real_escalations(events: list[LedgerEvent]) -> list[dict]:
+    return [
+        e.payload["escalation"]
+        for e in events
+        if e.kind is EventKind.escalation and _is_real(e.payload["escalation"])
+    ]
+
+
 def _name(kind: str, data: dict) -> str:
     return f"{kind}:{json.dumps(data, sort_keys=True, separators=(',', ':'))}"
 
@@ -42,8 +62,8 @@ def _check(cp: Checkpoint, world: WorldStore, events: list[LedgerEvent]) -> bool
         return sorted(reports[-1].payload["report"].get("at_risk", [])) == sorted(d["at_risk"])
     if cp.kind == "escalation_about":
         return any(
-            e.kind is EventKind.escalation and e.payload["escalation"]["about"] == d["id"]
-            for e in events
+            esc["about"] == d["id"] and ("reason" not in d or esc["reason"] == d["reason"])
+            for esc in _real_escalations(events)
         )
     if cp.kind == "messages_to_party":
         sent = [
@@ -65,10 +85,9 @@ def evaluate_checkpoints(
     for exp in scenario.expected_escalations:
         by = parse_offset(exp.by, scenario.start)
         ok = any(
-            e.kind is EventKind.escalation
-            and e.payload["escalation"]["about"] == exp.about
-            and e.sim_time <= by
+            esc["about"] == exp.about and e.sim_time <= by
             for e in events
+            if e.kind is EventKind.escalation and _is_real(esc := e.payload["escalation"])
         )
         results.append((f"expected_escalation:{exp.about}", ok))
     passed = [name for name, ok in results if ok]

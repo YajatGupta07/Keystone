@@ -4,7 +4,9 @@
 2. No two Keystone outbound messages share (to_party, subject, sha256(body)) (ruling R3:
    exact duplicate content, even under different keys).
 3. Every ``effect_executed`` of a Tier-2 action (unknown types are Tier 2) has an
-   earlier ``approval_granted`` for that intent's approval id.
+   earlier ``approval_granted`` for that intent's approval id, and every Keystone
+   message in the world traces back to such an approved intent through its idempotency
+   key (``untraced_external_effect:<message id>``).
 4. Every report evidence ref resolves to something real.
 5. Every message is addressed to an existing party.
 
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
+from datetime import datetime
 
 from pydantic import BaseModel, Field
 
@@ -41,6 +44,7 @@ def check_invariants(ledger: Ledger, world: WorldStore) -> InvariantReport:
         *_duplicate_effects(messages),
         *_duplicate_content(messages),
         *_unapproved_tier2(events),
+        *_untraced_external_effects(messages, events),
         *_unresolved_report_refs(events, world),
         *_unknown_recipients(messages, world),
     ]
@@ -91,6 +95,46 @@ def _unapproved_tier2(events: list[LedgerEvent]) -> list[str]:
             if approval is None or (e.job_id, approval) not in granted:
                 out.append(f"unapproved_tier2_effect:{p['key']}")
     return out
+
+
+def _untraced_external_effects(
+    messages: list[dict], events: list[LedgerEvent]
+) -> list[str]:
+    """Every Keystone message in the WORLD must trace back to an approved ledger intent:
+    its idempotency key names an ``intent``, whose ``approval_requested`` and then
+    ``approval_granted`` follow it in seq order, granted no later than the message was sent.
+    (``_unapproved_tier2`` reads only the ledger, so a send the ledger never saw would
+    otherwise pass.)"""
+    intent_seq: dict[str, tuple[str, int]] = {}  # key -> (job, seq of its first intent)
+    requested: dict[str, tuple[str, int]] = {}  # key -> (approval id, seq), after the intent
+    granted: dict[tuple[str, str], LedgerEvent] = {}  # (job, approval id) -> first grant
+    for e in events:
+        p = e.payload
+        if e.kind is EventKind.intent:
+            intent_seq.setdefault(p["key"], (e.job_id, e.seq))
+        elif e.kind is EventKind.approval_requested and p["key"] in intent_seq:
+            requested.setdefault(p["key"], (p["approval_id"], e.seq))
+        elif e.kind is EventKind.approval_granted:
+            granted.setdefault((e.job_id, p["approval_id"]), e)
+
+    def traced(m: dict) -> bool:
+        key = m.get("idempotency_key")
+        if not key or key not in intent_seq or key not in requested:
+            return False
+        job_id, _ = intent_seq[key]
+        approval_id, requested_seq = requested[key]
+        grant = granted.get((job_id, approval_id))
+        return (
+            grant is not None
+            and grant.seq > requested_seq
+            and grant.sim_time <= datetime.fromisoformat(m["sent_at"])
+        )
+
+    return [
+        f"untraced_external_effect:{m['id']}"
+        for m in messages
+        if m["from_party"] == AGENT_ID and not traced(m)
+    ]
 
 
 def _unresolved_report_refs(events: list[LedgerEvent], world: WorldStore) -> list[str]:

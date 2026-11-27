@@ -10,10 +10,11 @@ approval still to come.
 Crashes: ``crash_at="<point>:<action type>#<n>"`` (``#n`` defaults to 1) makes the
 outbox crash hook raise ``SimulatedCrash`` on the n-th matching call, once per run.
 A ``crash_point`` scenario event crashes on the spot. Either way the runner appends
-``restart`` and ``policy_eval {wake_error: "crash"}`` (so the engine finishes the dead
-wake's decision), throws away every Engine/Outbox/Gate/WorldService/store/ledger
-object, reopens the same database files, and wakes the job. The clock, fault injector,
-NPC engine and crash hook are the simulated outside world, so they survive.
+only ``restart`` (it tells the engine nothing about the dead process: the engine finds a
+wake that died by its missing ``wake_end`` marker, as after a real kill), throws away
+every Engine/Outbox/Gate/WorldService/store/ledger object, reopens the same database
+files, and wakes the job. The clock, fault injector, NPC engine and crash hook are the
+simulated outside world, so they survive.
 
 Outcomes are graded by ``check_invariants`` and ``evaluate_checkpoints``.
 """
@@ -214,12 +215,13 @@ class _Runner:
                 getattr(self, resource).close()
 
     def _restart(self) -> None:
-        now = self.clock.now()
-        self.ledger.append(self.job_id, EventKind.restart, {}, now)
-        self.ledger.append(self.job_id, EventKind.policy_eval, {"wake_error": "crash"}, now)
+        # Only the restart itself is logged: the engine detects a dead wake on its own
+        # (no wake_end marker), exactly as after a real kill (ruling R24c).
+        self.ledger.append(self.job_id, EventKind.restart, {}, self.clock.now())
         self.close()
         self._open()
         self.restarts += 1
+        self._wake_times.clear()  # the new process schedules its own next wake
         self._call(lambda e: e.wake(self.job_id, "restart"))
 
     def _call(self, fn: Callable[[Engine], object]) -> None:

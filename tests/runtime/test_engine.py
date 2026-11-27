@@ -906,7 +906,9 @@ def test_normal_wake_does_not_resubmit_previous_decision(tmp_path):
     assert gate.checked == ["chase-a"]  # the blocked action was not re-submitted
 
 
-# ---- crash recovery (ruling R22) ------------------------------------------------
+# ---- crash recovery (rulings R22, R24) ---------------------------------------------
+# A "restart" here is a real kill: the old objects are dropped and a fresh process opens
+# the same files. Nobody writes a marker for the dead process; the engine must notice.
 
 
 def crash_once(target):
@@ -920,7 +922,7 @@ def crash_once(target):
     return hook
 
 
-def restarted(env, tmp_path, planner_fn):
+def restarted(env, tmp_path, planner_fn, gate=None):
     """A fresh process on the same files: new store, ledger, service, outbox and engine."""
     env.store.close()
     env.ledger.close()
@@ -934,57 +936,118 @@ def restarted(env, tmp_path, planner_fn):
         Gateway(FakeProvider(extractor({})), "live", None, {}),
         env.clock,
         Outbox(ledger, world),
-        Gate(),
+        gate or Gate(),
         T0.date(),
     )
     return engine, ledger, world
 
 
-def crash_after_first_intent(tmp_path):
-    """First wake proposes 4 chases; the process dies right after the 1st intent is logged.
+def sent_by_keystone(world):
+    return [m for m in world.mail_search() if m.from_party == AGENT_ID]
 
-    Later decides only wait, as a model obeying "never re-propose an OPEN INTENT" would, so
-    only the engine can finish the half-done intent.
-    """
-    responder = planner(sequence(chase_late, wait_only))
+
+def chase_then_wait():
+    """Decide chases once, then only waits, as a model obeying "never re-propose an OPEN
+    INTENT" would; so only the engine can finish half-done work."""
+    return planner(sequence(chase_late, wait_only))
+
+
+def test_every_wake_ends_with_wake_end(tmp_path):
+    env = Env(tmp_path, chase_then_wait())
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    assert env.events(job)[-1].payload == {"wake_end": True}
+
+    (tmp_path / "bad").mkdir()
+    bad = Env(tmp_path / "bad", lambda messages: "this is not json")
+    job2 = bad.engine.start_job(GOAL)
+    assert bad.engine.wake(job2, "start").error == "llm_output_invalid"
+    assert [e.payload for e in bad.events(job2)[-2:]] == [
+        {"wake_error": "llm_output_invalid"},
+        {"wake_end": True},
+    ]
+
+
+def test_real_kill_without_marker_recovers(tmp_path):
+    responder = chase_then_wait()
     env = Env(tmp_path, responder)
     env.engine.outbox = Outbox(env.ledger, env.world, crash_once("after_intent:send_email"))
     job = env.engine.start_job(GOAL)
-    with pytest.raises(SimulatedCrash):
+    with pytest.raises(SimulatedCrash):  # dies right after the 1st of 4 chase intents
         env.engine.wake(job, "start")
-    intents = env.engine.state(job).intents
-    assert [i.status for i in intents.values()] == ["recorded"]
-    return env, job, responder, next(iter(intents))
+    (key,) = env.engine.state(job).intents
 
-
-def test_crash_after_intent_resubmits_recorded_tier2_intent(tmp_path):
-    env, job, responder, key = crash_after_first_intent(tmp_path)
     engine, ledger, world = restarted(env, tmp_path, responder)
-    ledger.append(job, EventKind.policy_eval, {"wake_error": "crash"}, T0)
-
-    result = engine.wake(job, "restart")
+    result = engine.wake(job, "restart")  # no wake_error marker was written for the dead wake
 
     state = engine.state(job)
     assert state.intents[key].status == "awaiting_approval"
     assert len(result.awaiting) == 4  # the recorded one plus the 3 never submitted
     assert sum(e.kind is EventKind.intent for e in ledger.events(job)) == 4  # no re-record
+    assert not any("wake_error" in e.payload for e in ledger.events(job))
     engine.approve(state.intents[key].approval_id)
     engine.wake(job, "approval")
-    sent = [m for m in world.mail_search() if m.from_party == AGENT_ID]
-    assert len(sent) == 1
+    assert len(sent_by_keystone(world)) == 1
 
 
-def test_crash_resubmits_approved_intent_without_reapproval(tmp_path):
-    env, job, responder, key = crash_after_first_intent(tmp_path)
+class CrashBeforeExecute(Outbox):
+    """Dies inside Engine.approve: after approval_granted is logged, before the send."""
+
+    def execute_approved(self, job_id, key, sim_time):
+        raise SimulatedCrash("before_execute")
+
+
+@pytest.mark.parametrize("where", ["before_execute", "after_execute"])
+def test_crash_inside_approve_sends_exactly_once(tmp_path, where):
+    responder = chase_then_wait()
+    env = Env(tmp_path, responder)
+    job = env.engine.start_job(GOAL)
+    first, *_ = sorted(env.engine.wake(job, "start").awaiting)
+    if where == "before_execute":
+        env.engine.outbox = CrashBeforeExecute(env.ledger, env.world)
+    else:
+        env.engine.outbox = Outbox(env.ledger, env.world, crash_once("after_execute:send_email"))
+    with pytest.raises(SimulatedCrash):
+        env.engine.approve(first)
+    key = next(i.key for i in env.engine.state(job).intents.values() if i.approval_id == first)
+    assert env.engine.state(job).intents[key].status == "approved"
+
     engine, ledger, world = restarted(env, tmp_path, responder)
-    # an approval that was granted before the process died, with no execution after it
-    ledger.append(job, EventKind.approval_requested, {"key": key, "approval_id": "AP-x"}, T0)
-    ledger.append(job, EventKind.approval_granted, {"approval_id": "AP-x", "by": "lee"}, T0)
-    ledger.append(job, EventKind.policy_eval, {"wake_error": "crash"}, T0)
-
     engine.wake(job, "restart")
+    engine.wake(job, "timer")  # and again: still nothing resent
 
     assert engine.state(job).intents[key].status == "confirmed"
+    assert len(sent_by_keystone(world)) == 1
     assert sum(e.kind is EventKind.approval_requested for e in ledger.events(job)) == 4
-    sent = [m for m in world.mail_search() if m.from_party == AGENT_ID]
-    assert len(sent) == 1
+
+
+def test_dead_wake_before_its_decision_does_not_replay_an_older_one(tmp_path):
+    def blocked(card):
+        return {
+            "actions": [
+                {
+                    "type": "send_email",
+                    "step_id": "chase-a",
+                    "target": {"party_id": "V-NOPE"},
+                    "args": {"subject": "Late", "body": "Please.", "about": ["S-262300-01"]},
+                    "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                    "confidence": 0.9,
+                    "rationale": "chase",
+                }
+            ]
+        }
+
+    def die(card):
+        raise SimulatedCrash("mid_decide")
+
+    responder = planner(sequence(blocked, die, wait_only))
+    env = Env(tmp_path, responder)
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")  # the blocked chase is escalated, no intent
+    with pytest.raises(SimulatedCrash):
+        env.engine.wake(job, "timer")  # dies before logging a decision
+
+    gate = CountingGate()
+    engine, _, _ = restarted(env, tmp_path, responder, gate=gate)
+    engine.wake(job, "restart")
+    assert gate.checked == []  # the first wake's blocked action was not replayed

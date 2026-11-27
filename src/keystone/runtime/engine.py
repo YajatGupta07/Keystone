@@ -25,15 +25,19 @@ Hard rules enforced here, never delegated to the model:
 - Invalid model output becomes an escalation, never a guess.
 
 Every step is idempotent, so a wake that stops early (``ToolUnavailable``) or a
-process that dies mid-wake is repaired by simply waking again: Tier-1 updates are
-re-derived from every observation in the ledger on every wake, after a wake that
-stopped early its decision's actions that never reached the outbox are submitted
-again, and a decision's escalations are logged before its actions. Engine bookkeeping
-fold ignores is logged as ``policy_eval``: ``{wake_error}`` when a wake stopped early
-or the planner output was invalid (``next_wake_at`` then retries in an hour, except
-after three invalid outputs in a row, which wait for a human), and ``{key, outcome}``
-when an unfinished engine update is abandoned as superseded or conflicting (so it is
-no reason to wake).
+process that dies mid-wake is repaired by simply waking again: every wake finishes
+intents left "recorded" or "approved" (after reconcile, so nothing is sent twice),
+Tier-1 updates are re-derived from every observation in the ledger, after a wake that
+stopped early or died its decision's actions that never reached the outbox are
+submitted again, and a decision's escalations are logged before its actions. The
+engine itself detects a dead wake, with no help from whoever restarts it: every wake
+ends with ``policy_eval {wake_end}``, so a wake with neither that nor a ``wake_error``
+died. Engine bookkeeping fold ignores is logged as ``policy_eval``: ``{wake_end}``;
+``{wake_error}`` when a wake stopped early or the planner output was invalid
+(``next_wake_at`` then retries in an hour, except after three invalid outputs in a row,
+which wait for a human; it also retries an hour after a wake that died), and
+``{key, outcome}`` when an unfinished engine update is abandoned as superseded or
+conflicting (so it is no reason to wake).
 """
 
 from __future__ import annotations
@@ -68,6 +72,7 @@ __all__ = ["Engine", "WakeResult"]
 
 MIN_CONFIDENCE = 0.5
 RETRY_AFTER = timedelta(hours=1)
+WAKE_DIED = "died"  # wake outcome: no wake_end and no wake_error (ruling R24a)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
 _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
@@ -94,6 +99,7 @@ class _Wake:
     raised: set[tuple[str, str]]  # (about, reason) of every escalation on the job
     executed: list[str] = field(default_factory=list)
     escalations: int = 0
+    error: str | None = None  # the wake_error this wake stopped early with, if any
 
 
 class Engine:
@@ -143,13 +149,16 @@ class Engine:
         )
         self._append(ctx, EventKind.wake, {"reason": reason})
         try:
-            return self._run(ctx)
+            self._run(ctx)
         except ToolUnavailable:
             self._mark_wake_error(ctx, "tool_unavailable")
-            return self._result(job_id, ctx, error="tool_unavailable")
         except LLMUnavailable as exc:  # includes ReplayMiss: recorded, then re-raised
             self._mark_wake_error(ctx, type(exc).__name__)
             raise
+        # The terminal marker (ruling R24a): a wake with neither this nor a wake_error
+        # died with its process, and the next wake finishes its decision.
+        self._append(ctx, EventKind.policy_eval, {"wake_end": True})
+        return self._result(job_id, ctx, error=ctx.error)
 
     def approve(self, approval_id: str, by: str = "human") -> Outcome:
         job_id, record = self._find_approval(approval_id)
@@ -194,10 +203,12 @@ class Engine:
 
     # ---- the wake ---------------------------------------------------------
 
-    def _run(self, ctx: _Wake) -> WakeResult:
-        # 2. reconcile; retry approved work that failed on a tool outage; finish the
-        #    latest decision's actions that a stopped wake never submitted
+    def _run(self, ctx: _Wake) -> None:
+        # 2. reconcile; finish intents a dead process left recorded or approved; retry
+        #    approved work that failed on a tool outage; finish the latest decision's
+        #    actions that a stopped or dead wake never submitted
         self.outbox.reconcile(ctx.job_id, ctx.now)
+        self._resubmit_open_intents(ctx)
         self._retry_outage_failures(ctx)
         self._resubmit_latest_decision(ctx)
 
@@ -237,7 +248,7 @@ class Engine:
                 dedupe=False,  # each failure must re-block the job (fold status rule)
             )
             self._mark_wake_error(ctx, "llm_output_invalid")
-            return self._result(ctx.job_id, ctx, error="llm_output_invalid")
+            return
         self._append(
             ctx,
             EventKind.decision,
@@ -263,7 +274,6 @@ class Engine:
                 EventKind.report,
                 {"report": report.model_dump(mode="json"), "claims_dropped": dropped},
             )
-        return self._result(ctx.job_id, ctx)
 
     def _observe_inbound(self, ctx: _Wake) -> list[ReplyFacts]:
         known = sorted(s["id"] for s in self.world.records_query("submittal"))
@@ -439,18 +449,24 @@ class Engine:
 
     @staticmethod
     def _wake_errors(events: list) -> list[str | None]:
-        """Per ``wake`` event in order: the ``wake_error`` it ended with, or None."""
+        """Per ``wake`` event in order: None if it finished (``wake_end``, no error), the
+        ``wake_error`` it stopped early with, or ``WAKE_DIED`` if it has neither marker (its
+        process died mid-wake; while a wake runs, its own entry also reads ``WAKE_DIED``)."""
         errors: list[str | None] = []
         for e in events:
             if e.kind is EventKind.wake:
-                errors.append(None)
-            elif e.kind is EventKind.policy_eval and "wake_error" in e.payload and errors:
-                errors[-1] = e.payload["wake_error"]
+                errors.append(WAKE_DIED)
+            elif e.kind is EventKind.policy_eval and errors:
+                if "wake_error" in e.payload:
+                    errors[-1] = e.payload["wake_error"]
+                elif e.payload.get("wake_end") and errors[-1] == WAKE_DIED:
+                    errors[-1] = None
         return errors
 
     def _mark_wake_error(self, ctx: _Wake, error: str) -> None:
         """Log that this wake stopped early (``policy_eval {wake_error}``; fold ignores it)."""
         self._append(ctx, EventKind.policy_eval, {"wake_error": error})
+        ctx.error = error
 
     def _close_out(self, ctx: _Wake, intent: IntentRecord | None, outcome: str) -> None:
         """Mark an unfinished engine update as abandoned, so it is no reason to wake again.
@@ -541,30 +557,42 @@ class Engine:
         self._submit(ctx, action)
 
     def _resubmit_latest_decision(self, ctx: _Wake) -> None:
-        """After a wake that stopped early, submit its decision's actions that never got an
-        intent, or whose intent is still "recorded" or "approved" (the outbox continues those
-        without a new intent event). After a normal wake there is nothing to finish (blocked
-        actions stay blocked).
+        """After a wake that stopped early or died, submit the actions of the decision IT made
+        that never got an intent (half-done intents were already finished by
+        ``_resubmit_open_intents``). After a wake that finished there is nothing to do
+        (blocked actions stay blocked), and an older wake's decision is never replayed.
         """
         events = self.ledger.events(ctx.job_id)
         errors = self._wake_errors(events)  # the last entry is this wake
         if len(errors) < 2 or errors[-2] is None:
             return
+        wake_seqs = [ev.seq for ev in events if ev.kind is EventKind.wake]
         latest = None
         for ev in events:
             if ev.kind is EventKind.decision:
                 latest = ev
-        if latest is None:
-            return
+        if latest is None or latest.seq < wake_seqs[-2]:
+            return  # the stopped wake never reached its decision
         intents = self.state(ctx.job_id).intents
         for raw in latest.payload["decision"].get("actions", []):
             action = Action.model_validate(raw)
-            key = self._key(ctx.job_id, action)
-            # Also finish intents the dead wake left half-done (ruling R22): a "recorded"
-            # Tier-2 intent never got its approval request, and an "approved" one never ran.
-            # Reconcile already ran, so an approved intent whose effect exists is confirmed.
-            if key not in intents or intents[key].status in ("recorded", "approved"):
+            if self._key(ctx.job_id, action) not in intents:
                 self._submit_proposed(ctx, action)
+
+    def _resubmit_open_intents(self, ctx: _Wake) -> None:
+        """Finish intents a dead process left half-done (ruling R24b), whichever decision or
+        approval produced them: a "recorded" intent never reached the outbox's next step (a
+        Tier-2 one never got its approval request) and an "approved" one never executed.
+        Reconcile has run, so any whose effect already exists is confirmed and skipped here;
+        the outbox continues the RECORDED action without a new intent event. Engine
+        ``apply-`` updates are left to ``_apply_facts``, which re-checks them first.
+        """
+        for record in self.state(ctx.job_id).intents.values():
+            if record.status not in ("recorded", "approved"):
+                continue
+            if record.action.step_id.startswith("apply-"):
+                continue
+            self._submit(ctx, record.action)
 
     @staticmethod
     def _key(job_id: str, action: Action) -> str:
