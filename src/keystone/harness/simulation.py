@@ -1,0 +1,405 @@
+"""One simulated Project Alpha run on the virtual clock, steppable from outside.
+
+``Simulation`` owns the simulated world (store, NPC vendors, fault injector, clock) and
+the Keystone process (ledger, engine, outbox, gate), and is the ONE stepping loop that the
+scenario runner, the tests and the MCP host all drive.
+
+Everything that happens is a clock timer: scripted NPC replies (scheduled by the
+NpcEngine), timed scenario events, auto-approvals (``delay_hours`` after an approval is
+requested), human approvals (the job wakes at the next step) and job wakes (at
+``Engine.next_wake_at``). The loop pops the earliest instant, handles every timer due
+then, and wakes the job once if any of them asked for it.
+
+Stopping: ``step_until()`` with no arguments runs to the scenario ``end`` (or until the
+job is done with no NPC reply or auto-approval still to come). ``step_until(t)`` handles
+the timers due at or before ``t``, then sets the clock to ``t`` (never past ``end``).
+``until_quiet=True`` also stops when the job is waiting on a human: an approval is
+awaiting (and nothing else is due at the current instant), unless approvals are automatic.
+
+Crashes: ``crash_at="<point>:<action type>#<n>"`` (``#n`` defaults to 1) makes the
+outbox crash hook raise ``SimulatedCrash`` on the n-th matching call, once per run.
+A ``crash_point`` scenario event crashes on the spot, and ``restart()`` restarts on
+demand. Either way only ``restart`` is appended (the engine finds a wake that died by
+its missing ``wake_end`` marker, as after a real kill; ruling R24c), every
+Engine/Outbox/Gate/WorldService/store/ledger object is thrown away, the same database
+files are reopened, and the job is woken. The clock, fault injector, NPC engine and
+crash hook are the simulated outside world, so they survive.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from keystone.harness.clock import Timer, VirtualClock
+from keystone.harness.faults import FaultInjector, FaultRule, SimulatedCrash
+from keystone.harness.scenario import Scenario, parse_offset
+from keystone.llm.gateway import Gateway
+from keystone.runtime.engine import Engine
+from keystone.runtime.gate import Gate
+from keystone.runtime.ledger import EventKind, Ledger
+from keystone.runtime.outbox import Outbox, Outcome
+from keystone.world.npc import NpcEngine
+from keystone.world.seed import load_seed
+from keystone.world.service import WorldService
+from keystone.world.store import WorldStore
+
+__all__ = ["REPO_ROOT", "CrashHook", "Simulation"]
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+MAX_ITERATIONS = 500
+_CRASH_SPEC = re.compile(r"^([a-z_]+):([A-Za-z_]+)(?:#(\d+))?$")
+_BLOCKING_KINDS = ("npc_reply", "approve")  # a done job still waits for these
+
+
+class CrashHook:
+    """Outbox crash hook that raises on the n-th call matching ``<point>:<type>``, once."""
+
+    def __init__(self, spec: str | None) -> None:
+        self.target: str | None = None
+        self.n = 1
+        self.calls = 0
+        self.fired = False
+        if spec is not None:
+            m = _CRASH_SPEC.match(spec)
+            if m is None:
+                raise ValueError(f"bad crash_at {spec!r}: expected '<point>:<type>#<n>'")
+            self.target = f"{m.group(1)}:{m.group(2)}"
+            self.n = int(m.group(3) or 1)
+
+    def __call__(self, point: str) -> None:
+        if self.fired or point != self.target:
+            return
+        self.calls += 1
+        if self.calls == self.n:
+            self.fired = True
+            raise SimulatedCrash(point)
+
+
+class _TrackingClock(VirtualClock):
+    """A VirtualClock that knows how many timers of each kind are still pending."""
+
+    def __init__(self, start: datetime) -> None:
+        super().__init__(start)
+        self.pending: Counter[str] = Counter()
+
+    def schedule(self, at: datetime, payload: dict) -> int:
+        self.pending[payload.get("kind", "")] += 1
+        return super().schedule(at, payload)
+
+    def pop_due(self, upto: datetime) -> list[Timer]:
+        due = super().pop_due(upto)
+        for timer in due:
+            self.pending[timer.payload.get("kind", "")] -= 1
+        return due
+
+
+class Simulation:
+    """A scenario's world plus one Keystone process, stepped on the virtual clock.
+
+    ``auto_approve``: None follows ``scenario.approvals.mode``; True approves every
+    request ``delay_hours`` after it is made; False never approves (a human calls
+    ``approve`` / ``reject``).
+    """
+
+    def __init__(
+        self,
+        scenario: Scenario,
+        workdir: Path,
+        planner: Gateway,
+        extractor: Gateway,
+        crash_at: str | None = None,
+        auto_approve: bool | None = None,
+        repo_root: Path | None = None,
+        branch_id: str = "main",
+    ) -> None:
+        self.scenario = scenario
+        self.workdir = Path(workdir)
+        self.planner = planner
+        self.extractor = extractor
+        self.crash_hook = CrashHook(crash_at)
+        self.branch_id = branch_id
+        self.repo_root = Path(repo_root) if repo_root is not None else REPO_ROOT
+        self.auto_approve = (
+            scenario.approvals.mode == "auto_after" if auto_approve is None else auto_approve
+        )
+        self.start = scenario.start
+        self.end = parse_offset(scenario.end, self.start)
+
+        # The simulated outside world: survives restarts.
+        self._clock = _TrackingClock(self.start)
+        self.faults = FaultInjector(
+            [
+                FaultRule(
+                    tool=ev.data["tool"],
+                    start=parse_offset(ev.at, self.start),
+                    end=parse_offset(ev.data["until"], self.start) if "until" in ev.data else None,
+                    count=int(ev.data.get("count", 1)),
+                )
+                for ev in scenario.events
+                if ev.kind == "fault"
+            ]
+        )
+        self.npc: NpcEngine | None = None
+        self._restarts = 0
+        self._job_id = ""
+        self._approvals_scheduled: set[str] = set()
+        self._wake_times: set[datetime] = set()
+
+        # The process: rebuilt from disk on every restart.
+        self._store: WorldStore
+        self._ledger: Ledger
+        self._service: WorldService
+        self._engine: Engine
+
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        self._open()
+        load_seed(self._store, self.repo_root / scenario.seed_file, self.start)
+        for ev in scenario.events:
+            if ev.kind != "fault":
+                self._clock.schedule(
+                    parse_offset(ev.at, self.start), {"kind": ev.kind, "data": dict(ev.data)}
+                )
+
+    # ---- read-only views ------------------------------------------------------
+
+    @property
+    def engine(self) -> Engine:
+        return self._engine
+
+    @property
+    def ledger(self) -> Ledger:
+        return self._ledger
+
+    @property
+    def world(self) -> WorldService:
+        return self._service
+
+    @property
+    def store(self) -> WorldStore:
+        return self._store
+
+    @property
+    def clock(self) -> VirtualClock:
+        return self._clock
+
+    @property
+    def job_id(self) -> str:
+        return self._job_id
+
+    @property
+    def restarts(self) -> int:
+        return self._restarts
+
+    @property
+    def pending_timers(self) -> int:
+        return sum(n for n in self._clock.pending.values() if n > 0)
+
+    # ---- process lifecycle ------------------------------------------------------
+
+    def _open(self) -> None:
+        self._store = WorldStore(self.workdir / "world.db", branch_id=self.branch_id)
+        self._ledger = Ledger(self.workdir / "ledger.db", branch_id=self.branch_id)
+        self._service = WorldService(
+            self._store, self._clock, self.faults, on_outbound=self._on_outbound
+        )
+        if self.npc is None:
+            self.npc = NpcEngine(self.scenario, self._service, self._clock)
+        else:  # the NPCs outlive the process; point them at the new service
+            self.npc._service = self._service
+        self._engine = Engine(
+            self._ledger,
+            self._service,
+            self.planner,
+            self.extractor,
+            self._clock,
+            Outbox(self._ledger, self._service, self.crash_hook),
+            Gate(),
+            self.start.date(),
+        )
+
+    def _on_outbound(self, msg: Any) -> None:
+        assert self.npc is not None
+        self.npc.on_outbound(msg)
+
+    def close(self) -> None:
+        for resource in ("_ledger", "_store"):
+            if hasattr(self, resource):
+                getattr(self, resource).close()
+
+    def restart(self) -> None:
+        """Kill the Keystone process and start a new one from the same database files."""
+        self._require_job()
+        # Only the restart itself is logged: the engine detects a dead wake on its own
+        # (no wake_end marker), exactly as after a real kill (ruling R24c).
+        self._ledger.append(self._job_id, EventKind.restart, {}, self._clock.now())
+        self.close()
+        self._open()
+        self._restarts += 1
+        self._wake_times.clear()  # the new process schedules its own next wake
+        self._call(lambda e: e.wake(self._job_id, "restart"))
+
+    def _call(self, fn: Callable[[Engine], object]) -> None:
+        """Run one engine call; on a simulated crash restart from disk. Then schedule
+        whatever approvals and wakes the job now needs."""
+        try:
+            fn(self._engine)
+        except SimulatedCrash:
+            self.restart()
+            return  # the restart's own wake already scheduled the follow-ups
+        self._schedule_followups()
+
+    def _schedule_followups(self) -> None:
+        now = self._clock.now()
+        if self.auto_approve:
+            delay = timedelta(hours=self.scenario.approvals.delay_hours)
+            for intent in self._engine.state(self._job_id).intents.values():
+                aid = intent.approval_id
+                if intent.status != "awaiting_approval" or aid is None:
+                    continue
+                if aid in self._approvals_scheduled:
+                    continue
+                self._approvals_scheduled.add(aid)
+                self._clock.schedule(now + delay, {"kind": "approve", "approval_id": aid})
+        at = self._engine.next_wake_at(self._job_id)
+        if at is not None:
+            at = max(at, now)
+            if at not in self._wake_times:
+                self._wake_times.add(at)
+                self._clock.schedule(at, {"kind": "wake"})
+
+    def _require_job(self) -> None:
+        if not self._job_id:
+            raise ValueError("no job started yet: call start_job first")
+
+    # ---- driving the job ----------------------------------------------------------
+
+    def start_job(self, goal: str | None = None) -> str:
+        """Create the job (``scenario.job`` by default) and run its first wake."""
+        if self._job_id:
+            raise ValueError(f"job {self._job_id} is already running in this simulation")
+        self._job_id = self._engine.start_job(goal if goal is not None else self.scenario.job)
+        self._call(lambda e: e.wake(self._job_id, "start"))
+        return self._job_id
+
+    def approve(self, approval_id: str, by: str = "human") -> Outcome | None:
+        """Approve an awaiting Tier-2 action; the job wakes at the next step.
+
+        Returns the outbox outcome, or None when the process crashed on the way
+        (it has then restarted and will finish the action itself).
+        """
+        self._require_job()
+        outcome: list[Outcome] = []
+        self._call(lambda e: outcome.append(e.approve(approval_id, by=by)))
+        self._clock.schedule(self._clock.now(), {"kind": "approval"})
+        return outcome[0] if outcome else None
+
+    def reject(self, approval_id: str, note: str) -> None:
+        """Deny an awaiting (or failed) Tier-2 action; the job wakes at the next step."""
+        self._require_job()
+        self._engine.reject(approval_id, note)
+        self._clock.schedule(self._clock.now(), {"kind": "approval"})
+
+    def awaiting_approvals(self) -> list[str]:
+        if not self._job_id:
+            return []
+        return [
+            i.approval_id
+            for i in self._engine.state(self._job_id).intents.values()
+            if i.status == "awaiting_approval" and i.approval_id
+        ]
+
+    def finished(self) -> bool:
+        """The job is done and no NPC reply or auto-approval is still to come."""
+        if not self._job_id or self._engine.state(self._job_id).status != "done":
+            return False
+        return not any(self._clock.pending[kind] > 0 for kind in _BLOCKING_KINDS)
+
+    def step_until(self, t: datetime | None = None, until_quiet: bool = False) -> dict:
+        """Handle timers in order until ``t`` / the scenario end / the job is finished,
+        or (``until_quiet``) control passes to a human. Returns ``{sim_time, stopped}``,
+        ``stopped`` one of ``finished``, ``end``, ``until``, ``awaiting_approval``."""
+        self._require_job()
+        stopped = ""
+        for _ in range(MAX_ITERATIONS):
+            if self.finished():
+                stopped = "finished"
+                break
+            if until_quiet and self._waiting_on_human():
+                stopped = "awaiting_approval"
+                break
+            at = self._clock.next_at()
+            if at is None or at > self.end:
+                stopped = "end"
+                break
+            if t is not None and at > t:
+                stopped = "until"
+                break
+            self._clock.advance_to(at)
+            reasons = [r for timer in self._clock.pop_due(at) if (r := self._handle(timer))]
+            if reasons:  # coalesce: one wake for everything due at this instant
+                reason = reasons[0]
+                self._call(lambda e, reason=reason: e.wake(self._job_id, reason))
+        else:
+            raise RuntimeError(f"scenario {self.scenario.id} did not settle in {MAX_ITERATIONS}")
+        if t is not None and stopped != "awaiting_approval":
+            target = min(t, self.end)
+            if target > self._clock.now():
+                self._clock.advance_to(target)
+        return {"sim_time": self._clock.now(), "stopped": stopped}
+
+    def _waiting_on_human(self) -> bool:
+        """An approval awaits a human, and nothing else is due at the current instant."""
+        if self.auto_approve or not self.awaiting_approvals():
+            return False
+        at = self._clock.next_at()
+        return at is None or at > self._clock.now()
+
+    def _handle(self, timer: Timer) -> str | None:
+        """Apply one due timer; return the wake reason it calls for, if any."""
+        p = timer.payload
+        now = self._clock.now()
+        kind = p["kind"]
+        if kind == "npc_reply":
+            assert self.npc is not None
+            self.npc.fire(p)
+            return "inbound"
+        if kind == "approve":
+            awaiting = any(
+                i.approval_id == p["approval_id"] and i.status == "awaiting_approval"
+                for i in self._engine.state(self._job_id).intents.values()
+            )
+            if not awaiting:
+                return None
+            self._call(lambda e: e.approve(p["approval_id"], by="auto"))
+            return "approval"
+        if kind == "approval":  # a human approved or rejected since the last step
+            return "approval"
+        if kind == "wake":
+            return "timer"
+        if kind == "duplicate_delivery":
+            mid = p["data"]["message_id"]
+            message = self._store.get("message", mid)
+            if message is None:
+                raise ValueError(f"duplicate_delivery of unknown message {mid!r}")
+            self._store.append(
+                "message_delivered", {"message": message}, now, cause="duplicate_delivery"
+            )
+            return "inbound"
+        if kind == "world_patch":
+            d = p["data"]
+            self._store.append(
+                "entity_patch",
+                {"entity": d["entity"], "id": d["id"], "patch": d["patch"]},
+                now,
+                cause="scenario",
+            )
+            return "world_change"
+        if kind == "crash_point":
+            self.restart()
+            return None
+        raise ValueError(f"unknown timer kind {kind!r}")

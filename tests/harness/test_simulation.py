@@ -1,0 +1,166 @@
+"""The shared stepping loop: time-bounded steps, quiet stops, human approvals, restarts."""
+
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from keystone.harness.runner import run_scenario
+from keystone.harness.scenario import load_scenario
+from keystone.harness.simulation import Simulation
+from keystone.llm.gateway import FakeProvider, Gateway
+from keystone.runtime.ledger import EventKind
+from keystone.testing.fake_policy import a3_fake_responder
+from keystone.world.service import AGENT_ID
+from keystone.world.store import WorldStore
+
+A3 = Path(__file__).resolve().parents[2] / "scenarios" / "A3-late-submittals.yaml"
+START = datetime(2027, 1, 11, 9, 0)
+
+
+def gw() -> Gateway:
+    return Gateway(FakeProvider(a3_fake_responder), mode="live", cassette=None, pricing={})
+
+
+def sim(workdir: Path, auto_approve: bool | None = None) -> Simulation:
+    return Simulation(load_scenario(A3), workdir, gw(), gw(), auto_approve=auto_approve)
+
+
+def outbound(s: Simulation) -> list[dict]:
+    return [m for m in s.store.query("message") if m["from_party"] == AGENT_ID]
+
+
+def test_step_until_time_stops_there_and_sets_clock(tmp_path):
+    s = sim(tmp_path)
+    try:
+        s.start_job()
+        t = START + timedelta(hours=1)
+        result = s.step_until(t)
+        assert result == {"sim_time": t, "stopped": "until"}
+        assert s.clock.now() == t
+        assert outbound(s) == []  # auto-approvals fall due at 11:00, after t
+        s.step_until(START + timedelta(hours=2))
+        assert len(outbound(s)) == 3  # the three first chases, approved at 11:00
+    finally:
+        s.close()
+
+
+def test_step_until_never_moves_past_scenario_end(tmp_path):
+    s = sim(tmp_path)
+    try:
+        s.start_job()
+        s.step_until(START + timedelta(days=30))
+        assert s.clock.now() <= s.end
+        assert s.engine.state(s.job_id).status == "done"
+    finally:
+        s.close()
+
+
+def test_until_quiet_hands_control_to_a_human(tmp_path):
+    s = sim(tmp_path, auto_approve=False)
+    try:
+        s.start_job()
+        result = s.step_until(until_quiet=True)
+        assert result["stopped"] == "awaiting_approval"
+        assert s.clock.now() == START  # time does not run while a human is asked
+        awaiting = s.awaiting_approvals()
+        assert len(awaiting) == 3
+        assert outbound(s) == []
+
+        for aid in awaiting:
+            outcome = s.approve(aid)
+            assert outcome is not None and outcome.status == "executed"
+        assert len(outbound(s)) == 3
+        approval_events = [
+            e for e in s.ledger.events(s.job_id) if e.kind is EventKind.approval_granted
+        ]
+        assert {e.payload["by"] for e in approval_events} == {"human"}
+
+        result = s.step_until(until_quiet=True)  # replies arrive, the 2nd chase is proposed
+        assert s.clock.now() > START
+        assert result["stopped"] == "awaiting_approval"
+    finally:
+        s.close()
+
+
+def test_manual_never_auto_approves_and_runs_to_end_without_a_human(tmp_path):
+    s = sim(tmp_path, auto_approve=False)
+    try:
+        s.start_job()
+        assert s.step_until()["stopped"] in ("end", "finished")
+        assert outbound(s) == []
+        assert len(s.awaiting_approvals()) == 3
+    finally:
+        s.close()
+
+
+def test_reject_wakes_the_job_and_nothing_is_sent(tmp_path):
+    s = sim(tmp_path, auto_approve=False)
+    try:
+        s.start_job()
+        s.step_until(until_quiet=True)
+        for aid in s.awaiting_approvals():
+            s.reject(aid, "not now")
+        s.step_until(START + timedelta(minutes=1))
+        events = s.ledger.events(s.job_id)
+        assert sum(e.kind is EventKind.approval_denied for e in events) == 3
+        assert [e.payload["reason"] for e in events if e.kind is EventKind.wake][-1] == "approval"
+        assert outbound(s) == []
+    finally:
+        s.close()
+
+
+def test_restart_logs_only_restart_and_keeps_the_job(tmp_path):
+    s = sim(tmp_path, auto_approve=False)
+    try:
+        s.start_job()
+        s.step_until(until_quiet=True)
+        before = s.awaiting_approvals()
+        engine = s.engine
+        s.restart()
+        assert s.engine is not engine  # a new process
+        assert s.restarts == 1
+        assert s.awaiting_approvals() == before
+        events = s.ledger.events(s.job_id)
+        restart_idx = max(i for i, e in enumerate(events) if e.kind is EventKind.restart)
+        assert events[restart_idx].payload == {}
+        assert events[restart_idx + 1].kind is EventKind.wake
+        assert events[restart_idx + 1].payload["reason"] == "restart"
+    finally:
+        s.close()
+
+
+def test_step_before_start_job_is_an_error(tmp_path):
+    s = sim(tmp_path)
+    try:
+        with pytest.raises(ValueError, match="start_job"):
+            s.step_until()
+    finally:
+        s.close()
+
+
+def test_simulation_to_end_matches_run_scenario(tmp_path):
+    planner, extractor = gw(), gw()
+    result = run_scenario(
+        load_scenario(A3), workdir=tmp_path / "runner", planner=planner, extractor=extractor
+    )
+    s = sim(tmp_path / "sim")
+    try:
+        s.start_job()
+        s.step_until()
+        mine = [(m["to_party"], m["subject"], m["sent_at"]) for m in outbound(s)]
+        state = s.engine.state(s.job_id)
+    finally:
+        s.close()
+    assert state.report is not None and result.final_state.report is not None
+    assert state.report.at_risk == result.final_state.report.at_risk
+    store = WorldStore(tmp_path / "runner" / "world.db")
+    try:
+        theirs = [
+            (m["to_party"], m["subject"], m["sent_at"])
+            for m in store.query("message")
+            if m["from_party"] == AGENT_ID
+        ]
+    finally:
+        store.close()
+    assert mine == theirs
