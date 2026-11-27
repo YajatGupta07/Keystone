@@ -1,0 +1,78 @@
+"""Pydantic models for entities held in the world store.
+
+All data is synthetic. Dates inside stored entity data are ISO-8601 strings
+(use ``model_dump(mode="json")`` before putting a model into an event).
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class Party(BaseModel):
+    id: str
+    org: str
+    name: str
+    role: str
+    email: str
+    timezone: str
+    language: str
+    trusted_contact_on_file: bool = True
+
+
+class Equipment(BaseModel):
+    id: str
+    kind: str
+    rating: str
+    location: str
+
+
+class Submittal(BaseModel):
+    id: str
+    spec_section: str
+    equipment_id: str
+    vendor_id: str
+    status: Literal[
+        "pending",
+        "submitted",
+        "approved",
+        "approved_as_noted",
+        "revise_resubmit",
+        "resubmit_promised",
+    ]
+    due: date
+    review_days: int
+    fab_lead_days: int
+    needed_for: str
+    promised_date: date | None = None
+    history: list[dict] = Field(default_factory=list)
+
+
+class Activity(BaseModel):
+    id: str
+    name: str
+    duration_days: int
+    predecessors: list[str]
+
+
+class Message(BaseModel):
+    id: str
+    channel: Literal["email"]
+    thread_id: str
+    from_party: str
+    to_party: str
+    sent_at: datetime
+    subject: str
+    body: str
+    language: str = "en"
+    idempotency_key: str | None = None
+
+
+class EffectRecord(BaseModel):
+    key: str
+    kind: str
+    result: dict
+    at: datetime
