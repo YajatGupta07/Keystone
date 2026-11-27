@@ -25,7 +25,7 @@ def test_put_get_roundtrip_and_creates_parents(tmp_path: Path):
     assert c.get("k") == RawCompletion("text", 3, 4)
     entry = c.get_entry("k")
     assert entry is not None and entry["latency_ms"] == 12.5
-    line = json.loads(path.read_text().splitlines()[0])
+    line = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
     assert set(line) == {"key", "text", "input_tokens", "output_tokens", "latency_ms"}
 
 
