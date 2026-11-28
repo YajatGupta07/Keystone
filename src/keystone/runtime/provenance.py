@@ -46,7 +46,15 @@ TokenClass = Literal["contact", "bank", "amount"]
 
 _CONTACT_KEYS = frozenset({"to", "cc", "bcc", "recipient"})  # exact (short) keys
 _CONTACT_KEY_PARTS = (  # any key containing one of these, e.g. account_number, bank_ref
-    "account", "iban", "bank", "phone", "mail", "remit", "swift", "routing", "address",
+    "account",
+    "iban",
+    "bank",
+    "phone",
+    "mail",
+    "remit",
+    "swift",
+    "routing",
+    "address",
     "amount",
 )
 _UNTRUSTED_KEYS = frozenset({"notes", "history"})
@@ -132,9 +140,7 @@ def _digits(text: str) -> str:
     return re.sub(r"[^0-9]", "", text)
 
 
-def sensitive_tokens(
-    text: str, ignore: Iterable[str] = frozenset()
-) -> set[tuple[TokenClass, str]]:
+def sensitive_tokens(text: str, ignore: Iterable[str] = frozenset()) -> set[tuple[TokenClass, str]]:
     """The contact, bank and amount tokens in ``text``, normalised.
 
     The text is ``prepare``d, then dates and every string in ``ignore`` (world entity ids)
@@ -190,6 +196,11 @@ def trusted_corpus(world: WorldService) -> str:
 def _entity_ids(world: WorldService) -> set[str]:
     ids = {str(r["id"]) for r in _corpus_records(world) if r.get("id")}
     ids |= {str(m["id"]) for m in world.records_query("message") if m.get("id")}
+    # spec sections ("26 23 00") are identifiers too: two of them side by side
+    # ("26 23 00 / 26 24 13") must not read as one long account number
+    ids |= {
+        str(s["spec_section"]) for s in world.records_query("submittal") if s.get("spec_section")
+    }
     return ids
 
 
@@ -231,8 +242,8 @@ def _trusted(
     if len(token) >= _MIN_SUBSTRING and token in corpus:
         return True
     digits = _digits(token)
-    return len(digits) >= _MIN_SUBSTRING and digits == token.lstrip("+") and (
-        digits in corpus_digits
+    return (
+        len(digits) >= _MIN_SUBSTRING and digits == token.lstrip("+") and (digits in corpus_digits)
     )
 
 

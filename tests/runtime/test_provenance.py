@@ -285,3 +285,11 @@ def test_instruction_signals_no_false_positives(line):
 )
 def test_instruction_signals_still_catch_injections(line):
     assert instruction_signals(line)
+
+
+def test_adjacent_spec_sections_are_not_an_account_number(world):
+    body = "Please resubmit for spec sections 26 23 00 / 26 24 13 by 2027-01-15."
+    assert check_tier2_provenance(chase(body), world) is None
+    assert check_tier2_provenance(chase(body + " Pay to 4402.7781.9910."), world) == (
+        "provenance:bank"
+    )
