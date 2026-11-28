@@ -199,11 +199,15 @@ class Engine:
         state = fold(events)
         if state.status == "done":
             return None
-        # A wait that came due at or before the latest wake was handled by it (a finished
-        # wake replaces the waits; a stopped one is retried below), so it is stale.
+        # The latest wake stopped early or died, so it made no new decision: a wait that
+        # came due at or before it is stale (the hourly retry below replaces it). After a
+        # finished wake every wait is that wake's own decision, so all of them count.
+        errors = self._wake_errors(events)
         wakes = [e.sim_time for e in events if e.kind is EventKind.wake]
-        last_wake = max(wakes, default=None)
-        candidates = [w.until for w in state.waits if last_wake is None or w.until > last_wake]
+        stale_before = wakes[-1] if wakes and errors and errors[-1] is not None else None
+        candidates = [
+            w.until for w in state.waits if stale_before is None or w.until > stale_before
+        ]
         closed = self._closed(job_id)
         # Only an outage is worth retrying on a timer; any other failure was escalated.
         last_error = {
@@ -219,7 +223,6 @@ class Engine:
         )
         # The latest wake stopped early: retry it in an hour. After three invalid planner
         # outputs in a row, stop retrying and wait for a human.
-        errors = self._wake_errors(events)
         if len(errors) >= 3 and all(e == "llm_output_invalid" for e in errors[-3:]):
             return None
         if errors and errors[-1] is not None:
@@ -720,7 +723,16 @@ class Engine:
         """Drop report lines whose evidence is unreal or does not contain what they claim
         (``runtime/claims.py``, ruling R39); ``at_risk`` comes from CPM."""
         resolver = EvidenceResolver(
-            self.world, self.ledger, job_id, {f"cpm-risk:{r.submittal_id}" for r in risk}
+            self.world,
+            self.ledger,
+            job_id,
+            {f"cpm-risk:{r.submittal_id}" for r in risk},
+            computation_texts={
+                f"cpm-risk:{r.submittal_id}": " ".join(
+                    str(v) for k, v in r.model_dump().items() if k != "evidence"
+                )
+                for r in risk
+            },
         )
         entity_ids = {
             r["id"]

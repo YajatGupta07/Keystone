@@ -524,6 +524,16 @@ def test_error_wake_at_wait_time_retries_in_an_hour_not_at_the_stale_wait(tmp_pa
     assert env.engine.next_wake_at(job) == due + timedelta(hours=1)
 
 
+def test_past_wait_from_a_finished_wake_still_wakes(tmp_path):
+    """Only waits left over from a stopped wake are stale; a finished wake's own past-due
+    wait still schedules a wake (no silent stall)."""
+    past = {"waits": [{"what": "replies", "until": (T0 - timedelta(hours=1)).isoformat()}]}
+    env = Env(tmp_path, planner(lambda card: past))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    assert env.engine.next_wake_at(job) == T0 - timedelta(hours=1)
+
+
 def test_replay_miss_is_reraised(tmp_path):
     env = Env(tmp_path, planner(wait_only))
     env.engine.gateway_planner = Gateway(

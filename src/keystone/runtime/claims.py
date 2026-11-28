@@ -7,7 +7,8 @@ actually contains what the line says (ruling R39, Phase 2 Task 2).
   - message: exists, and its quote (if any) appears in the body (whitespace-normalised);
   - record: a submittal, party, equipment or message with that id, and its quote (if any)
     appears in the record's flattened values (F8: a quote must match the record);
-  - activity: in the schedule; computation: in the given set;
+  - activity: in the schedule; computation: in the given set (its text is its id plus
+    the facts it computed, e.g. a CPM risk item's basis and margins);
   - human: an approval id a human granted or denied in this job; document: never.
 - ``text_of(ref)``: the normalised text the ref points at, used for grounding.
 
@@ -95,10 +96,16 @@ class EvidenceResolver:
     """Resolve evidence refs against the world and this job's ledger."""
 
     def __init__(
-        self, world: WorldService, ledger: Ledger, job_id: str, computations: set[str]
+        self,
+        world: WorldService,
+        ledger: Ledger,
+        job_id: str,
+        computations: set[str],
+        computation_texts: dict[str, str] | None = None,
     ) -> None:
         self.world = world
         self.computations = computations
+        self.computation_texts = computation_texts or {}
         self._activities: dict[str, str] | None = None
         self._humans = {
             e.payload["approval_id"]
@@ -133,7 +140,9 @@ class EvidenceResolver:
             name = self._activity_names().get(ref.id)
             return None if name is None else normalize_text(f"{ref.id} {name}")
         if ref.kind == "computation":
-            return ref.id if ref.id in self.computations else None
+            if ref.id not in self.computations:
+                return None
+            return normalize_text(f"{ref.id} {self.computation_texts.get(ref.id, '')}")
         if ref.kind == "human":
             return ref.id if ref.id in self._humans else None
         return None  # document, or anything unknown

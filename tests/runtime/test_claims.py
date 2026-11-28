@@ -106,3 +106,13 @@ def test_flatten_record_skips_history():
     data = {"id": "S-1", "promised_date": "2027-01-15", "history": [{"patch": {"x": "OLD"}}]}
     assert flatten_record(data) == "S-1 2027-01-15"
     assert "OLD" in flatten_record(data, include_history=True)
+
+
+def test_computation_text_includes_its_facts(ctx, tmp_path):
+    resolver, _ = ctx
+    r = EvidenceResolver(
+        resolver.world, Ledger(tmp_path / "other.db"), "J1", {"cpm-risk:S-262300-01"},
+        computation_texts={"cpm-risk:S-262300-01": "vendor_date margin -3"},
+    )
+    ref = EvidenceRef(kind="computation", id="cpm-risk:S-262300-01")
+    assert r.text_of(ref) == "cpm-risk:S-262300-01 vendor_date margin -3"
