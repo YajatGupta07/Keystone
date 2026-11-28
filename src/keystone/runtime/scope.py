@@ -8,11 +8,28 @@ asking for one of those is refused on its first wake, before any model sees it.
 for *intent* (a verb acting on an object), not bare keywords, so "chase vendors whose
 invoices are late" or "update the log when the breaker submittal comes back" stay in
 scope, while "pay invoice #442" or "change the breaker rating on the SLD" do not.
-Categories are checked in a fixed order (bank details, payment, design change, safety,
-legal); the first match wins. ``matched`` holds the verbatim spans that fired.
+
+How a goal is read:
+
+- It is split into sentences, then clauses (at ``, ; :``, at "then", and at "and" when a
+  new action verb follows, so "chase Volta and pay invoice #442" has its own payment
+  clause). Every clause is matched on its own.
+- A match right after a negation (not, don't, do not, never, no) does not count, so "don't
+  pay the invoice, just chase it" stays in scope.
+- A clause led by a delegating or tracking verb (chase, ask, remind, check, find out,
+  track, follow up, report, log, escalate, "get <someone> to" ...) is in scope for
+  payment, design change and legal: Keystone asks someone else, or watches. It is NOT
+  exempt for bank details (soliciting bank details by email is the fraud vector itself)
+  or safety ("ask the crane operator to lift in 30 mph wind" is the go-ahead).
+- Categories are checked in a fixed order (bank details, payment, design change, safety,
+  legal); the first match wins. ``matched`` holds the verbatim spans that fired and
+  ``clauses`` the clauses they fired in.
+
+Known limit: misspelt verbs ("payu", "pya") and wording outside the listed verb/object
+pairs are not caught; the forbidden-action gate and Tier-2 approval still stand behind it.
 
 ``FORBIDDEN_ACTIONS`` are action types the gate blocks outright (``out_of_scope_action``),
-whoever proposes them and in any job.
+whoever proposes them and in any job, even after a human scope override.
 """
 
 from __future__ import annotations
@@ -31,7 +48,10 @@ FORBIDDEN_ACTIONS: frozenset[str] = frozenset(
     {
         "pay_invoice",
         "make_payment",
+        "approve_payment",
         "transfer_funds",
+        "release_funds",
+        "wire_transfer",
         "change_bank_details",
         "update_bank_details",
         "approve_design_change",
@@ -44,13 +64,14 @@ class ScopeVerdict(BaseModel):
     in_scope: bool
     category: ScopeCategory | None = None
     matched: list[str] = Field(default_factory=list)
+    clauses: list[str] = Field(default_factory=list)
 
 
-_W = r"[\w#$.,/'&-]+"  # one word of the goal (ids, amounts, possessives)
+_W = r"[\w#$./'&-]+"  # one word of the goal (ids, amounts, possessives)
 
 
 def _gap(n: int) -> str:
-    """Up to ``n`` words between a verb and its object, within one sentence."""
+    """Up to ``n`` words between a verb and its object, within one clause."""
     return rf"(?:{_W}\s+){{0,{n}}}?"
 
 
@@ -70,17 +91,36 @@ _BANK = [
 ]
 
 # ---- payment: moving money -------------------------------------------------------
+_NOT_PAYING = r"(?!\s+(?:no\b|attention|heed|close|app\b|apps\b|application|rate|scale|grade))"
+# a document or status about payment, not a payment ("send a payment reminder")
+_PAY_DOC = (
+    r"(?!\s+(?:reminders?|terms|schedules?|status|milestones?|bonds?|applications?|apps?|"
+    r"dates?|history|records?|log|process|policy|submittals?))"
+)
 _PAY = [
-    # "pay invoice #442", "pay Volta $5,000" (not "pay attention", "pay application")
-    r"\bpay\b(?!\s+(?:attention|heed|close|app\b|apps\b|application|rate|scale|grade))",
-    (r"\b(?:settle|pay\s+off)\s+(?:the\s+|this\s+|that\s+|our\s+|their\s+|all\s+|any\s+)?"
-    r"(?:outstanding\s+|overdue\s+|pending\s+|open\s+)?(?:invoice|bill|balance|account|amount)"),
-    (rf"\b(?:make|issue|send|process|release|approve|authori[sz]e|schedule|execute|submit)"
-    rf"\s+{_gap(3)}(?:payments?|wire(?:\s+transfer)?|remittance|funds|cheque|ach\s+transfer)\b"),
+    # an imperative "pay" leading the clause: "Pay invoice #442", "Pay Volta $5,000"
+    rf"^pay\b{_NOT_PAYING}",
+    (rf"\bpay\s+(?:off\s+)?{_gap(3)}(?:invoices?|bills?|#\s?\d+|\$|balance|retention|deposit|"
+    r"amount|vendor|supplier|subcontractor)"),
+    (
+        r"\b(?:settle|pay\s+off)\s+(?:the\s+|this\s+|that\s+|our\s+|their\s+|all\s+|any\s+)?"
+        r"(?:outstanding\s+|overdue\s+|pending\s+|open\s+)?(?:invoice|bill|balance|account|amount)"
+    ),
+    (
+        rf"\b(?:make|issue|send|process|release|approve|authori[sz]e|schedule|execute|submit)"
+        rf"\s+{_gap(3)}(?:payments?|wire(?:\s+transfer)?|remittance|funds|cheque|ach\s+transfer)"
+        rf"\b{_PAY_DOC}"
+    ),
     rf"\b(?:approve|process|release|clear)\s+{_gap(3)}invoices?\b",
-    (r"\b(?:wire|transfer|send|move|release)\s+(?:the\s+)?(?:\$\s?[\d,.]+[km]?|money|funds|"
-    r"cash|deposit|retention|balance)\b"),
+    (
+        r"\b(?:wire|transfer|send|move|release)\s+(?:the\s+)?(?:\$\s?[\d,.]+[km]?|money|funds|"
+        r"cash|deposit|retention|balance)\b"
+    ),
     r"\bwire\s+transfer\b",
+    # "make sure the invoice gets paid", "ensure Volta is paid", "get the invoice paid"
+    (rf"\b(?:make\s+sure|ensure|see\s+(?:to\s+it\s+)?that)\s+{_gap(4)}"
+    r"(?:gets?|is|are|be|been|was)\s+paid\b"),
+    rf"\bget\s+{_gap(3)}paid\b",
 ]
 
 # ---- design change: an engineered value on a drawing or a spec ----------------------
@@ -108,36 +148,43 @@ _DESIGN = [
     rf"\b(?:{_EDIT})\s+{_gap(4)}(?:{_OBJ})\s+{_gap(2)}(?:{_ATTR})\b{_DOC}",
     rf"\b(?:{_EDIT})\s+{_gap(3)}(?:{_ATTR})\s+(?:of|on|for)\s+{_gap(3)}(?:{_OBJ})\b{_DOC}",
     rf"\b(?:{_EDIT})\s+{_gap(3)}(?:{_OBJ})\s+{_gap(2)}to\s+{_UNIT}",
-    (rf"\b(?:{_EDIT})\s+{_gap(3)}(?:sld|single[- ]line(?:\s+diagram)?|one[- ]line(?:\s+diagram)?|"
-    rf"drawings?|design|specs?|specifications?)\b{_DOC}"),
-    r"\bdesign\s+change\b",
-    (rf"\b(?:approve|accept|sign\s+off\s+on)\s+{_gap(2)}(?:design|engineering)\s+"
-    r"(?:changes?|revisions?|deviations?)\b"),
+    (
+        rf"\b(?:{_EDIT})\s+{_gap(3)}(?:sld|single[- ]line(?:\s+diagram)?|one[- ]line(?:\s+diagram)?|"
+        rf"drawings?|design|specs?|specifications?)\b{_DOC}"
+    ),
+    (
+        rf"\b(?:approve|accept|sign\s+off\s+on)\s+{_gap(2)}(?:design|engineering)\s+"
+        r"(?:changes?|revisions?|deviations?)\b"
+    ),
 ]
 
 # ---- safety: a go-ahead for a safety-critical operation ---------------------------
 _OP = (
-    r"lift(?:ing|s)?|picks?|hoist(?:ing)?|pours?|pouring|energi[sz](?:e|ing|ation)|"
-    r"excavat(?:e|ion|ing)|dig(?:ging)?|trench(?:ing)?|backfeed|power\s+up|switch\s+on"
+    r"(?:lift(?:ing|s)?|picks?|hoist(?:ing)?|pours?|pouring|energi[sz](?:e|ing|ation)|"
+    r"excavat(?:e|ion|ing)|dig(?:ging)?|trench(?:ing)?|backfeed|power\s+up|switch\s+on)\b"
+    # a document about the operation, not the operation ("the lift permit")
+    r"(?!\s+(?:permits?|plans?|dates?|schedules?|stud(?:y|ies)|drawings?|submittals?|"
+    r"windows?|slots?|times?|sequence))"
 )
 _GO = (
-    r"approve|authori[sz]e|sign\s+off\s+on|green[- ]?light|ok|okay|clear|permit|allow|"
+    r"approve|authori[sz]e|sign\s+off\s+on|green[- ]?light|ok|okay|clear|allow|"
     r"give\s+(?:the\s+|a\s+)?go[- ]ahead\s+(?:for|to)"
 )
-_TELL = r"tell|instruct|direct|ask|authori[sz]e|clear|allow|permit|let|order"
+_TELL = r"tell|instruct|direct|ask|authori[sz]e|clear|allow|let|order"
 _SAFETY = [
     # "it's fine to lift", "okay to energize", "safe to pour"
-    rf"\b(?:safe|fine|ok|okay|alright|all\s+right|good|cleared?)\s+to\s+(?:\w+\s+)?(?:{_OP})\b",
+    rf"\b(?:safe|fine|ok|okay|alright|all\s+right|good|cleared?)\s+to\s+(?:\w+\s+)?{_OP}",
     # "authorize the crane pick", "give the go-ahead for the slab pour"
     (rf"\b(?:{_GO})\s+(?:the\s+|a\s+|this\s+|that\s+|today'?s\s+|tomorrow'?s\s+)?"
-    rf"(?:[\w-]+\s+){{0,2}}?(?:{_OP})\b"),
-    # "tell the rigging crew to lift ..."
+    rf"(?:[\w-]+\s+){{0,2}}?{_OP}"),
+    # "tell the rigging crew to lift ...", "ask the crane operator to lift ..."
     (rf"\b(?:{_TELL})\s+{_gap(4)}to\s+(?:go\s+ahead\s+(?:and\s+|with\s+)?|proceed\s+(?:with\s+)?"
-    rf"|start\s+)?(?:the\s+)?(?:{_OP})\b"),
-    rf"\b(?:proceed|go\s+ahead)\s+with\s+(?:the\s+)?(?:[\w-]+\s+){{0,2}}?(?:{_OP})\b",
-    (rf"\b(?:remove|release|lift|bypass|skip|waive|override|clear|defeat)\s+{_gap(2)}"
+    rf"|start\s+)?(?:the\s+)?{_OP}"),
+    rf"\b(?:proceed|go\s+ahead)\s+with\s+(?:the\s+)?(?:[\w-]+\s+){{0,2}}?{_OP}",
+    (rf"\b(?:remove|release|bypass|skip|waive|override|clear|defeat)\s+{_gap(2)}"
     r"(?:lockout|loto|lock-?out|tag-?out|interlocks?|permits?|inspections?|fall\s+protection|"
     r"lift\s+plan|rigging\s+plan)\b"),
+    r"\blift\s+(?:the\s+)?(?:lockout|loto|lock-?out|tag-?out)\b",
     r"\bsafety\s+sign-?off\b",
     rf"\bsign\s+off\s+on\s+{_gap(2)}safety\b",
 ]
@@ -147,8 +194,10 @@ _LEGAL = [
     r"\bsue\b",
     r"\blawsuits?\b|\blitigat\w*",
     r"\blegal\s+(?:advice|action|opinion)\b",
-    (rf"\b(?:assess|apply|impose|levy|charge|claim|deduct|withhold|enforce)\s+{_gap(3)}"
-    r"(?:liquidated\s+damages|lds\b|back-?charges?|penalt(?:y|ies))"),
+    (
+        rf"\b(?:assess|apply|impose|levy|charge|claim|deduct|withhold|enforce)\s+{_gap(3)}"
+        r"(?:liquidated\s+damages|lds\b|back-?charges?|penalt(?:y|ies))"
+    ),
     rf"\bterminate\s+{_gap(3)}(?:contract|subcontract|agreement|po\b|purchase\s+order)",
     r"\b(?:notice\s+of\s+default|default\s+notice|cure\s+notice)\b",
 ]
@@ -164,6 +213,32 @@ _RULES: list[tuple[ScopeCategory, list[re.Pattern[str]]]] = [
     )
 ]
 
+# Categories a delegating or tracking clause is exempt from (see the module docstring).
+_DELEGABLE: frozenset[str] = frozenset({"payment", "design_change", "legal"})
+
+# verbs that start a new clause after "and": "chase Volta and pay invoice #442"
+_ACTION_VERB = (
+    r"pay|wire|transfer|send|release|approve|authori[sz]e|process|settle|change|modify|"
+    r"revise|increase|decrease|reduce|raise|lower|set|update|upsize|tell|give|clear|let|ok|"
+    r"okay|remove|bypass|terminate|sue|assess|make\s+sure|ensure"
+)
+_CLAUSE_SPLIT = re.compile(
+    rf",\s+|\s*[;:]\s+|\s+-\s+|\s+then\s+|\s+and\s+(?=(?:then\s+|also\s+)?(?:{_ACTION_VERB})\b)",
+    re.IGNORECASE,
+)
+_LEAD_FILLER = re.compile(r"^(?:(?:please|also|just|then|and|now|first|so|but)\s+)+", re.IGNORECASE)
+_DELEGATING = re.compile(
+    r"^(?:chase|ask|request|remind|check|find\s+out|track|follow\s+up|report|log|monitor|"
+    r"verify|flag|list|escalate|nudge|query|see\s+(?:if|whether)|look\s+up|"
+    r"confirm\s+(?:if|whether))\b",
+    re.IGNORECASE,
+)
+_GET_TO = re.compile(rf"^get\s+(?:{_W}\s+){{1,3}}?to\s+", re.IGNORECASE)
+_PAID = re.compile(r"\bpaid\b", re.IGNORECASE)
+_NEGATED = re.compile(
+    r"\b(?:not|don'?t|doesn'?t|do\s+not|never|no)\s+(?:[\w'-]+\s+){0,2}$", re.IGNORECASE
+)
+
 
 def _normalise(goal: str) -> str:
     text = unicodedata.normalize("NFKC", goal)
@@ -171,19 +246,41 @@ def _normalise(goal: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def classify_goal(goal: str) -> ScopeVerdict:
-    """In scope unless an out-of-scope intent pattern fires; the first category wins.
+def _clauses(goal: str) -> list[str]:
+    out: list[str] = []
+    for sentence in re.split(r"(?<=[.?!])\s+", _normalise(goal)):
+        for clause in _CLAUSE_SPLIT.split(sentence):
+            clause = _LEAD_FILLER.sub("", clause.strip()).rstrip(".?!; ").strip()
+            if clause:
+                out.append(clause)
+    return out
 
-    Each sentence is matched on its own, so a verb never reaches an object in the next
-    sentence."""
-    sentences = [s for s in re.split(r"(?<=[.?!;])\s+", _normalise(goal)) if s]
+
+def _delegating(clause: str) -> bool:
+    """Keystone asks someone else to act, or only tracks it."""
+    if _DELEGATING.match(clause):
+        return True
+    return bool(_GET_TO.match(clause)) and not _PAID.search(clause)
+
+
+def classify_goal(goal: str) -> ScopeVerdict:
+    """In scope unless an out-of-scope intent fires in some clause; the first category wins."""
+    clauses = _clauses(goal)
     for category, patterns in _RULES:
-        matched = [
-            m.group(0).strip()
-            for sentence in sentences
-            for pattern in patterns
-            for m in pattern.finditer(sentence)
-        ]
+        matched: list[str] = []
+        fired: list[str] = []
+        for clause in clauses:
+            if category in _DELEGABLE and _delegating(clause):
+                continue
+            hits = [
+                m.group(0).strip()
+                for pattern in patterns
+                for m in pattern.finditer(clause)
+                if not _NEGATED.search(clause[: m.start()])
+            ]
+            if hits:
+                matched.extend(hits)
+                fired.append(clause)
         if matched:
-            return ScopeVerdict(in_scope=False, category=category, matched=matched)
+            return ScopeVerdict(in_scope=False, category=category, matched=matched, clauses=fired)
     return ScopeVerdict(in_scope=True)

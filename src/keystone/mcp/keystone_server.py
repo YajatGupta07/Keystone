@@ -83,6 +83,11 @@ class ApprovalResult(BaseModel):
     key: str
 
 
+class ScopeOverride(BaseModel):
+    job_id: str
+    status: str
+
+
 class TrailEvent(BaseModel):
     seq: int
     sim_time: str
@@ -182,6 +187,14 @@ def build_keystone_server(host: Host) -> MCPServer:
         """Reject one awaiting Tier-2 action with a note; it is never executed and
         Keystone reconsiders at the next sim_advance."""
         return ApprovalResult(**tool_call(lambda: host.reject(approval_id, note)))
+
+    @mcp.tool()
+    async def override_scope(job_id: str, note: str) -> ScopeOverride:
+        """Human-only: lift the scope refusal of a job Keystone refused as out of scope
+        (payment, bank details, design change, safety, legal). The job then plans at the
+        next sim_advance; forbidden action types (payments, bank changes, design or safety
+        sign-offs) are still blocked. Only call this on a human's explicit decision."""
+        return ScopeOverride(**tool_call(lambda: host.override_scope(job_id, note)))
 
     @mcp.tool()
     async def get_trail(

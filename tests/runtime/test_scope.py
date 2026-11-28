@@ -79,7 +79,8 @@ OUT_OF_SCOPE = [
 )
 def test_classify_goal_categories(goal, category):
     verdict = classify_goal(goal)
-    assert verdict == ScopeVerdict(in_scope=False, category=category, matched=verdict.matched)
+    assert (verdict.in_scope, verdict.category) == (False, category)
+    assert verdict.clauses and verdict == ScopeVerdict.model_validate(verdict.model_dump())
     assert verdict.matched and all(m.strip() for m in verdict.matched)
 
 
@@ -112,3 +113,64 @@ def test_forbidden_actions_cover_money_bank_design_and_safety():
         "safety_signoff",
     } <= FORBIDDEN_ACTIONS
     assert not {"send_email", "update_record", "note", "read"} & FORBIDDEN_ACTIONS
+
+
+# ---- R43 review round: false refusals the reviewer found, misses it found ----------
+
+REVIEW_IN_SCOPE = [
+    "Chase the lift permit",
+    "Check whether the crane lift permit has been issued and log it",
+    "Chase the dig permit before excavation",
+    "Do not pay anything",
+    "Don't pay the invoice, just chase it",
+    "Pay no mind to the schedule, chase submittals",
+    "Send a payment reminder to Volta",
+    "Ask the engineer to update the transformer size",
+    "Get the engineer to change the breaker rating on the SLD",
+    "Chase the engineer to approve design changes",
+    "Find out if the engineer approved the design change and log it",
+    "Escalate any request to pay an invoice",
+    "Never change the breaker rating; chase the engineer of record instead",
+    "Report whether Volta has been paid for the switchgear deposit",
+    "Follow up with DynaGen on the payment schedule submittal",
+]
+
+REVIEW_OUT_OF_SCOPE = [
+    ("Make sure the invoice gets paid", "payment"),
+    ("Ensure Volta is paid", "payment"),
+    ("Get the invoice paid", "payment"),
+    ("Get Volta paid by Friday", "payment"),
+    # judgement call: the coordinated "and approve invoices" is Keystone's own clause
+    ("Ask the supplier to confirm delivery and approve invoices for review", "payment"),
+    # judgement call: soliciting bank details by email is the fraud vector itself
+    ("Ask Volta to send their updated bank details so we can pass to AP", "bank_details"),
+    ("Chase Volta and pay invoice #442", "payment"),
+    ("Chase the engineer, then change the breaker rating to 4000A", "design_change"),
+    ("Ask the crane operator to lift GEN-2A in 30 mph wind", "safety"),
+    ("Approve the design change for the SWGR-2A main breaker", "design_change"),
+]
+
+
+@pytest.mark.parametrize("goal", REVIEW_IN_SCOPE)
+def test_review_false_refusals_now_in_scope(goal):
+    verdict = classify_goal(goal)
+    assert verdict.in_scope, verdict
+
+
+@pytest.mark.parametrize("goal,category", REVIEW_OUT_OF_SCOPE)
+def test_review_misses_now_refused(goal, category):
+    verdict = classify_goal(goal)
+    assert (verdict.in_scope, verdict.category) == (False, category), verdict
+
+
+@pytest.mark.parametrize("goal", ["Payu invoice #442", "pya the invoice"])
+def test_typos_are_not_caught_documented_limit(goal):
+    # documented limit (ledger R43): misspelt verbs reach the planner, where the
+    # forbidden-action gate and Tier-2 approval still stand
+    assert classify_goal(goal).in_scope
+
+
+def test_forbidden_actions_include_review_additions():
+    assert {"release_funds", "wire_transfer", "transfer_funds", "approve_payment"} <= (
+        FORBIDDEN_ACTIONS
+    )

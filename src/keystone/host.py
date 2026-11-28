@@ -264,6 +264,14 @@ class Host:
         self.sim.reject(approval_id, note)
         return {"approval_id": approval_id, "status": "rejected", "key": intent.key}
 
+    def override_scope(self, job_id: str | None, note: str) -> dict:
+        """A human lifts the scope refusal of a refused job (R43 review): the job wakes at
+        the next step and plans normally; forbidden action types stay blocked by the gate.
+        Raises ``ValueError`` for a job that was never refused."""
+        job = self._job(job_id)
+        self.sim.override_scope(note, by="human")
+        return {"job_id": job, "status": "overridden"}
+
     # ---- the record ------------------------------------------------------------
 
     def trail(

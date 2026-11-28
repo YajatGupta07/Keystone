@@ -1852,7 +1852,9 @@ def test_in_scope_goal_is_checked_once_before_planning(tmp_path):
     env.engine.wake(job, "timer")
 
     [check] = scope_checks(env, job)
-    assert check.payload["verdict"] == {"in_scope": True, "category": None, "matched": []}
+    assert check.payload["verdict"] == {
+        "in_scope": True, "category": None, "matched": [], "clauses": []
+    }
     kinds = [e.kind for e in env.events(job)]
     assert kinds.index(EventKind.specialist_call) < kinds.index(EventKind.plan_proposed)
     assert env.events(job, EventKind.specialist_call)[0].payload["name"] == "scope_check"
@@ -1917,3 +1919,69 @@ def test_forbidden_action_type_blocked_in_in_scope_job(tmp_path):
         (e.about, e.reason) for e in state.escalations
     ]
     assert env.outbound() == []
+
+
+def test_refusal_question_says_whole_job_and_quotes_clause(tmp_path):
+    env = Env(tmp_path, planner(chase_late))
+    job = env.engine.start_job("Chase the late submittals. Pay invoice #442 from Volta.")
+    env.engine.wake(job, "start")
+    [esc] = env.engine.state(job).escalations
+    assert "whole job" in esc.question
+    assert '"Pay invoice #442 from Volta"' in esc.question  # the clause that fired
+    assert "Chase the late submittals" not in esc.question
+
+
+def pay_then_wait():
+    pay_action = {
+        "type": "pay_invoice",
+        "step_id": "pay-442",
+        "target": {"party_id": "V-VOLTA"},
+        "args": {"invoice": "442"},
+        "evidence": [{"kind": "record", "id": "S-262300-01"}],
+        "confidence": 0.95,
+        "rationale": "human overrode the scope check",
+    }
+    return planner(sequence(lambda card: {"actions": [pay_action]}, wait_only))
+
+
+def test_override_scope_lets_refused_job_plan_but_gate_still_blocks(tmp_path):
+    plan_calls = []
+    env = Env(tmp_path, planner(lambda card: {"actions": []}, calls=plan_calls))
+    job = env.engine.start_job(PAY_GOAL)
+    env.engine.wake(job, "start")
+    assert env.engine.state(job).refused and plan_calls == []
+    with pytest.raises(ValueError):
+        env.engine.override_scope("J-9999", by="lee", note="x")
+
+    env.engine.override_scope(job, by="lee", note="AP has approved this; chase only")
+    env.engine.override_scope(job, by="lee", note="again")  # idempotent
+    notes = [e for e in env.events(job, EventKind.engine_note) if "scope_override" in e.payload]
+    assert [n.payload["scope_override"] for n in notes] == [
+        {"by": "lee", "note": "AP has approved this; chase only"}
+    ]
+    assert not env.engine.state(job).refused
+    assert env.engine.next_wake_at(job) == env.clock.now()  # wake again at once
+
+    engine, ledger, world = restarted(env, tmp_path, pay_then_wait())  # crash-safe
+    engine.wake(job, "scope_override")
+
+    state = engine.state(job)
+    assert state.plan is not None  # the planner ran
+    assert state.intents == {}
+    assert ("V-VOLTA", "gate:out_of_scope_action") in [
+        (e.about, e.reason) for e in state.escalations
+    ]
+    checks = [
+        e for e in ledger.events(job)
+        if e.kind is EventKind.specialist_call and e.payload["name"] == "scope_check"
+    ]  # fmt: skip
+    assert len(checks) == 1
+    assert sent_by_keystone(world) == []
+
+
+def test_override_scope_refuses_a_job_that_was_not_refused(tmp_path):
+    env = Env(tmp_path, chase_then_wait())
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    with pytest.raises(ValueError):
+        env.engine.override_scope(job, by="lee", note="x")

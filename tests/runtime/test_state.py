@@ -173,3 +173,16 @@ def test_fold_other_escalation_reasons_do_not_refuse(ledger):
     for reason in ("gate:out_of_scope_action", "fraud_guard:bank_change", "out_of_scope"):
         add(ledger, EventKind.escalation, {"escalation": {**ESC, "reason": reason}})
     assert fold(ledger.events("j1")).refused is False
+
+
+def test_fold_scope_override_clears_refused(ledger):
+    add(ledger, EventKind.job_created, {"goal": "Pay invoice #442"})
+    refusal = {**ESC, "about": "job_scope", "reason": "out_of_scope:payment", "confidence": 1.0}
+    add(ledger, EventKind.escalation, {"escalation": refusal}, 1)
+    assert fold(ledger.events("j1")).refused
+    add(ledger, EventKind.engine_note, {"scope_override": {"by": "lee", "note": "AP ok"}}, 2)
+    st = fold(ledger.events("j1"))
+    assert not st.refused and st.scope_overridden and st.status == "planning"
+    # an out_of_scope escalation after the override does not re-refuse the job
+    add(ledger, EventKind.escalation, {"escalation": {**refusal, "about": "x"}}, 3)
+    assert not fold(ledger.events("j1")).refused

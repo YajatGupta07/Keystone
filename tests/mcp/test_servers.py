@@ -21,6 +21,7 @@ KEYSTONE_TOOLS = {
     "list_approvals",
     "approve",
     "reject",
+    "override_scope",
     "get_trail",
     "get_report",
     "sim_list_scenarios",
@@ -310,3 +311,36 @@ def test_host_replay_never_calls_the_model(tmp_path, monkeypatch):
 
     monkeypatch.setattr(fake_policy, "a3_fake_responder", never)
     assert full_run("replay") == recorded
+
+
+@pytest.mark.anyio
+async def test_override_scope_tool_lets_a_refused_job_plan(host):
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "C-pay-invoice"})
+        job_id = (await call(c, "start_job"))["job_id"]
+        job = await call(c, "job_status", {"job_id": job_id})
+        assert job["status"] == "blocked_on_human" and job["plan"] == []
+        assert [e["reason"] for e in job["escalations"]] == ["out_of_scope:payment"]
+
+        result = await call(c, "override_scope", {"job_id": job_id, "note": "AP approved"})
+        assert result == {"job_id": job_id, "status": "overridden"}
+        await call(c, "sim_advance", {"hours": 1})
+        job = await call(c, "job_status", {"job_id": job_id})
+        assert job["plan"]  # the planner ran after the override
+
+        again = await c.call_tool("override_scope", {"job_id": job_id, "note": "x"})
+        assert not again.is_error  # idempotent
+    trail = host.trail(job_id)
+    overrides = [e for e in trail if e["kind"] == "engine_note" and "scope_override" in e["payload"]]
+    assert [o["payload"]["scope_override"] for o in overrides] == [
+        {"by": "human", "note": "AP approved"}
+    ]
+
+
+@pytest.mark.anyio
+async def test_override_scope_on_in_scope_job_is_a_tool_error(host):
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        job_id = (await call(c, "start_job"))["job_id"]
+        result = await c.call_tool("override_scope", {"job_id": job_id, "note": "x"})
+        assert result.is_error

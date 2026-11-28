@@ -309,6 +309,12 @@ class Simulation:
         self._engine.reject(approval_id, note)
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
 
+    def override_scope(self, note: str, by: str = "human") -> None:
+        """A human lifts the scope refusal (R43 review); the job wakes at the next step."""
+        self._require_job()
+        self._engine.override_scope(self._job_id, by=by, note=note)
+        self._clock.schedule(self._clock.now(), {"kind": "scope_override"})
+
     def awaiting_approvals(self) -> list[str]:
         if not self._job_id:
             return []
@@ -398,6 +404,8 @@ class Simulation:
             return "approval"
         if kind == "wake":
             return "timer"
+        if kind == "scope_override":  # a human lifted the scope refusal since the last step
+            return "scope_override"
         if kind == "duplicate_delivery":
             mid = p["data"]["message_id"]
             message = self._store.get("message", mid)

@@ -285,11 +285,41 @@ class Engine:
             self.clock.now(),
         )
 
+    def override_scope(self, job_id: str, by: str, note: str) -> None:
+        """A human lifts the scope refusal of a refused job (R43 review). Human-only: it is no
+        action type, so neither the planner nor any message can reach it.
+
+        Appends one ``engine_note {scope_override: {by, note}}`` (a single atomic append, so
+        it is crash-safe), after which fold clears ``refused`` and the next wake runs
+        normally, planner included. ``FORBIDDEN_ACTIONS`` stay blocked by the gate. A second
+        call is a no-op; a job that was never refused raises ``ValueError``."""
+        events = self.ledger.events(job_id)
+        if not events:
+            raise ValueError(f"no job {job_id!r}")
+        state = fold(events)
+        if state.scope_overridden:
+            return
+        if not state.refused:
+            raise ValueError(f"job {job_id} was not refused by the scope check")
+        self.ledger.append(
+            job_id,
+            EventKind.engine_note,
+            {"scope_override": {"by": by, "note": note}},
+            self.clock.now(),
+        )
+
     def next_wake_at(self, job_id: str) -> datetime | None:
         events = self.ledger.events(job_id)
         state = fold(events)
         if state.status == "done" or state.refused:
             return None
+        # a scope override since the last wake: wake at once (R43 review)
+        last_wake = max((e.seq for e in events if e.kind is EventKind.wake), default=-1)
+        if any(
+            e.kind is EventKind.engine_note and "scope_override" in e.payload and e.seq > last_wake
+            for e in events
+        ):
+            return self.clock.now()
         # The latest wake stopped early or died, so it made no new decision: a wait that
         # came due at or before it is stale (the hourly retry below replaces it). After a
         # finished wake every wait is that wake's own decision, so all of them count.
@@ -413,6 +443,8 @@ class Engine:
         that already has a plan and no scope check (a ledger from before R43) is not
         re-classified."""
         events = self.ledger.events(ctx.job_id)
+        if fold(events).scope_overridden:  # a human lifted the refusal; the gate still holds
+            return False
         logged = next(
             (
                 e.payload["verdict"]
@@ -436,12 +468,16 @@ class Engine:
         if verdict.in_scope or verdict.category is None:
             return False
         question, options = _REFUSALS[verdict.category]
+        clauses = verdict.clauses or verdict.matched
+        quoted = "; ".join(f'"{c}"' for c in clauses)
         score = deterministic("scope")
         self._escalate(
             ctx,
             Escalation(
                 about="job_scope",
-                question=f"{question} (matched: {'; '.join(verdict.matched)})",
+                question=f"The whole job was refused, not just one part, because of {quoted}. "
+                f"{question} To go ahead, resubmit the in-scope part as a new job, or "
+                "override the scope check.",
                 options=options,
                 confidence=score.value,
                 reason=f"out_of_scope:{verdict.category}",

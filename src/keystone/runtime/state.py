@@ -25,10 +25,14 @@ Payload conventions ``fold`` relies on (other kinds are ignored):
 - ``restart``            ``{}``
 
 ``engine_note`` (engine bookkeeping: wake markers and close-outs, ruling R38) and
-``policy_eval`` (policy-rule evaluations) are ignored by fold.
+``policy_eval`` (policy-rule evaluations) are ignored by fold, except one payload:
+
+- ``engine_note``        ``{scope_override: {by, note}}``: a human lifted the scope refusal
+  (``Engine.override_scope``); it clears ``refused`` and sets ``scope_overridden``.
 
 An escalation whose reason starts with ``out_of_scope:`` sets ``refused`` (ruling R43): the
-job was refused by the scope check and stays blocked on a human for good.
+job was refused by the scope check and stays blocked on a human until a human overrides
+it. After an override, no later ``out_of_scope:`` escalation refuses the job again.
 
 Status priority, computed at the end: report present -> done; refused -> blocked_on_human;
 last
@@ -74,6 +78,7 @@ class JobState(BaseModel):
     report: Report | None = None
     wakes: int = 0
     refused: bool = False  # an out_of_scope:<category> escalation was raised (R43)
+    scope_overridden: bool = False  # a human overrode the scope refusal (R43 review)
 
 
 def _derive_status(
@@ -144,8 +149,12 @@ def fold(events: list[LedgerEvent]) -> JobState:
             state.escalations.append(esc)
             if esc.reason == "llm_output_invalid":
                 last_invalid_esc = idx
-            if esc.reason.startswith(OUT_OF_SCOPE_PREFIX):
+            if esc.reason.startswith(OUT_OF_SCOPE_PREFIX) and not state.scope_overridden:
                 state.refused = True
+        elif kind is EventKind.engine_note:
+            if "scope_override" in p:  # a human lifted the scope refusal (R43 review)
+                state.scope_overridden = True
+                state.refused = False
         elif kind is EventKind.report:
             state.report = Report.model_validate(p["report"])
         elif kind is EventKind.wake:
