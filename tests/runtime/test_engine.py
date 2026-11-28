@@ -1308,13 +1308,32 @@ def test_low_confidence_tier2_action_escalates(tmp_path):
     state = env.engine.state(job)
     assert state.intents == {} and result.awaiting == [] and env.outbound() == []
     [esc] = state.escalations
-    assert esc.reason == "low_confidence"
+    assert esc.reason.startswith("low_confidence:")
     assert esc.about.startswith("V-")
     assert esc.confidence == pytest.approx(0.3)
     assert esc.evidence and esc.evidence[0].kind == "record"
     [note] = confidence_notes(env, job)
     assert note["basis"] == "planner" and note["value"] == pytest.approx(0.7)
     assert note["step_id"].startswith("chase-") and note["key"]
+
+
+def test_second_low_confidence_action_on_same_target_is_not_lost(tmp_path):
+    """Two different unsure actions to one vendor each get their own escalation; a replay
+    of the same action does not escalate again."""
+    def two_unsure(card):
+        out = chase_late(card)
+        first = {**out["actions"][0], "confidence": 0.7}
+        second = {**first, "step_id": first["step_id"] + "-b",
+                  "args": {**first["args"], "subject": "Second ask"}}
+        return {**out, "actions": [first, second]}
+
+    env = Env(tmp_path, planner(two_unsure))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+
+    escs = env.engine.state(job).escalations
+    assert len(escs) == 2 and len({e.reason for e in escs}) == 2
+    assert all(e.reason.startswith("low_confidence:") for e in escs)
 
 
 def test_tier2_action_above_threshold_carries_computed_confidence(tmp_path):

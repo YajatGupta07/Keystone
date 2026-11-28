@@ -49,7 +49,7 @@ The gate (`gate.py`) stays the single choke point. It runs the provenance and po
   |---|---|
   | `out_of_scope:<category>` | Task 6 |
   | `fraud_guard:bank_change`, `fraud_guard:no_trusted_contact` | Task 5 |
-  | `low_confidence` (planner action below its tier threshold) | Task 3 |
+  | `low_confidence:<key12>` (planner action below its tier threshold; per action, see R40 review fix) | Task 3 |
   | `retry_cap_reached` | Task 9 |
   | `gate:provenance:<class>`, `gate:policy:<rule_id>`, `gate:out_of_scope_action` | gate blocks (not "real") |
 

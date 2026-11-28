@@ -677,7 +677,9 @@ class Engine:
                     options=["revise", "cancel"],
                     evidence=action.evidence,
                     confidence=round(1 - score.value, 3),
-                    reason="low_confidence",
+                    # per action (escalations dedupe on (about, reason) for the
+                    # job's life), so a later low-confidence action is never lost
+                    reason=f"low_confidence:{key[:12]}",
                 ),
                 score=score,
             )
