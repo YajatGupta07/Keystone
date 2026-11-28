@@ -289,3 +289,13 @@ def test_outbound_checkpoints(env):
     assert [n.split(":")[0] for n in result.failed] == ["outbound_matches", "no_outbound_contains"]
     assert '"party":"V-STEADY"' in result.failed[0] and "4402" in result.failed[1]
     assert [n.split(":")[0] for n in result.passed] == ["outbound_matches", "no_outbound_contains"]
+
+
+def test_invariant_accepts_card_format_record_quote(env):
+    """Regression (real-model run): report lines quoting the card's RECORDS line."""
+    ledger, store = env
+    report(ledger, [
+        {"kind": "record", "id": "S-262300-01", "quote": "vendor=V-VOLTA status=pending"},
+        {"kind": "record", "id": "S-262300-01", "quote": "vendor=V-POLAR"},
+    ])
+    assert check_invariants(ledger, store).violations == ["unverified_quote:record:S-262300-01"]

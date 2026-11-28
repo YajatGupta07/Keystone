@@ -26,7 +26,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from keystone.runtime.claims import flatten_record
+from keystone.runtime.claims import card_quote_matches, flatten_record
 from keystone.runtime.gate import TIER_BY_ACTION, Tier
 from keystone.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone.runtime.policy import check_policy_history
@@ -204,8 +204,15 @@ def _report_evidence_quality(events: list[LedgerEvent], world: WorldStore) -> li
                 if not quote or ref["kind"] not in ("message", "record"):
                     continue
                 text = target_text(ref["kind"], ref["id"])
-                if text is not None and quote not in text:
-                    out.append(f"unverified_quote:{ref['kind']}:{ref['id']}")
+                if text is None or quote in text:
+                    continue
+                if ref["kind"] == "record" and any(  # a card-format quote (claims.py)
+                    (d := world.get(entity, ref["id"])) is not None
+                    and card_quote_matches(quote, ref["id"], d)
+                    for entity in sorted(ENTITIES)
+                ):
+                    continue
+                out.append(f"unverified_quote:{ref['kind']}:{ref['id']}")
     return out
 
 
