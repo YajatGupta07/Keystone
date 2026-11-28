@@ -23,7 +23,7 @@ from keystone.world.models import Activity, EffectRecord, Message, Party
 from keystone.world.store import WorldStore
 
 AGENT_ID = "KEYSTONE"
-_PROTECTED_FIELDS = frozenset({"id", "history"})
+_PROTECTED_FIELDS = frozenset({"id", "history", "bank_ref"})  # bank_ref: ruling R42
 
 
 class UnknownParty(Exception):

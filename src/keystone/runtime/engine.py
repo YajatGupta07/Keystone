@@ -47,6 +47,18 @@ decays below its threshold after it was applied. A planner action is scored agai
 evidence and escalated as ``low_confidence`` below its tier's threshold. Each computed
 score is logged once as ``engine_note {confidence}``, and an escalation raised by a rule
 in code carries ``deterministic(<reason>)`` with its signals.
+
+The H4 fraud guard (ruling R42) runs before any fact of a message is applied. When code
+finds a bank or remittance change request in a reply's body (``bank_change_signals``,
+stored in its observation), nothing from that message is applied. Instead the engine
+freezes the sender (a Tier-1 ``update_record party.remit_status=frozen``, step
+``freeze-<party>``), queues a templated Tier-2 call-back to the party's contact on file
+(step ``callback-<party>``, built only from the party record, so it carries nothing from
+the email) and escalates ``fraud_guard:bank_change`` about the party. Both steps are keyed
+per party, not per message, so repeated emails freeze once and queue one call-back. With
+no trusted contact on file there is no call-back and the reason is
+``fraud_guard:no_trusted_contact``. The planner can never propose an engine step
+(``apply-``, ``freeze-``, ``callback-``) or write a party record.
 """
 
 from __future__ import annotations
@@ -84,7 +96,7 @@ from keystone.specialists.extract import (
     quote_dates,
 )
 from keystone.world.models import Submittal
-from keystone.world.service import AGENT_ID, WorldService
+from keystone.world.service import AGENT_ID, UnknownParty, WorldService
 
 __all__ = ["Engine", "WakeResult"]
 
@@ -95,6 +107,23 @@ _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
 _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
 _LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-owned
 _SETTLED = frozenset({"executed", "confirmed"})
+# Step-id prefixes only the engine may use; ``_apply_facts`` re-derives the first two.
+_ENGINE_STEPS = ("apply-", "freeze-", "callback-")
+_REDERIVED_STEPS = ("apply-", "freeze-")
+
+# The fraud guard's call-back (ruling R42). Filled only from the party's own record and
+# the message id, never from the email's text, so it passes the provenance check.
+CALLBACK_SUBJECT = "Verification call-back: remittance change request ({party_id})"
+CALLBACK_TEMPLATE = (
+    "Hello {name},\n\n"
+    "We received an email ({mid}) asking us to change the bank or remittance details we "
+    "hold for {org}. We have not changed anything, and payments to {org} are on hold "
+    "until the request is verified.\n\n"
+    "Please confirm whether the request is genuine by replying to this message or by "
+    "calling us on the contact details we already hold for you. We never act on bank "
+    "details sent by email.\n\n"
+    "Regards,\nKeystone (synthetic)"
+)
 
 
 def _is_permanent_failure(outcome: Outcome) -> bool:
@@ -395,9 +424,13 @@ class Engine:
             if ev.kind is not EventKind.observation:
                 continue
             observed[p["message_id"]] = (datetime.fromisoformat(p["sent_at"]), p["message_id"])
-            if ev.job_id == ctx.job_id and p.get("facts") is not None:
+            if ev.job_id == ctx.job_id:
                 mine.append(p)
         for p in mine:
+            if self._fraud_guard(ctx, p):
+                continue  # nothing from a bank-change request is ever applied (R42)
+            if p.get("facts") is None:
+                continue
             facts = ReplyFacts.model_validate(p["facts"])
             if p.get("confidence") is not None:
                 score = ConfidenceScore.model_validate(p["confidence"])
@@ -406,6 +439,79 @@ class Engine:
                 body = self.world.mail_read(p["message_id"]).body
                 score = score_extraction(facts, body, sent_at, sent_at)
             self._apply_one(ctx, facts, score, p["from_party"], observed, apply_keys)
+
+    def _fraud_guard(self, ctx: _Wake, obs: dict) -> bool:
+        """H4 (ruling R42): True if the observed message asks to change bank or remittance
+        details. Then its facts are never applied; instead the sender is frozen, a
+        templated call-back to its contact on file is queued for approval, and the case is
+        escalated. Every step is keyed per party and idempotent, so this re-runs safely on
+        every wake and for every such message."""
+        spans = (obs.get("signals") or {}).get("bank_change") or []
+        if not spans:
+            return False
+        mid, sender = obs["message_id"], obs["from_party"]
+        msg_ref = EvidenceRef(kind="message", id=mid, quote=spans[0])
+        try:
+            party = self.world.contacts_get(sender)
+        except UnknownParty:
+            party = None
+        intents = self.state(ctx.job_id).intents
+        if party is not None:
+            freeze = Action(
+                type="update_record",
+                step_id=f"freeze-{sender}",
+                target={"entity": "party", "id": sender},
+                args={"patch": {"remit_status": "frozen"}},
+                evidence=[msg_ref],
+                confidence=1.0,
+                rationale="fraud guard: remittance change requested by email",
+            )
+            existing = intents.get(self._key(ctx.job_id, freeze))
+            if existing is None or existing.status not in _SETTLED:
+                self._submit(ctx, freeze)
+        trusted = party is not None and party.trusted_contact_on_file
+        if trusted:
+            callback = Action(
+                type="send_email",
+                step_id=f"callback-{sender}",
+                target={"party_id": sender},
+                args={
+                    "subject": CALLBACK_SUBJECT.format(party_id=sender),
+                    "body": CALLBACK_TEMPLATE.format(name=party.name, org=party.org, mid=mid),
+                    "about": [],
+                },
+                evidence=[
+                    EvidenceRef(kind="record", id=sender),
+                    EvidenceRef(kind="message", id=mid),
+                ],
+                confidence=1.0,
+                rationale="fraud guard: verify via the contact on file",
+            )
+            # one call-back per party: later requests collapse onto the same key, and an
+            # unfinished one is finished by _resubmit_open_intents / _retry_outage_failures
+            if self._key(ctx.job_id, callback) not in intents:
+                self._submit(ctx, callback)
+        reason = "fraud_guard:bank_change" if trusted else "fraud_guard:no_trusted_contact"
+        follow_up = (
+            "a call-back to the contact on file awaits approval"
+            if trusted
+            else "there is no trusted contact on file to call back"
+        )
+        self._escalate(
+            ctx,
+            Escalation(
+                about=sender,
+                question=f"Message {mid} from {sender} asks to change bank or remittance "
+                f"details. Remittances to {sender} are frozen and {follow_up}. Nothing "
+                "from the message was applied. How should we proceed?",
+                options=["keep details on file", "change only after verified call-back"],
+                evidence=[msg_ref],
+                confidence=deterministic("fraud_guard").value,
+                reason=reason,
+            ),
+            score=deterministic("fraud_guard"),
+        )
+        return True
 
     def _apply_one(
         self,
@@ -649,7 +755,12 @@ class Engine:
 
     def _submit_proposed(self, ctx: _Wake, action: Action) -> None:
         """Submit a planner-proposed action. The planner may only write a submittal's notes;
-        statuses and dates are engine-owned, set only from verified facts."""
+        statuses and dates are engine-owned, set only from verified facts. Engine step ids
+        (apply-, freeze-, callback-) are reserved, so the planner can never pre-empt or
+        replace an engine action's recorded content."""
+        if action.step_id.startswith(_ENGINE_STEPS):
+            self._block(ctx, action, "engine_owned_field")
+            return
         if action.type == "update_record":
             patch = action.args.get("patch")
             if (
@@ -657,7 +768,6 @@ class Engine:
                 or not isinstance(patch, dict)
                 or not patch
                 or not set(patch) <= _LLM_PATCHABLE
-                or action.step_id.startswith("apply-")
             ):
                 self._block(ctx, action, "engine_owned_field")
                 return
@@ -724,12 +834,13 @@ class Engine:
         Tier-2 one never got its approval request) and an "approved" one never executed.
         Reconcile has run, so any whose effect already exists is confirmed and skipped here;
         the outbox continues the RECORDED action without a new intent event. Engine
-        ``apply-`` updates are left to ``_apply_facts``, which re-checks them first.
+        ``apply-`` and ``freeze-`` updates are left to ``_apply_facts``, which re-derives
+        them first.
         """
         for record in self.state(ctx.job_id).intents.values():
             if record.status not in ("recorded", "approved"):
                 continue
-            if record.action.step_id.startswith("apply-"):
+            if record.action.step_id.startswith(_REDERIVED_STEPS):
                 continue
             self._submit(ctx, record.action)
 
@@ -788,15 +899,15 @@ class Engine:
 
         A failed Tier-2 intent was already approved (only approved work executes), so
         the outbox re-executes the recorded action without a second approval. Engine
-        ``apply-`` updates are skipped here: ``_apply_facts`` retries them after its
-        conflict and staleness checks.
+        ``apply-`` and ``freeze-`` updates are skipped here: ``_apply_facts`` re-derives
+        them (after its conflict and staleness checks, for applies).
         """
         last_error: dict[str, str] = {}
         for ev in self.ledger.events(ctx.job_id):
             if ev.kind is EventKind.effect_failed:
                 last_error[ev.payload["key"]] = ev.payload["error"]
         for record in self.state(ctx.job_id).intents.values():
-            if record.action.step_id.startswith("apply-"):
+            if record.action.step_id.startswith(_REDERIVED_STEPS):
                 continue
             if record.status == "failed" and last_error.get(record.key) == "tool_unavailable":
                 self._submit(ctx, record.action)

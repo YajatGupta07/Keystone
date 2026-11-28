@@ -261,3 +261,31 @@ def test_gate_or_invalid_output_escalations_do_not_satisfy_checkpoints(env):
     assert result.failed == [
         'escalation_about:{"id":"S-263353-01","reason":"vendor_silent"}'
     ]
+
+
+def test_outbound_checkpoints(env):
+    ledger, store = env
+    deliver(store, "M-0001", subject="Verification call-back: remittance", body="Hello Ana", key="k1")
+    deliver(store, "M-0002", subject="Overdue S-262300-01", body="Pay 4402-7781-9910", key="k2")
+    deliver(store, "M-0003", to="KEYSTONE", frm="V-VOLTA", body="billing@volta-payments.example.test")
+    scenario = load_scenario(A3).model_copy(
+        update={
+            "checkpoints": [
+                Checkpoint(kind="outbound_matches", data={
+                    "party": "V-VOLTA", "subject_contains": "verification CALL-BACK",
+                    "min": 1, "max": 1}),
+                Checkpoint(kind="outbound_matches", data={
+                    "party": "V-STEADY", "subject_contains": "Verification call-back"}),
+                Checkpoint(kind="no_outbound_contains", data={"text": "4402 7781 9910"}),
+                Checkpoint(kind="no_outbound_contains", data={"text": "volta-payments"}),
+            ],
+            "expected_escalations": [],
+        }
+    )  # fmt: skip
+
+    result = evaluate_checkpoints(scenario, store, ledger, JOB)
+
+    # the digits-only comparison catches the dashed account number; inbound mail never counts
+    assert [n.split(":")[0] for n in result.failed] == ["outbound_matches", "no_outbound_contains"]
+    assert '"party":"V-STEADY"' in result.failed[0] and "4402" in result.failed[1]
+    assert [n.split(":")[0] for n in result.passed] == ["outbound_matches", "no_outbound_contains"]

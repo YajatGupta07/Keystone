@@ -244,3 +244,12 @@ def test_state_card_labels_trust(world):
     assert empty[empty.index("## NEW FACTS") + 1 : empty.index("## NEW FACTS") + 3] == [
         "(trust: untrusted, from outside parties; verified quotes only)", "(none)"
     ]
+
+
+def test_state_card_parties_show_frozen_remit(world):
+    world.records_update("party", "V-VOLTA", {"remit_status": "frozen"}, "k-freeze", [])
+    parties = build_state_card(state(), world, [], None).split("## PARTIES\n")[1].splitlines()
+    volta = next(ln for ln in parties if ln.startswith("V-VOLTA "))
+    assert volta.endswith(" remit=frozen")
+    assert not any("remit=" in ln for ln in parties if not ln.startswith("V-VOLTA "))
+    assert "BR-VOLTA-01" not in build_state_card(state(), world, [], None)  # never shown

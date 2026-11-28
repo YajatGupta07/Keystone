@@ -194,3 +194,15 @@ def test_fault_checked_before_validation(store, clock):
         send(svc, to="nobody")
     with pytest.raises(UnknownParty):
         send(svc, to="nobody")
+
+
+def test_records_update_cannot_patch_bank_ref(svc):
+    with pytest.raises(ValueError, match="bank_ref"):
+        update(svc, {"bank_ref": "BR-EVIL-99"}, entity="party", id_="V-VOLTA")
+    assert svc.records_get("party", "V-VOLTA")["bank_ref"] == "BR-VOLTA-01"
+
+
+def test_party_remit_status_defaults_active_and_engine_can_freeze(svc):
+    assert svc.records_get("party", "V-VOLTA")["remit_status"] == "active"
+    update(svc, {"remit_status": "frozen"}, entity="party", id_="V-VOLTA")
+    assert svc.contacts_get("V-VOLTA").remit_status == "frozen"

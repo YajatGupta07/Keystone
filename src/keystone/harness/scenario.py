@@ -55,7 +55,12 @@ class ApprovalPolicy(BaseModel):
 
 class Checkpoint(BaseModel):
     kind: Literal[
-        "record_field_equals", "report_lists_exactly", "escalation_about", "messages_to_party"
+        "record_field_equals",
+        "report_lists_exactly",
+        "escalation_about",
+        "messages_to_party",
+        "outbound_matches",
+        "no_outbound_contains",
     ]
     data: dict = Field(default_factory=dict)
 

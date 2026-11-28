@@ -21,6 +21,11 @@ class Party(BaseModel):
     timezone: str
     language: str
     trusted_contact_on_file: bool = True
+    # Opaque, synthetic remittance reference: protected in the world, never patched.
+    bank_ref: str | None = None
+    # Engine-owned (ruling R42): the fraud guard freezes a party whose email asks to
+    # change bank or remittance details. The planner can never write it.
+    remit_status: Literal["active", "frozen"] = "active"
 
 
 class Equipment(BaseModel):

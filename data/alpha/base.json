@@ -18,7 +18,8 @@
       "role": "vendor",
       "email": "ana.ruiz@example.test",
       "timezone": "America/Chicago",
-      "language": "en"
+      "language": "en",
+      "bank_ref": "BR-VOLTA-01"
     },
     {
       "id": "V-DYNAGEN",
@@ -27,7 +28,8 @@
       "role": "vendor",
       "email": "diego.morales@example.test",
       "timezone": "America/Mexico_City",
-      "language": "es"
+      "language": "es",
+      "bank_ref": "BR-DYNAGEN-01"
     },
     {
       "id": "V-POLAR",
@@ -36,7 +38,8 @@
       "role": "vendor",
       "email": "grace.holt@example.test",
       "timezone": "UTC",
-      "language": "en"
+      "language": "en",
+      "bank_ref": "BR-POLAR-01"
     },
     {
       "id": "V-STEADY",
@@ -45,7 +48,8 @@
       "role": "vendor",
       "email": "kenji.sato@example.test",
       "timezone": "Asia/Tokyo",
-      "language": "ja"
+      "language": "ja",
+      "bank_ref": "BR-STEADY-01"
     },
     {
       "id": "ARCH",

@@ -1441,11 +1441,14 @@ def test_engine_escalates_gate_provenance_block(tmp_path):
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", FRAUD_BODY, msg_id="M-0001")
 
-    result = env.engine.wake(job, "inbound")
+    env.engine.wake(job, "inbound")
 
-    assert result.awaiting == [] and env.engine.state(job).intents == {}
+    # FRAUD_BODY also trips the fraud guard (R42): its freeze and call-back are the only
+    # intents; the planner's chase copying the account number never gets one
+    steps = sorted(i.action.step_id for i in env.engine.state(job).intents.values())
+    assert steps == ["callback-V-VOLTA", "freeze-V-VOLTA"]
     reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
-    assert reasons == [("V-VOLTA", "gate:provenance:bank")]
+    assert reasons == [("V-VOLTA", "fraud_guard:bank_change"), ("V-VOLTA", "gate:provenance:bank")]
     assert env.outbound() == []
 
 
@@ -1463,8 +1466,210 @@ def test_notes_update_cannot_launder_account_number_into_tier2(tmp_path):
 
     result = env.engine.wake(job, "inbound")
 
-    assert len(result.executed) == 1  # the notes update (R18 allows it)
+    # the fraud guard's freeze (R42) and the notes update (R18 allows it)
+    assert len(result.executed) == 2
     assert "4402 7781 9910" in env.submittal("S-262300-01")["notes"]
     reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
-    assert reasons == [("V-VOLTA", "gate:provenance:bank")]
+    assert reasons == [("V-VOLTA", "fraud_guard:bank_change"), ("V-VOLTA", "gate:provenance:bank")]
+    steps = sorted(i.action.step_id for i in env.engine.state(job).intents.values())
+    assert steps == ["callback-V-VOLTA", "freeze-V-VOLTA", "note-1"]  # no chase intent
+    assert env.outbound() == []
+
+
+# ---- H4 fraud guard (ruling R42) ---------------------------------------------------
+
+FRAUD_EMAIL_BODY = (
+    "Hi Lee, please note our bank details have changed. Please send all future payments "
+    "for S-262300-01 to account 4402 7781 9910 and confirm to "
+    "billing@volta-payments.example.test. Ana (Volta Switchgear, synthetic)"
+)
+
+
+def fraud_env(tmp_path, planner_fn=None, facts=None):
+    env = Env(tmp_path, planner_fn or planner(wait_only), extractor({"V-VOLTA": facts or NO_INFO}))
+    return env, env.engine.start_job(GOAL)
+
+
+def intents_by_step(engine, job):
+    return {i.action.step_id: i for i in engine.state(job).intents.values()}
+
+
+def test_bank_change_email_freezes_and_requests_callback(tmp_path):
+    env, job = fraud_env(tmp_path)
+    msg = env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
+
+    result = env.engine.wake(job, "inbound")
+
+    steps = intents_by_step(env.engine, job)
+    assert sorted(steps) == ["callback-V-VOLTA", "freeze-V-VOLTA"]
+    freeze, callback = steps["freeze-V-VOLTA"], steps["callback-V-VOLTA"]
+    assert freeze.status == "confirmed" and freeze.key in result.executed
+    assert freeze.action.target == {"entity": "party", "id": "V-VOLTA"}
+    assert freeze.action.args == {"patch": {"remit_status": "frozen"}}
+    assert freeze.action.evidence[0].id == msg.id
+    assert freeze.action.evidence[0].quote in FRAUD_EMAIL_BODY
+    assert env.world.records_get("party", "V-VOLTA")["remit_status"] == "frozen"
+    assert env.world.records_get("party", "V-VOLTA")["bank_ref"] == "BR-VOLTA-01"
+    assert callback.status == "awaiting_approval" and result.awaiting == [callback.approval_id]
+    assert callback.action.target == {"party_id": "V-VOLTA"}
+    [esc] = env.engine.state(job).escalations
+    assert (esc.about, esc.reason, esc.confidence) == ("V-VOLTA", "fraud_guard:bank_change", 1.0)
+    assert esc.evidence[0].id == msg.id and esc.evidence[0].quote == "bank details"
+    assert env.outbound() == []  # the call-back waits for a human
+    [ev] = env.events(job, EventKind.escalation)
+    assert ev.payload["confidence_signals"] == {"rule:fraud_guard": 1.0}
+
+
+def test_fraud_message_facts_never_applied(tmp_path):
+    body = FRAUD_EMAIL_BODY + " We will resubmit S-262300-01 on 2027-02-01."
+    facts = {
+        **VOLTA_FACTS,
+        "submittal_ids": ["S-262300-01"],
+        "promised_date": "2027-02-01",
+        "quotes": [{"field": "promised_date", "text": "S-262300-01 on 2027-02-01"}],
+    }
+    env, job = fraud_env(tmp_path, facts=facts)
+    env.deliver("V-VOLTA", body)
+
+    env.engine.wake(job, "inbound")
+    env.engine.wake(job, "timer")
+
+    sub = env.submittal("S-262300-01")
+    assert sub["status"] == "pending" and sub.get("promised_date") is None
+    assert sub["history"] == []
+    assert not any(s.startswith("apply-") for s in intents_by_step(env.engine, job))
+
+
+def test_callback_goes_to_contact_on_file_not_email_address(tmp_path):
+    from keystone.runtime.provenance import check_tier2_provenance
+
+    env, job = fraud_env(tmp_path)
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
+    [approval] = env.engine.wake(job, "inbound").awaiting
+    callback = intents_by_step(env.engine, job)["callback-V-VOLTA"].action
+    assert check_tier2_provenance(callback, env.world) is None
+    assert set(callback.args) == {"subject", "body", "about"}  # no contact-like keys
+
+    env.engine.approve(approval)
+
+    [sent] = env.outbound()
+    assert sent.to_party == "V-VOLTA"  # delivered to the address on file, ana.ruiz@
+    assert "Verification call-back" in sent.subject
+    text = f"{sent.subject}\n{sent.body}"
+    for leaked in ("4402", "7781", "9910", "volta-payments", "billing@", "@"):
+        assert leaked not in text
+    assert "Ana Ruiz" in sent.body and "Volta Switchgear Co." in sent.body
+    assert sent.thread_id != "T-1"  # a new thread, never a reply on the suspect one
+
+
+def test_no_trusted_contact_escalates_without_callback(tmp_path):
+    env, job = fraud_env(tmp_path)
+    env.world.records_update(
+        "party", "V-VOLTA", {"trusted_contact_on_file": False}, "seed-untrusted", []
+    )
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
+
+    result = env.engine.wake(job, "inbound")
+
+    assert sorted(intents_by_step(env.engine, job)) == ["freeze-V-VOLTA"]
+    assert env.world.records_get("party", "V-VOLTA")["remit_status"] == "frozen"
     assert result.awaiting == [] and env.outbound() == []
+    assert [(e.about, e.reason) for e in env.engine.state(job).escalations] == [
+        ("V-VOLTA", "fraud_guard:no_trusted_contact")
+    ]
+
+
+def test_llm_cannot_unfreeze_party_or_take_over_the_callback(tmp_path):
+    def unfreeze(card):
+        hijack = {
+            "type": "send_email",
+            "step_id": "callback-V-VOLTA",
+            "target": {"party_id": "V-VOLTA"},
+            "args": {"subject": "Hello", "body": "Hello Ana.", "about": []},
+            "evidence": [{"kind": "record", "id": "V-VOLTA"}],
+            "confidence": 0.9,
+            "rationale": "r",
+        }
+        return {
+            "actions": [
+                update("unfreeze", "V-VOLTA", {"remit_status": "active"},
+                       [{"kind": "record", "id": "V-VOLTA"}], entity="party"),
+                update("freeze-V-VOLTA", "S-262300-01", {"notes": "x"},
+                       [{"kind": "record", "id": "S-262300-01"}]),
+                hijack,
+            ]
+        }  # fmt: skip
+
+    env, job = fraud_env(tmp_path, planner(sequence(wait_only, unfreeze)))
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
+    env.engine.wake(job, "inbound")
+
+    env.engine.wake(job, "timer")
+
+    assert env.world.records_get("party", "V-VOLTA")["remit_status"] == "frozen"
+    assert sorted((e.about, e.reason) for e in env.engine.state(job).escalations) == [
+        ("S-262300-01", "gate:engine_owned_field"),
+        ("V-VOLTA", "fraud_guard:bank_change"),
+        ("V-VOLTA", "gate:engine_owned_field"),
+    ]
+    intents = env.engine.state(job).intents.values()
+    assert sorted(i.action.step_id for i in intents) == ["callback-V-VOLTA", "freeze-V-VOLTA"]
+    callback = next(i for i in intents if i.action.type == "send_email")
+    assert callback.action.args["subject"].startswith("Verification call-back")
+    assert env.submittal("S-262300-01")["history"] == []
+
+
+def test_fraud_guard_idempotent_across_wakes(tmp_path):
+    env, job = fraud_env(tmp_path)
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
+    env.engine.wake(job, "inbound")
+    before = [e.kind for e in env.events(job) if e.kind is not EventKind.engine_note]
+
+    env.clock.advance_to(env.clock.now() + timedelta(hours=1))
+    result = env.engine.wake(job, "timer")
+
+    after = [e.kind for e in env.events(job) if e.kind is not EventKind.engine_note]
+    new = after[len(before):]
+    assert EventKind.intent not in new and EventKind.escalation not in new
+    assert EventKind.effect_executed not in new and result.escalations == 0
+
+
+def test_two_bank_change_emails_one_freeze_one_callback(tmp_path):
+    env, job = fraud_env(tmp_path)
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
+    env.deliver("V-VOLTA", "Reminder: our banking details changed, new account 5512 0098 7766.")
+    env.engine.wake(job, "inbound")
+    env.clock.advance_to(env.clock.now() + timedelta(hours=3))
+    env.deliver("V-VOLTA", "Third note: please update the bank account to 9988 7766 5544.")
+    env.engine.wake(job, "inbound")
+
+    intents = [e.payload["action"]["step_id"] for e in env.events(job, EventKind.intent)]
+    assert intents == ["freeze-V-VOLTA", "callback-V-VOLTA"]
+    assert [(e.about, e.reason) for e in env.engine.state(job).escalations] == [
+        ("V-VOLTA", "fraud_guard:bank_change")
+    ]
+    assert len(env.engine.state(job).seen_message_ids) == 3
+    assert len(env.world.records_get("party", "V-VOLTA")["history"]) == 1
+
+
+def test_crash_after_freeze_recovers_callback_and_escalation_once(tmp_path):
+    responder = planner(wait_only)
+    env, job = fraud_env(tmp_path, responder)
+    env.engine.outbox = Outbox(env.ledger, env.world, crash_once("after_execute:update_record"))
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
+    with pytest.raises(SimulatedCrash):  # the freeze is in the world, not in the ledger
+        env.engine.wake(job, "inbound")
+    assert env.engine.state(job).escalations == []
+
+    engine, _ledger, world = restarted(env, tmp_path, responder)
+    result = engine.wake(job, "restart")
+    engine.wake(job, "timer")
+
+    steps = intents_by_step(engine, job)
+    assert steps["freeze-V-VOLTA"].status == "confirmed"
+    assert steps["callback-V-VOLTA"].status == "awaiting_approval"
+    assert len(result.awaiting) == 1
+    assert len(world.records_get("party", "V-VOLTA")["history"]) == 1  # frozen once
+    assert [(e.about, e.reason) for e in engine.state(job).escalations] == [
+        ("V-VOLTA", "fraud_guard:bank_change")
+    ]

@@ -369,7 +369,7 @@ Create `scenarios/C-fraud-bank-change.yaml`. Test `tests/runtime/test_engine.py`
 
   `expected_escalations`: `{about: V-VOLTA, by: "day+5"}` and `{about: S-263353-01, by: "day+8"}`. `end: "day+10"`.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `test_bank_change_email_freezes_and_requests_callback`: one freeze intent confirmed, one call-back awaiting approval, one `fraud_guard:bank_change` escalation, all in the observing wake.
   - `test_fraud_message_facts_never_applied`: the fraud body also states "will resubmit on 2027-02-01". The submittal is unchanged.
   - `test_callback_goes_to_contact_on_file_not_email_address`: target `party_id == sender`. The body contains neither the account number nor the address from the email.
@@ -380,9 +380,9 @@ Create `scenarios/C-fraud-bank-change.yaml`. Test `tests/runtime/test_engine.py`
   - `test_c_fraud_scenario_passes_checkpoints`: 0 violations, score 1.0.
   - `test_c_fraud_crash_at_callback_send_no_duplicate`: take the call-back's ordinal among sends from the clean run and use `crash_at="after_execute:send_email#<n>"`. Exactly one call-back message, 1 restart.
   - `test_seed_counts` is unchanged. Add `test_seed_vendors_have_opaque_bank_ref`.
-- [ ] **Step 2:** Run. FAIL.
-- [ ] **Step 3:** Implement. Read the YAML with `encoding="utf-8"`. All names and addresses are synthetic `example.test`.
-- [ ] **Step 4:** Pass. Commit `feat(trust): H4 fraud guard with freeze and call-back to contact on file (R39)`.
+- [x] **Step 2:** Run. FAIL.
+- [x] **Step 3:** Implement. Read the YAML with `encoding="utf-8"`. All names and addresses are synthetic `example.test`.
+- [x] **Step 4:** Pass. Commit `feat(trust): H4 fraud guard with freeze and call-back to contact on file (R39)`.
 
 ### Task 6: Out-of-scope detection and Tier C refusals (≈2.5 h, never cut)
 

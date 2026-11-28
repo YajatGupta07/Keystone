@@ -196,7 +196,8 @@ def build_state_card(
     for p in sorted(world.records_query("party"), key=lambda p: p["id"]):
         if p["id"] == AGENT_ID:
             continue
-        parties.append(f"{p['id']} org={_flat(p['org'], 60)} role={p['role']}")
+        frozen = " remit=frozen" if p.get("remit_status") == "frozen" else ""  # R42
+        parties.append(f"{p['id']} org={_flat(p['org'], 60)} role={p['role']}{frozen}")
 
     def render(n_records: int, n_comms: int) -> str:
         rec = record_lines[:n_records]

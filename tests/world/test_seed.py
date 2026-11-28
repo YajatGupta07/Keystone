@@ -43,3 +43,16 @@ def test_seed_values_match_plan(store):
     assert store.get("submittal", "S-260519-01")["status"] == "approved"
     assert store.get("party", "V-DYNAGEN")["language"] == "es"
     assert store.get("activity", "A160")["predecessors"] == ["A140", "A130"]
+
+
+def test_seed_vendors_have_opaque_bank_ref(store):
+    load_seed(store, SEED, T0)
+    refs = {p["id"]: p.get("bank_ref") for p in store.query("party") if p["role"] == "vendor"}
+    assert refs == {
+        "V-VOLTA": "BR-VOLTA-01",
+        "V-DYNAGEN": "BR-DYNAGEN-01",
+        "V-POLAR": "BR-POLAR-01",
+        "V-STEADY": "BR-STEADY-01",
+    }
+    assert all(p["remit_status"] == "active" for p in store.query("party"))
+    assert all(p["trusted_contact_on_file"] for p in store.query("party") if p["role"] == "vendor")
