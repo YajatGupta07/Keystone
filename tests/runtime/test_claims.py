@@ -116,3 +116,23 @@ def test_computation_text_includes_its_facts(ctx, tmp_path):
     )
     ref = EvidenceRef(kind="computation", id="cpm-risk:S-262300-01")
     assert r.text_of(ref) == "cpm-risk:S-262300-01 vendor_date margin -3"
+
+
+def test_record_quote_in_card_format_resolves(ctx):
+    """Regression (first real-model run): gpt-oss quoted the card's RECORDS line, which is
+    not a substring of the record's raw values; that zeroed every chase's confidence."""
+    resolver, _ = ctx
+    line = ("S-262300-01 equipment=SWGR-2A vendor=V-VOLTA status=pending due=2026-12-21 "
+            "days_late=21 promised_date=2027-01-15")
+    assert resolver.resolves(rec("S-262300-01", quote=line))
+    assert resolver.resolves(rec("S-262300-01", quote="S-262300-01 vendor=V-VOLTA"))
+
+
+def test_record_quote_in_card_format_with_wrong_value_fails(ctx):
+    resolver, _ = ctx
+    assert not resolver.resolves(rec("S-262300-01", quote="S-262300-01 status=approved"))
+    assert not resolver.resolves(rec("S-262300-01", quote="S-262300-01 vendor=V-POLAR"))
+    assert not resolver.resolves(
+        rec("S-262300-01", quote="S-263213-01 equipment=GEN-2A vendor=V-DYNAGEN")
+    )
+    assert not resolver.resolves(rec("S-262300-01", quote="S-262300-01 days_late=21"))

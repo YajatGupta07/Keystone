@@ -38,6 +38,7 @@ __all__ = [
     "ClaimCheckResult",
     "DroppedClaim",
     "EvidenceResolver",
+    "card_quote_matches",
     "check_report",
     "flatten_record",
     "grounding_tokens",
@@ -153,7 +154,12 @@ class EvidenceResolver:
             return False
         if ref.kind in ("message", "record"):
             quote = normalize_text(ref.quote or "")
-            return not quote or quote in text
+            if not quote or quote in text:
+                return True
+            if ref.kind == "record":  # the planner quotes the card's RECORDS line
+                data = self._record(ref.id)
+                return data is not None and card_quote_matches(quote, ref.id, data)
+            return False
         return True
 
 
@@ -189,3 +195,36 @@ def check_report(
         lines.append(line.model_copy(update=update))
     at_risk = sorted(r.submittal_id for r in risk if r.at_risk is True)
     return ClaimCheckResult(report=Report(lines=lines, at_risk=at_risk), dropped=dropped)
+
+
+# The state card renders a submittal as "<id> equipment=.. vendor=.. status=.. due=..
+# days_late=.. promised_date=.." (planner._record_lines), and the prompt tells the planner
+# to quote only card text. Card keys -> record fields; derived keys (days_late,
+# docs_missing) are computed by the card and not checked here.
+_CARD_FIELDS = {
+    "equipment": "equipment_id",
+    "vendor": "vendor_id",
+    "status": "status",
+    "due": "due",
+    "promised_date": "promised_date",
+}
+_CARD_PAIR = re.compile(r"(\w+)=(\S+)")
+
+
+def card_quote_matches(quote: str, record_id: str, data: dict) -> bool:
+    """True if ``quote`` is (part of) the card line for this record: it names the record
+    id, states at least one checked field, and every checked field it states equals the
+    record's value (``none`` for an empty value). A wrong value on any field fails."""
+    if not re.search(rf"(?<![\w-]){re.escape(record_id)}(?![\w-])", quote):
+        return False
+    checked = 0
+    for key, value in _CARD_PAIR.findall(quote):
+        field = _CARD_FIELDS.get(key)
+        if field is None:
+            continue
+        actual = data.get(field)
+        expected = "none" if actual in (None, "") else str(actual)
+        if value != expected:
+            return False
+        checked += 1
+    return checked > 0
