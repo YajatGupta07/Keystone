@@ -509,6 +509,21 @@ def test_next_wake_at_uses_earliest_wait(tmp_path):
     assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 9, 0)
 
 
+def test_error_wake_at_wait_time_retries_in_an_hour_not_at_the_stale_wait(tmp_path):
+    """A wake fired at a wait's ``until`` that stops early leaves that wait in state (no
+    new decision); it must not be returned again, or the job stalls or busy-loops."""
+    due = datetime(2027, 1, 14, 9, 0)
+    faults = FaultInjector([FaultRule("schedule_get", due, None, 1)])
+    env = Env(tmp_path, planner(wait_only), faults=faults)
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    assert env.engine.next_wake_at(job) == due
+
+    env.clock.advance_to(due)
+    assert env.engine.wake(job, "timer").error == "tool_unavailable"
+    assert env.engine.next_wake_at(job) == due + timedelta(hours=1)
+
+
 def test_replay_miss_is_reraised(tmp_path):
     env = Env(tmp_path, planner(wait_only))
     env.engine.gateway_planner = Gateway(

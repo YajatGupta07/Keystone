@@ -270,6 +270,7 @@ class Simulation:
                 self._approvals_scheduled.add(aid)
                 self._clock.schedule(now + delay, {"kind": "approve", "approval_id": aid})
         at = self._engine.next_wake_at(self._job_id)
+        self._wake_times = {t for t in self._wake_times if t >= now}  # past ones fired
         if at is not None:
             at = max(at, now)
             if at not in self._wake_times:

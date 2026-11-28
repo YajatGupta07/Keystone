@@ -87,6 +87,12 @@ The gate (`gate.py`) stays the single choke point. It runs the provenance and po
 - **R43 (if Task 9 ships):** after 3 failed attempts, an apply or a poisoned extraction is closed out, with an escalation `retry_cap_reached` (extraction: an `observation` with `facts: null`).
 - **R44 (if Task 10 ships):** when `commitments` is non-empty it overrides the scalar `promised_date` (R14), applied per submittal.
 
+## Review amendments (2026-11-28, independent reviewer; these beat the task text below)
+- **Task 3, recency decay:** `_apply_facts` re-runs `_apply_one` for every past observation on every wake. Scoring with a decay on `now` would make an old, already-applied reply fall below 0.6 weeks later and raise a spurious `low_confidence_extraction`. Compute the extraction score **once, at observe time**, store it in the `observation` payload, and have `_apply_one` read it (and keep the settled-skip check ahead of any scoring).
+- **Task 4, laundering through `notes`:** the planner may write a submittal's `notes` (R18), citing a vendor message. If `notes` counted as trusted, an account number or email from a vendor email could be laundered into the trusted corpus. Build `trusted_corpus` from **seed and engine-owned fields only**: exclude `notes`, `history` and every message.
+- **Task 5, call-back flood:** allow **one open call-back per sender** (stable key, e.g. subject `Call-back: <party_id>`), so repeated bank-change emails cannot queue many approvals.
+- **Vocabulary table:** `effect_failed` (R35) is also non-real for checkpoints (`checkpoints._MECHANICAL`), as is every `gate:*` reason including `gate:policy:<rule_id>`.
+
 ## Review Focus
 1. **A vendor email asks to change bank/remit details.**
    - The vendor is frozen and nothing from that message is applied.

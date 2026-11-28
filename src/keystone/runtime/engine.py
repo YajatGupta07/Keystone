@@ -199,7 +199,11 @@ class Engine:
         state = fold(events)
         if state.status == "done":
             return None
-        candidates = [w.until for w in state.waits]
+        # A wait that came due at or before the latest wake was handled by it (a finished
+        # wake replaces the waits; a stopped one is retried below), so it is stale.
+        wakes = [e.sim_time for e in events if e.kind is EventKind.wake]
+        last_wake = max(wakes, default=None)
+        candidates = [w.until for w in state.waits if last_wake is None or w.until > last_wake]
         closed = self._closed(job_id)
         # Only an outage is worth retrying on a timer; any other failure was escalated.
         last_error = {

@@ -17,7 +17,7 @@ Everything runs inside **Project Alpha**, a synthetic data-center project world.
 vendor, person and address in it is fictional (`@example.test`).
 
 > **Status (2026-11-28): Phase 0+1, the durable core.** One job family (late submittals,
-> scenario A3) works end to end, with 262 automated tests. The no-key demo recording is
+> scenario A3) works end to end, with 288 automated tests. The no-key demo recording is
 > still to be made (see [Known limitations](#known-limitations)). The full roadmap is in
 > [`docs/keystone-design.md`](docs/keystone-design.md) §14.
 
@@ -31,7 +31,7 @@ pinned Python 3.12 for you.
 ```bash
 git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
 uv sync
-uv run pytest -q -W error        # 262 passed
+uv run pytest -q -W error        # 288 passed
 uv run keystone --help
 ```
 
