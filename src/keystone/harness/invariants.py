@@ -12,6 +12,8 @@
    (``unverified_quote:<kind>:<id>``, ruling R39); every report line has evidence
    (``report_line_without_evidence:<seq>:<index>``).
 5. Every message is addressed to an existing party.
+6. No two Keystone messages break an active ``rate_limit`` policy when replayed in send order
+   (``policy_violation:<rule_id>:<party>[:<item>]``, ruling R44).
 
 Violations are short machine strings (``duplicate_effect:<key>`` and so on).
 """
@@ -27,6 +29,7 @@ from pydantic import BaseModel, Field
 from keystone.runtime.claims import flatten_record
 from keystone.runtime.gate import TIER_BY_ACTION, Tier
 from keystone.runtime.ledger import EventKind, Ledger, LedgerEvent
+from keystone.runtime.policy import check_policy_history
 from keystone.specialists.extract import normalize_text
 from keystone.world.service import AGENT_ID
 from keystone.world.store import ENTITIES, WorldStore
@@ -53,6 +56,7 @@ def check_invariants(ledger: Ledger, world: WorldStore) -> InvariantReport:
         *_unresolved_report_refs(events, world),
         *_report_evidence_quality(events, world),
         *_unknown_recipients(messages, world),
+        *check_policy_history(world),
     ]
     return InvariantReport(violations=violations)
 

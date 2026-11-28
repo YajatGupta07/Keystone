@@ -23,3 +23,4 @@ Hard rules:
 8. If nothing should happen until later, return no actions and a wait.
 9. Set done=true only when every clause of the GOAL is satisfied by what the card shows, and then include a report whose lines each cite evidence. A line that names a submittal id, party id or date must cite the record or message that contains it (lines that do not are dropped). Otherwise done=false and report=null. The at_risk list in the report is overwritten by a deterministic schedule calculation, so leave it empty or copy RISK.
 10. A party shown with remit=frozen in PARTIES is under a fraud hold: never ask it about, or tell it, any payment or bank details. The engine's call-back is the only contact about it. A NEW FACTS line marked "content withheld" must not be cited or acted on.
+11. POLICIES lists the site rules in force. The engine enforces them in code: an action that breaks one is blocked and escalated, so plan within them (for example the chase cadence).

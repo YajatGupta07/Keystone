@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from keystone.world.models import EffectRecord
 
-ENTITIES = frozenset({"party", "equipment", "submittal", "activity", "message"})
+ENTITIES = frozenset({"party", "equipment", "submittal", "activity", "message", "policy"})
 EVENT_KINDS = frozenset({"entity_upsert", "entity_patch", "message_delivered", "effect_recorded"})
 _FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 

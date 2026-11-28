@@ -21,6 +21,7 @@ def test_seed_counts(store):
     assert counts["activity"] == 9
     assert counts["submittal"] == 6
     assert counts["equipment"] >= 5
+    assert counts["policy"] == 2  # POL-CADENCE-1 and POL-CADENCE-2 (ruling R44)
     assert len(store.query("party")) == 7
     assert len(store.query("activity")) == 9
     assert len(store.query("submittal")) == 6

@@ -1,4 +1,8 @@
-"""Load the synthetic Project Alpha seed into a WorldStore."""
+"""Load the synthetic Project Alpha seed into a WorldStore.
+
+Every object is validated before anything is appended. ``policy`` objects are
+``PolicyRecord``s (ruling R44), so a malformed rule fails the load loudly.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +12,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from keystone.runtime.policy import PolicyRecord
 from keystone.world.models import Activity, Equipment, Party, Submittal
 from keystone.world.store import WorldStore
 
@@ -16,6 +21,7 @@ _MODELS: dict[str, type[BaseModel]] = {
     "equipment": Equipment,
     "activity": Activity,
     "submittal": Submittal,
+    "policy": PolicyRecord,
 }
 
 
@@ -26,15 +32,17 @@ def load_seed(store: WorldStore, path: Path, sim_time: datetime) -> dict[str, in
     """
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     counts: dict[str, int] = {}
-    for entity, model in _MODELS.items():
-        items = raw.get(entity, [])
-        for item in items:
-            obj = model.model_validate(item)
+    validated = {
+        entity: [model.model_validate(item) for item in raw.get(entity, [])]
+        for entity, model in _MODELS.items()
+    }
+    for entity, objs in validated.items():
+        for obj in objs:
             store.append(
                 "entity_upsert",
                 {"entity": entity, "id": obj.id, "data": obj.model_dump(mode="json")},
                 sim_time,
                 cause="seed",
             )
-        counts[entity] = len(items)
+        counts[entity] = len(objs)
     return counts

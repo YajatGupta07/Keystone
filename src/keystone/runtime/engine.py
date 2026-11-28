@@ -70,6 +70,12 @@ appending anything, and ``next_wake_at`` is None. A wake that dies after the sco
 reuses its logged verdict next time, so a restart cannot reach the planner. Action types in
 ``FORBIDDEN_ACTIONS`` are blocked (``gate:out_of_scope_action``) ahead of every other check,
 in any job.
+
+Site policies (ruling R44, ``runtime/policy.py``) are checked in the gate when an action is
+first admitted. Every evaluation is logged as ``policy_eval {key, step_id, action_type,
+verdicts}``; a block is escalated as ``gate:policy:<rule_id>`` (deduped on ``(about,
+reason)``). Intents already in the ledger are not re-evaluated, so resubmitting an open
+intent after a crash is never blocked by a rule.
 """
 
 from __future__ import annotations
@@ -1081,6 +1087,17 @@ class Engine:
     def _submit(self, ctx: _Wake, action: Action) -> None:
         state = self.state(ctx.job_id)
         result = self.gate.check(action, state, self.world)
+        if result.policy:  # R44: every real policy evaluation is logged, pass or block
+            self._append(
+                ctx,
+                EventKind.policy_eval,
+                {
+                    "key": self._key(ctx.job_id, action),
+                    "step_id": action.step_id,
+                    "action_type": action.type,
+                    "verdicts": [v.model_dump(mode="json") for v in result.policy],
+                },
+            )
         if not result.allowed:
             self._block(ctx, action, result.reason)
             return

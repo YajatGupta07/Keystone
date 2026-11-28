@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from keystone.runtime.policy import PolicyRecord
 
 _OFFSET = re.compile(r"^day\+(\d+)(?: (\d{2}):(\d{2}))?$")
 
@@ -84,6 +86,18 @@ class Scenario(BaseModel):
     checkpoints: list[Checkpoint] = Field(default_factory=list)
     expected_escalations: list[ExpectedEscalation] = Field(default_factory=list)
     end: str
+    # Extra site rules (ruling R44), upserted as world ``policy`` entities after the seed.
+    # Each is validated as a PolicyRecord here (``source`` defaults to "scenario"), so a bad
+    # rule fails the scenario load loudly.
+    policies: list[dict] = Field(default_factory=list)
+
+    @field_validator("policies")
+    @classmethod
+    def _valid_policies(cls, value: list[dict]) -> list[dict]:
+        return [
+            PolicyRecord.model_validate({"source": "scenario", **p}).model_dump(mode="json")
+            for p in value
+        ]
 
 
 def load_scenario(path: Path) -> Scenario:

@@ -4,7 +4,14 @@ Tiers: READ=0, INTERNAL=1, EXTERNAL=2. Unknown action types are EXTERNAL (fail s
 Reasons are short machine strings: ``ok``, ``unknown_party``, ``self_recipient``,
 ``missing_target``, ``out_of_scope_action`` (a type in ``scope.FORBIDDEN_ACTIONS``, checked
 before everything else, ruling R43), ``provenance:<class>`` (an EXTERNAL action carrying an untrusted contact,
-bank or amount token, ruling R41), ``no_evidence``.
+bank or amount token, ruling R41), ``no_evidence``, ``policy:<rule_id>`` (the first active
+policy rule that blocks, ruling R44).
+
+Policy rules (``runtime/policy.py``) are evaluated after every other check, once, when an
+action is first admitted: an action whose key already has an intent in the job (it passed
+the gate before; it may be approved and awaiting execution after a crash) is not evaluated
+again, so a rule can never block an approved intent later. ``GateResult.policy`` carries the
+verdicts for the engine to log as ``policy_eval``.
 
 ``idempotency_key`` is the identity of an action for exactly-once purposes. The
 ``step_id`` is part of it (ruling R3), so a deliberate follow-up uses a new step id.
@@ -21,6 +28,7 @@ from enum import IntEnum
 from pydantic import BaseModel
 
 from keystone.runtime.decisions import Action
+from keystone.runtime.policy import RuleVerdict, evaluate
 from keystone.runtime.provenance import check_tier2_provenance
 from keystone.runtime.scope import FORBIDDEN_ACTIONS
 from keystone.runtime.state import JobState
@@ -41,6 +49,7 @@ class GateResult(BaseModel):
     needs_approval: bool
     reason: str
     tier: int
+    policy: list[RuleVerdict] = []
 
 
 def idempotency_key(job_id: str, step_id: str, action_type: str, target: dict, args: dict) -> str:
@@ -99,4 +108,11 @@ class Gate:
                 return result(False, reason)
         if tier >= Tier.INTERNAL and not action.evidence:
             return result(False, "no_evidence")
-        return result(True, "ok")
+
+        key = idempotency_key(state.job_id, action.step_id, action.type, action.target, action.args)
+        if key in state.intents:  # admitted earlier: rules are not re-evaluated (R44)
+            return result(True, "ok")
+        verdicts = evaluate(action, key, state, world, world.clock_now())
+        block = next((v for v in verdicts if v.verdict == "block"), None)
+        out = result(block is None, "ok" if block is None else f"policy:{block.rule_id}")
+        return out.model_copy(update={"policy": verdicts})

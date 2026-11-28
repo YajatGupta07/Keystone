@@ -80,7 +80,7 @@ def test_state_card_is_deterministic(world):
     assert headers == [
         "## GOAL", "## NOW", "## PLAN", "## OPEN INTENTS", "## WAITS", "## COMMS",
         "## NEW FACTS", "## RECORDS", "## RISK", "## ESCALATIONS RAISED",
-        "## ALLOWED ACTIONS", "## PARTIES",
+        "## POLICIES", "## ALLOWED ACTIONS", "## PARTIES",
     ]  # fmt: skip
     assert "2027-01-11T09:00:00 Monday" in a
     assert "S-262300-01" in a and "resubmit on 2027-01-15" in a

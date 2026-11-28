@@ -261,5 +261,39 @@
       "promised_date": null,
       "history": []
     }
+  ],
+  "policy": [
+    {
+      "id": "POL-CADENCE-1",
+      "status": "active",
+      "source": "seed",
+      "text": "At most 2 chases per vendor per submittal in 30 days.",
+      "rule": {
+        "kind": "rate_limit",
+        "id": "POL-CADENCE-1",
+        "text": "At most 2 chases per vendor per submittal in 30 days.",
+        "action": "send_email",
+        "count_by": "party_item",
+        "n": 2,
+        "window_days": 30,
+        "business_days": false
+      }
+    },
+    {
+      "id": "POL-CADENCE-2",
+      "status": "active",
+      "source": "seed",
+      "text": "At least 3 business days between chases to a vendor about the same submittal.",
+      "rule": {
+        "kind": "rate_limit",
+        "id": "POL-CADENCE-2",
+        "text": "At least 3 business days between chases to a vendor about the same submittal.",
+        "action": "send_email",
+        "count_by": "party_item",
+        "n": 1,
+        "window_days": 3,
+        "business_days": true
+      }
+    }
   ]
 }

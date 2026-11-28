@@ -80,6 +80,39 @@ def test_a3_clean_run_passes_checkpoints(clean):
     assert escalations[0].sim_time == datetime(2027, 1, 18, 13, 0)
 
 
+def test_a3_default_policies_allow_the_cadence(clean):
+    """R44: with POL-CADENCE-1/-2 active, every A3 chase passes. STEADY's second chase is
+    decided Thu 2027-01-14 11:00, exactly Mon 11:00 + 3 business days, so it is allowed."""
+    result, workdir = clean
+    evals = [e for e in ledger_events(workdir, result.job_id) if e.kind is EventKind.policy_eval]
+    assert {e.payload["step_id"] for e in evals} == {
+        "chase-V-DYNAGEN", "chase-V-STEADY", "chase-V-VOLTA",
+        "chase-V-DYNAGEN-2", "chase-V-STEADY-2",
+    }  # fmt: skip
+    assert all(
+        v["verdict"] == "pass" and v["rule_id"] in ("POL-CADENCE-1", "POL-CADENCE-2")
+        for e in evals
+        for v in e.payload["verdicts"]
+    )
+    second = next(e for e in evals if e.payload["step_id"] == "chase-V-STEADY-2")
+    assert second.sim_time == datetime(2027, 1, 14, 11, 0)
+    assert not any(e.reason.startswith("gate:policy:") for e in result.final_state.escalations)
+
+
+def test_a3_crash_after_second_steady_intent_not_blocked_by_policy(clean, tmp_path):
+    """Die right after the 5th chase intent (STEADY's second) is recorded. The restart
+    resubmits it; the policy is not re-evaluated against the intent itself."""
+    _, clean_dir = clean
+    result = run(tmp_path, crash_at="after_intent:send_email#5")
+    assert result.restarts == 1
+    assert result.invariants.violations == []
+    assert result.checkpoints.failed == []
+    assert {(m["to_party"], m["subject"]) for m in outbound(tmp_path)} == {
+        (m["to_party"], m["subject"]) for m in outbound(clean_dir)
+    }
+    assert not any(e.reason.startswith("gate:policy:") for e in result.final_state.escalations)
+
+
 def test_a3_invariants_clean(clean):
     result, workdir = clean
     assert result.invariants.violations == []

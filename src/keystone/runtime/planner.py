@@ -20,6 +20,7 @@ from importlib.resources import files
 from keystone.llm.gateway import CallRecord, Gateway
 from keystone.runtime.decisions import Decision, Plan
 from keystone.runtime.gate import TIER_BY_ACTION
+from keystone.runtime.policy import active_policies
 from keystone.runtime.state import JobState
 from keystone.specialists.cpm import RiskItem
 from keystone.specialists.extract import ReplyFacts
@@ -200,6 +201,8 @@ def build_state_card(
         f"{_flat(w.what)} until={_iso(w.until)} party={w.on_party or 'none'}" for w in state.waits
     ]
     escalations = [f"{_flat(e.about)} — {_flat(e.reason)}" for e in state.escalations]
+    # R44: the active site rules, enforced in code by the gate; shown so the plan respects them
+    policies = [f"{p.id}: {_flat(p.text)}" for p in active_policies(world)]
     allowed = [
         f"{name} (tier {tier}): {_ARG_SHAPES.get(name, '')}"
         for name, tier in sorted(TIER_BY_ACTION.items())
@@ -229,6 +232,7 @@ def build_state_card(
             *_section("RECORDS", rec, _TRUSTED),
             *_section("RISK", _risk_lines(risk)),
             *_section("ESCALATIONS RAISED", escalations),
+            *_section("POLICIES", policies, _TRUSTED),
             *_section("ALLOWED ACTIONS", allowed),
             *_section("PARTIES", parties, _TRUSTED),
         ]

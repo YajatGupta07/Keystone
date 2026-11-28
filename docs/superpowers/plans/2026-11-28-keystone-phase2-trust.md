@@ -470,7 +470,7 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
   - `invariants.check_invariants` adds `check_policy_history`.
 - Note: `policy.py` must not import `gate.py` (no cycle). The gate passes in `key`.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `test_rate_limit_blocks_third_chase_citing_rule_id`: two chases are already sent about S-263353-01 to V-STEADY. A third is blocked with reason `policy:POL-CADENCE-1`, and a `policy_eval` event cites it.
   - `test_rate_limit_min_spacing_business_days_boundary`: Mon 11:00 sent. Thu 10:59 is blocked by `POL-CADENCE-2`; Thu 11:00 is allowed.
   - `test_rate_limit_counts_open_intents_but_not_own_key`
@@ -482,9 +482,9 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
   - `test_state_card_lists_policies`
   - `test_invariant_flags_rate_limit_violation`: the world is hand-built with 3 chases.
   - A3 and C-fraud still pass with the default policies.
-- [ ] **Step 2:** Run. FAIL.
-- [ ] **Step 3:** Implement. Validate policies at seed and scenario load (a bad rule fails loudly).
-- [ ] **Step 4:** Pass. Commit `feat(trust): H7 policy DSL backend with rate_limit and require_before, cadence enforced in code (R41)`.
+- [x] **Step 2:** Run. FAIL.
+- [x] **Step 3:** Implement. Validate policies at seed and scenario load (a bad rule fails loudly).
+- [x] **Step 4:** Pass. Commit `feat(trust): H7 policy DSL backend with rate_limit and require_before, cadence enforced in code (R41)`.
 
 ### Task 8 (cuttable, cut 2nd): `approval_threshold` (≈1 h)
 
