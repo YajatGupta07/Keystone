@@ -24,6 +24,9 @@ Payload conventions ``fold`` relies on (other kinds are ignored):
 - ``wake``               ``{reason}``
 - ``restart``            ``{}``
 
+``engine_note`` (engine bookkeeping: wake markers and close-outs, ruling R38) and
+``policy_eval`` (policy-rule evaluations) are ignored by fold.
+
 Status priority, computed at the end: report present -> done; last
 ``llm_output_invalid`` escalation after the last decision -> blocked_on_human; any
 intent awaiting_approval -> blocked_on_human; waits -> waiting; plan -> active;

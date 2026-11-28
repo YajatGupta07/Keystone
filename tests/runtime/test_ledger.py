@@ -78,3 +78,8 @@ def test_events_see_appends_from_another_connection(ledger, tmp_path):
     assert [e.seq for e in ledger.events("j1", upto_seq=2)] == [1]
     assert [e.seq for e in other.events("j1")] == [1, 3]
     other.close()
+
+
+def test_ledger_has_engine_note_kind(ledger):
+    ledger.append("j1", EventKind.engine_note, {"wake_end": True}, t(0))
+    assert ledger.events(job_id="j1")[-1].kind is EventKind.engine_note

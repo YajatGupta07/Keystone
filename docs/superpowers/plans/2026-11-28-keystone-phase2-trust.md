@@ -57,6 +57,8 @@ The gate (`gate.py`) stays the single choke point. It runs the provenance and po
 - Commit after each green task (`uv run pytest -q -W error` and `uv run ruff check .`). Use conventional commit messages ending with the session's attribution line.
 
 ## Rulings baked into this plan (log as R35–R44 in the ledger when each task lands)
+
+> **Renumbered:** R35–R37 were already used by the final review, so log these as **R38–R47** (plan R35 → ledger R38, and so on).
 - **R35:** engine bookkeeping (`wake_end`, `wake_error`, `{key, outcome}` close-outs, `confidence`, `blocked`, `extract_failed`) is logged as `engine_note`. `policy_eval` is used only for policy-rule evaluations. Supersedes the R19/R24 use of `policy_eval`.
 - **R36:** claim checker. Unresolvable refs are dropped.
   - A line is dropped when it has no refs left, or when its text names a world entity id or an ISO date that none of its kept refs contains.
@@ -172,7 +174,7 @@ tests/harness/test_c_scenarios.py    # NEW
   - `Engine.wake`, `Engine._mark_wake_error`, `Engine._close_out`, `Engine._closed`, `Engine._wake_errors` and `Engine._last_finished_wake_end` read and write `engine_note` instead of `policy_eval`.
   - `policy_eval` is now reserved for Task 7, with payload `{key, step_id, action_type, verdicts: [RuleVerdict]}`.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `test_bookkeeping_uses_engine_note_not_policy_eval`: run two wakes (one with a `ToolUnavailable`). Every `wake_end`/`wake_error` payload has kind `engine_note`, and there is no `policy_eval` event in the ledger.
   - `test_ledger_has_engine_note_kind`.
   - Update `test_every_wake_ends_with_wake_end` and the close-out assertion that filters `EventKind.policy_eval` (in `test_notes_citing_newer_message_does_not_supersede_verified_date`) to `engine_note`.

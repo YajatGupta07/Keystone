@@ -31,8 +31,9 @@ Tier-1 updates are re-derived from every observation in the ledger, after a wake
 stopped early or died its decision's actions that never reached the outbox are
 submitted again, and a decision's escalations are logged before its actions. The
 engine itself detects a dead wake, with no help from whoever restarts it: every wake
-ends with ``policy_eval {wake_end}``, so a wake with neither that nor a ``wake_error``
-died. Engine bookkeeping fold ignores is logged as ``policy_eval``: ``{wake_end}``;
+ends with ``engine_note {wake_end}``, so a wake with neither that nor a ``wake_error``
+died. Engine bookkeeping fold ignores is logged as ``engine_note`` (ruling R38;
+``policy_eval`` is kept for real policy-rule evaluations): ``{wake_end}``;
 ``{wake_error}`` when a wake stopped early or the planner output was invalid
 (``next_wake_at`` then retries in an hour, except after three invalid outputs in a row,
 which wait for a human; it also retries an hour after a wake that died), and
@@ -163,7 +164,7 @@ class Engine:
             raise
         # The terminal marker (ruling R24a): a wake with neither this nor a wake_error
         # died with its process, and the next wake finishes its decision.
-        self._append(ctx, EventKind.policy_eval, {"wake_end": True})
+        self._append(ctx, EventKind.engine_note, {"wake_end": True})
         return self._result(job_id, ctx, error=ctx.error)
 
     def approve(self, approval_id: str, by: str = "human") -> Outcome:
@@ -489,7 +490,7 @@ class Engine:
         for e in events:
             if e.kind is EventKind.wake:
                 errors.append(WAKE_DIED)
-            elif e.kind is EventKind.policy_eval and errors:
+            elif e.kind is EventKind.engine_note and errors:
                 if "wake_error" in e.payload:
                     errors[-1] = e.payload["wake_error"]
                 elif e.payload.get("wake_end") and errors[-1] == WAKE_DIED:
@@ -504,7 +505,7 @@ class Engine:
         for e in events:
             if e.kind is EventKind.wake:
                 errored = False
-            elif e.kind is EventKind.policy_eval:
+            elif e.kind is EventKind.engine_note:
                 if "wake_error" in e.payload:
                     errored = True
                 elif e.payload.get("wake_end") and not errored:
@@ -512,24 +513,24 @@ class Engine:
         return last
 
     def _mark_wake_error(self, ctx: _Wake, error: str) -> None:
-        """Log that this wake stopped early (``policy_eval {wake_error}``; fold ignores it)."""
-        self._append(ctx, EventKind.policy_eval, {"wake_error": error})
+        """Log that this wake stopped early (``engine_note {wake_error}``; fold ignores it)."""
+        self._append(ctx, EventKind.engine_note, {"wake_error": error})
         ctx.error = error
 
     def _close_out(self, ctx: _Wake, intent: IntentRecord | None, outcome: str) -> None:
         """Mark an unfinished engine update as abandoned, so it is no reason to wake again.
 
-        Logged as ``policy_eval {key, outcome}`` (fold ignores it; ``next_wake_at`` reads it).
+        Logged as ``engine_note {key, outcome}`` (fold ignores it; ``next_wake_at`` reads it).
         """
         if intent is None or intent.status in _SETTLED or intent.key in self._closed(ctx.job_id):
             return
-        self._append(ctx, EventKind.policy_eval, {"key": intent.key, "outcome": outcome})
+        self._append(ctx, EventKind.engine_note, {"key": intent.key, "outcome": outcome})
 
     def _closed(self, job_id: str) -> set[str]:
         return {
             e.payload["key"]
             for e in self.ledger.events(job_id)
-            if e.kind is EventKind.policy_eval and "key" in e.payload
+            if e.kind is EventKind.engine_note and "key" in e.payload
         }
 
     @staticmethod

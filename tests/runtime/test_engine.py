@@ -456,6 +456,20 @@ def test_tool_unavailable_in_risk_stops_before_deciding(tmp_path):
     assert len(env.events(job, EventKind.decision)) == 1
 
 
+def test_bookkeeping_uses_engine_note_not_policy_eval(tmp_path):
+    """Ruling R38: wake markers are ``engine_note``; ``policy_eval`` is kept for real
+    policy evaluations."""
+    faults = FaultInjector([FaultRule("schedule_get", T0, None, 1)])
+    env = Env(tmp_path, planner(wait_only), faults=faults)
+    job = env.engine.start_job(GOAL)
+    assert env.engine.wake(job, "start").error == "tool_unavailable"
+    assert env.engine.wake(job, "retry").error is None
+
+    notes = [e.payload for e in env.events(job, EventKind.engine_note)]
+    assert notes == [{"wake_error": "tool_unavailable"}, {"wake_end": True}, {"wake_end": True}]
+    assert env.events(job, EventKind.policy_eval) == []
+
+
 def test_update_failed_on_outage_is_retried_next_wake(tmp_path):
     faults = FaultInjector([FaultRule("records_update", T0, None, 1)])
     env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}), faults)
@@ -850,7 +864,7 @@ def test_notes_citing_newer_message_does_not_supersede_verified_date(tmp_path):
 
     assert len(result.executed) == 1 and result.escalations == 0
     assert env.submittal("S-262300-01")["promised_date"] == "2027-01-15"
-    assert [e for e in env.events(job, EventKind.policy_eval) if "key" in e.payload] == []
+    assert [e for e in env.events(job, EventKind.engine_note) if "key" in e.payload] == []
 
 
 def test_llm_empty_patch_is_escalated(tmp_path):
@@ -957,6 +971,7 @@ def test_every_wake_ends_with_wake_end(tmp_path):
     job = env.engine.start_job(GOAL)
     env.engine.wake(job, "start")
     assert env.events(job)[-1].payload == {"wake_end": True}
+    assert env.events(job)[-1].kind is EventKind.engine_note
 
     (tmp_path / "bad").mkdir()
     bad = Env(tmp_path / "bad", lambda messages: "this is not json")

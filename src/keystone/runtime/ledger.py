@@ -58,7 +58,8 @@ class EventKind(StrEnum):
     escalation = "escalation"
     report = "report"
     memory_write = "memory_write"
-    policy_eval = "policy_eval"
+    policy_eval = "policy_eval"  # a real policy-rule evaluation (Phase 2 Task 7)
+    engine_note = "engine_note"  # engine bookkeeping; fold ignores it (ruling R38)
     restart = "restart"
 
 
