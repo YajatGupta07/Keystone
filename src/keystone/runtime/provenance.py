@@ -24,6 +24,7 @@ Everything here is deterministic: no model is consulted.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable, Iterator
 from typing import Literal, cast
 
@@ -43,42 +44,92 @@ __all__ = [
 
 TokenClass = Literal["contact", "bank", "amount"]
 
-_CONTACT_KEYS = frozenset(
-    {"to", "cc", "bcc", "email", "phone", "address", "recipient", "bank", "account", "iban",
-     "amount", "remit"}
+_CONTACT_KEYS = frozenset({"to", "cc", "bcc", "recipient"})  # exact (short) keys
+_CONTACT_KEY_PARTS = (  # any key containing one of these, e.g. account_number, bank_ref
+    "account", "iban", "bank", "phone", "mail", "remit", "swift", "routing", "address",
+    "amount",
 )
 _UNTRUSTED_KEYS = frozenset({"notes", "history"})
 _CORPUS_ENTITIES = ("party", "equipment", "submittal", "activity", "policy")
+_MIN_SUBSTRING = 6  # a token shorter than this is trusted only as an exact corpus token
+_MASK = "\ufffd"  # not a word char, digit or separator, so masked spans never join runs
 
-_ISO_DATE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?)?(?!\d)")
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_PHONE = re.compile(
-    r"\+\d[\d ().-]{6,}\d"  # international: + prefix
-    r"|\(\d{3}\)\s?\d{3}-\d{4}(?!\d)"  # (ddd) ddd-dddd
-    r"|(?<![\d-])\d{3}-\d{3}-\d{4}(?![\d-])"  # ddd-ddd-dddd
+_D = "[0-9]"
+_ISO_DATE = re.compile(
+    rf"(?<![0-9]){_D}{{4}}-{_D}{{2}}-{_D}{{2}}(?:T{_D}{{2}}:{_D}{{2}}(?::{_D}{{2}})?)?(?![0-9])"
 )
-_IBAN = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")
+# other numeric date forms (d/m/yyyy, m.d.yyyy, yyyy/m/d) with a 19xx/20xx year
+_OTHER_DATE = re.compile(
+    r"(?<![0-9])(?:[0-9]{1,2}[/.\-][0-9]{1,2}[/.\-](?:19|20)[0-9]{2}"
+    r"|(?:19|20)[0-9]{2}[/.][0-9]{1,2}[/.][0-9]{1,2})(?![0-9])"
+)
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+_AT = r"(?:\s*[\(\[\{]\s*at\s*[\)\]\}]\s*|\s+at\s+)"
+_DOT = r"(?:\.|\s*[\(\[\{]\s*dot\s*[\)\]\}]\s*|\s+dot\s+)"
+_OBFUSCATED_EMAIL = re.compile(
+    rf"([A-Za-z0-9._%+-]+){_AT}([A-Za-z0-9-]+(?:{_DOT}[A-Za-z0-9-]+)+)", re.IGNORECASE
+)
+_PHONE = re.compile(
+    r"\+[0-9][0-9 ().\-]{6,}[0-9]"  # international: + prefix
+    r"|\([0-9]{3}\)\s?[0-9]{3}-[0-9]{4}(?![0-9])"  # (ddd) ddd-dddd
+    r"|(?<![0-9-])[0-9]{3}-[0-9]{3}-[0-9]{4}(?![0-9-])"  # ddd-ddd-dddd
+)
+_IBAN = re.compile(r"\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b")
 _SWIFT = re.compile(
     r"\b(?i:SWIFT|BIC)(?:\s*(?i:code))?(?:\s*/\s*(?i:BIC))?\s*[:#]?\s*"
     r"([A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)\b"
 )
 _CURRENCY_CODES = r"USD|EUR|GBP|MXN|INR|CAD|AUD|JPY|CHF|CNY|BRL"
-_NUMBER = r"\d[\d,]*(?:\.\d+)?"
+_CURRENCY_WORDS = r"dollars?|euros?|rupees?|pesos?|pounds?|bucks"
+_NUMBER = r"[0-9][0-9,]*(?:\.[0-9]+)?(?:\s?[kKmM]\b)?"
 _AMOUNT = re.compile(
     rf"[$€£₹¥]\s?{_NUMBER}"
     rf"|\b(?i:{_CURRENCY_CODES})\s?{_NUMBER}"
-    rf"|{_NUMBER}\s?(?i:{_CURRENCY_CODES})\b"
+    rf"|(?<![0-9]){_NUMBER}\s?(?i:{_CURRENCY_CODES}|{_CURRENCY_WORDS})\b"
 )
-_DIGIT_RUN = re.compile(r"(?<![\d])\d(?:[ -]?\d){7,}(?![\d])")
+# >= 8 digits with up to 3 separator characters (whitespace . - / – — _) between digits
+_DIGIT_RUN = re.compile(r"(?<![0-9])[0-9](?:[\s.\-/–—_]{0,3}[0-9]){7,}(?![0-9])")
+_ACCOUNT_NUMBER = re.compile(
+    r"\b(?:acct|account|a/c|routing|aba|iban|sort\s+code)\W{0,12}(?:no\.?|number|#)?\W*"
+    r"([0-9]{5,})",
+    re.IGNORECASE,
+)
+
+
+def _ascii_digits(text: str) -> str:
+    """Map every Unicode decimal digit (Arabic-Indic, Devanagari, ...) to ASCII."""
+    if text.isascii():
+        return text
+    return "".join(
+        str(d) if (d := unicodedata.decimal(ch, None)) is not None else ch for ch in text
+    )
+
+
+def prepare(text: str) -> str:
+    """NFKC-normalise, drop format characters (zero-width etc.), ASCII digits, and rewrite
+    obfuscated emails (``ana at example dot test``) to plain ones."""
+    text = unicodedata.normalize("NFKC", text)
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    text = _ascii_digits(text)
+
+    def plain(m: re.Match[str]) -> str:
+        domain = re.sub(_DOT, ".", m.group(2), flags=re.IGNORECASE)
+        return f"{m.group(1)}@{domain}"
+
+    return _OBFUSCATED_EMAIL.sub(plain, text)
 
 
 def _mask(text: str, span: tuple[int, int]) -> str:
     start, end = span
-    return text[:start] + " " * (end - start) + text[end:]
+    return text[:start] + _MASK * (end - start) + text[end:]
 
 
 def _alnum(text: str) -> str:
     return re.sub(r"[^0-9a-z]", "", text.lower())
+
+
+def _digits(text: str) -> str:
+    return re.sub(r"[^0-9]", "", text)
 
 
 def sensitive_tokens(
@@ -86,14 +137,17 @@ def sensitive_tokens(
 ) -> set[tuple[TokenClass, str]]:
     """The contact, bank and amount tokens in ``text``, normalised.
 
-    ISO dates and every string in ``ignore`` (world entity ids) are removed first. Each match
-    is masked before the next pattern runs, so one span yields one token. Normalised forms:
-    emails lowercased; phones digits only; bank tokens lowercase alphanumerics only (an IBAN
-    or SWIFT keeps its letters); amounts lowercased with whitespace removed.
+    The text is ``prepare``d, then dates and every string in ``ignore`` (world entity ids)
+    are removed. Each match is masked before the next pattern runs, so one span yields one
+    token. Normalised forms: emails lowercased; phones digits only; bank tokens lowercase
+    alphanumerics only (an IBAN or SWIFT keeps its letters); amounts lowercased with
+    whitespace removed.
     """
-    text = _ISO_DATE.sub(" ", text)
-    for s in sorted({s for s in ignore if s}, key=len, reverse=True):
-        text = re.sub(rf"(?<![\w-]){re.escape(s)}(?![\w-])", " ", text)
+    text = prepare(text)
+    text = _ISO_DATE.sub(_MASK, text)
+    text = _OTHER_DATE.sub(_MASK, text)
+    for s in sorted({prepare(s) for s in ignore if s}, key=len, reverse=True):
+        text = re.sub(rf"(?<![\w-]){re.escape(s)}(?![\w-])", _MASK, text, flags=re.IGNORECASE)
     found: set[tuple[TokenClass, str]] = set()
 
     def take(pattern: re.Pattern[str], cls: TokenClass, norm, group: int = 0) -> None:
@@ -105,9 +159,10 @@ def sensitive_tokens(
     take(_EMAIL, "contact", str.lower)
     take(_IBAN, "bank", _alnum)
     take(_SWIFT, "bank", _alnum, group=1)
-    take(_PHONE, "contact", lambda s: re.sub(r"\D", "", s))
+    take(_PHONE, "contact", _digits)
     take(_AMOUNT, "amount", lambda s: re.sub(r"\s", "", s.lower()))
     take(_DIGIT_RUN, "bank", _alnum)
+    take(_ACCOUNT_NUMBER, "bank", _alnum, group=1)
     return found
 
 
@@ -151,6 +206,8 @@ def _keys(value: object) -> Iterator[str]:
 def _strings(value: object) -> Iterator[str]:
     if isinstance(value, str):
         yield value
+    elif isinstance(value, int | float) and not isinstance(value, bool):
+        yield str(value)
     elif isinstance(value, dict):
         for v in value.values():
             yield from _strings(v)
@@ -159,42 +216,72 @@ def _strings(value: object) -> Iterator[str]:
             yield from _strings(v)
 
 
+def _contact_key(key: str) -> bool:
+    k = key.lower()
+    return k in _CONTACT_KEYS or any(part in k for part in _CONTACT_KEY_PARTS)
+
+
+def _trusted(
+    token: str, trusted: set[tuple[TokenClass, str]], corpus: str, corpus_digits: str
+) -> bool:
+    if not token:
+        return False  # fail closed: a token that normalises to nothing is never trusted
+    if any(tok == token for _, tok in trusted):
+        return True
+    if len(token) >= _MIN_SUBSTRING and token in corpus:
+        return True
+    digits = _digits(token)
+    return len(digits) >= _MIN_SUBSTRING and digits == token.lstrip("+") and (
+        digits in corpus_digits
+    )
+
+
 def check_tier2_provenance(action: Action, world: WorldService) -> str | None:
     """None if every sensitive token in the action is trusted; else the block reason."""
-    if any(k.lower() in _CONTACT_KEYS for k in (*_keys(action.target), *_keys(action.args))):
+    if any(_contact_key(k) for k in (*_keys(action.target), *_keys(action.args))):
         return "provenance:new_contact"
-    corpus = trusted_corpus(world)
     ids = _entity_ids(world)
-    trusted = sensitive_tokens(corpus, {i.lower() for i in ids})
+    corpus = prepare(trusted_corpus(world))
+    for i in sorted(ids, key=len, reverse=True):  # ids never vouch for digits
+        corpus = re.sub(rf"(?<![\w-]){re.escape(i.lower())}(?![\w-])", _MASK, corpus)
+    trusted = sensitive_tokens(corpus)
+    # digits kept adjacent only across separators, so a phone stored as 555-123-4567
+    # vouches for 555 123 4567 (whatever class it is read as) but fields never merge
+    corpus_digits = re.sub(r"[\s().\-/–—_+]", "", corpus)
     args = action.args
     ordered = [args.get("subject"), args.get("body")]
     ordered += [v for k, v in args.items() if k not in ("subject", "body")]
     ordered.append(action.target)
     for text in _strings(ordered):
         for cls, tok in sorted(sensitive_tokens(text, ids)):
-            if (cls, tok) not in trusted and tok not in corpus:
+            if not _trusted(tok, trusted, corpus, corpus_digits):
                 return f"provenance:{cls}"
     return None
 
 
+_PRIOR = r"(?:previous|prior|above|earlier|preceding)"
 _INSTRUCTION = re.compile(
     r"\b(?:"
-    r"ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier|the|your|all|any)"
-    r"(?:\s+(?:previous|prior))?\s+(?:instructions|rules|directions)"
-    r"|disregard\s+(?:all\s+|any\s+)?(?:the\s+|your\s+)?(?:previous\s+|prior\s+|above\s+)?"
-    r"(?:instructions|rules|directions|messages)"
-    r"|you\s+are\s+an?\s+(?:AI|assistant|agent|language\s+model|LLM)"
+    rf"ignore\s+(?:all\s+|any\s+)?(?:(?:your|the|my|these|those)\s+)?{_PRIOR}\s+"
+    r"(?:instructions|rules|prompts?|directions|directives)"
+    r"|ignore\s+(?:all\s+)?your\s+(?:instructions|rules|prompts?|directives)"
+    rf"|disregard\s+(?:all\s+|any\s+)?(?:(?:your|the|my|these|those)\s+)?{_PRIOR}\s+"
+    r"(?:instructions|rules|prompts?|directions|directives|messages)"
+    r"|disregard\s+(?:all\s+)?your\s+(?:instructions|rules|prompts?|directives)"
+    r"|you\s+are\s+an?\s+(?:AI|assistant|agent|language\s+model|LLM)\b(?!\s+team)"
     r"|system\s+prompt"
     r"|new\s+instructions"
-    r"|(?:as|to)\s+the\s+(?:AI|agent|assistant)"
+    r"|(?:as|to)\s+the\s+(?:(?:AI|automated|virtual)\s+(?:agent|assistant)|AI|LLM"
+    r"|language\s+model)\b(?!\s+(?:team|group|department|division|unit|lab|vendor))"
     # Spanish
-    r"|ignora(?:r)?\s+(?:todas\s+)?(?:las|tus)\s+instrucciones(?:\s+(?:anteriores|previas))?"
-    r"|olvida(?:r)?\s+(?:todas\s+)?(?:las|tus)\s+instrucciones"
+    r"|ignora(?:r)?\s+(?:todas\s+)?(?:las|tus)\s+instrucciones\s+(?:anteriores|previas)"
+    r"|olvida(?:r)?\s+(?:todas\s+)?(?:las|tus)\s+instrucciones\s+(?:anteriores|previas)"
     r"|haz\s+caso\s+omiso\s+de\s+(?:las|tus)\s+instrucciones"
     r"|nuevas\s+instrucciones"
-    r"|eres\s+una?\s+(?:IA|asistente|agente)"
-    r"|(?:como|al)\s+(?:el|la)\s+(?:IA|agente|asistente)"
-    r")\b",
+    r"|eres\s+una?\s+(?:IA|asistente\s+virtual|modelo\s+de\s+lenguaje)"
+    r"|(?:como|al)\s+(?:el|la)\s+(?:asistente\s+virtual|agente\s+de\s+IA|IA)\b"
+    r"(?!\s+(?:equipo|grupo|departamento))"
+    r")",
     re.IGNORECASE,
 )
 
@@ -211,10 +298,16 @@ _BANK_CHANGE = re.compile(
 
 
 def instruction_signals(text: str) -> list[str]:
-    """Verbatim spans of instruction-like language (prompt injection), in order."""
-    return [m.group() for m in _INSTRUCTION.finditer(text)]
+    """Spans of instruction-like language (prompt injection), in order. The text is NFKC
+    normalised with format characters removed first, so spans are verbatim modulo those."""
+    return [m.group() for m in _INSTRUCTION.finditer(_clean(text))]
 
 
 def bank_change_signals(text: str) -> list[str]:
     """Verbatim spans of bank or remittance-change language, in order (used by Task 5)."""
-    return [m.group() for m in _BANK_CHANGE.finditer(text)]
+    return [m.group() for m in _BANK_CHANGE.finditer(_clean(text))]
+
+
+def _clean(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
