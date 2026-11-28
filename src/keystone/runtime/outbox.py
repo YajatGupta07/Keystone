@@ -6,6 +6,17 @@ stops; otherwise call the world with the key, then append ``effect_executed`` an
 whether an effect already exists before anything is retried, so a crash anywhere in
 the sequence can never produce a second side effect.
 
+Approval freshness (ruling R45, ``runtime/freshness.py``): a Tier-2 intent records
+``fresh = {digest, versions}`` (also copied into its ``approval_requested``), taken when the
+intent is recorded, so a crash before the approval request cannot rebase it onto a newer
+world. Before an approved Tier-2 action runs (``execute_approved``, or ``submit`` resuming an
+approved or outage-failed intent), the outbox asks the world whether the effect already
+exists: if it does the action was sent before a crash, and it is confirmed, never voided.
+Otherwise ``stale_reasons`` re-reads the snapshot; on any change it appends one
+``effect_failed {key, error: "approval_stale", stale: [...]}`` (fold: status ``stale``,
+settled) and sends nothing. A stale intent is passive from then on: resubmitting its key
+never executes it, so a re-plan needs a new key.
+
 ``fold`` applies status transitions literally, so the outbox never appends an event
 that would move an intent backwards (an existing intent is never re-recorded).
 """
@@ -20,12 +31,15 @@ from pydantic import BaseModel
 
 from keystone.harness.faults import ToolUnavailable
 from keystone.runtime.decisions import Action
+from keystone.runtime.freshness import snapshot, stale_reasons
 from keystone.runtime.gate import TIER_BY_ACTION, GateResult, Tier, idempotency_key
 from keystone.runtime.ledger import EventKind, Ledger
-from keystone.runtime.state import IntentRecord, fold
+from keystone.runtime.state import APPROVAL_STALE, IntentRecord, fold
 from keystone.world.service import UnknownParty, WorldService
 
-OutcomeStatus = Literal["executed", "duplicate", "awaiting_approval", "blocked", "failed"]
+OutcomeStatus = Literal[
+    "executed", "duplicate", "awaiting_approval", "blocked", "failed", "stale"
+]
 _WORLD_EFFECT_TYPES = ("send_email", "update_record")
 
 
@@ -64,30 +78,34 @@ class Outbox:
             return Outcome(status="blocked", key=key)
 
         existing = fold(self.ledger.events(job_id)).intents.get(key)
+        tier = TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)
+        fresh = existing.fresh if existing is not None else None
         if existing is not None:
-            if existing.status in ("confirmed", "executed", "awaiting_approval", "rejected"):
+            if existing.status in (
+                "confirmed", "executed", "awaiting_approval", "rejected", "stale"
+            ):
                 return self._passive_outcome(existing)
             # recorded / approved / failed: continue without a new intent event, and from
             # here on act ONLY on the recorded action (what was shown for approval), never
             # on the caller's copy, which may differ in fields the key ignores (body).
             action = existing.action
         else:
-            self.ledger.append(
-                job_id, EventKind.intent, {"key": key, "action": action.model_dump(mode="json")},
-                sim_time,
-            )
+            payload: dict = {"key": key, "action": action.model_dump(mode="json")}
+            if tier == Tier.EXTERNAL:  # R45: bind the approval to the world as of now
+                fresh = snapshot(action, self.world.store)
+                payload["fresh"] = fresh
+            self.ledger.append(job_id, EventKind.intent, payload, sim_time)
             self.crash_hook(f"after_intent:{action.type}")
 
         status = existing.status if existing is not None else "recorded"
-        tier = TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)
         if tier == Tier.EXTERNAL and status in ("recorded",):
             approval_id = "AP-" + key[:10]
-            self.ledger.append(
-                job_id, EventKind.approval_requested,
-                {"key": key, "approval_id": approval_id}, sim_time,
-            )
+            request: dict = {"key": key, "approval_id": approval_id}
+            if fresh is not None:
+                request["fresh"] = fresh
+            self.ledger.append(job_id, EventKind.approval_requested, request, sim_time)
             return Outcome(status="awaiting_approval", key=key, approval_id=approval_id)
-        return self._execute(job_id, action, key, sim_time)
+        return self._execute(job_id, action, key, sim_time, fresh)
 
     def execute_approved(self, job_id: str, key: str, sim_time: datetime) -> Outcome:
         record = fold(self.ledger.events(job_id)).intents.get(key)
@@ -95,7 +113,7 @@ class Outbox:
             raise KeyError(f"no intent {key!r} in job {job_id!r}")
         if record.status != "approved":
             return self._passive_outcome(record)
-        return self._execute(job_id, record.action, key, sim_time)
+        return self._execute(job_id, record.action, key, sim_time, record.fresh)
 
     def reconcile(self, job_id: str, sim_time: datetime) -> list[str]:
         """Confirm intents whose effect already exists in the world; never re-send."""
@@ -133,9 +151,34 @@ class Outbox:
             )
         if record.status == "failed":
             return Outcome(status="failed", key=record.key)
+        if record.status == "stale":
+            return Outcome(status="stale", key=record.key, error=APPROVAL_STALE)
         return Outcome(status="blocked", key=record.key)  # rejected, or not approved yet
 
-    def _execute(self, job_id: str, action: Action, key: str, sim_time: datetime) -> Outcome:
+    def _execute(
+        self,
+        job_id: str,
+        action: Action,
+        key: str,
+        sim_time: datetime,
+        fresh: dict | None = None,
+    ) -> Outcome:
+        if (
+            fresh is not None
+            and TIER_BY_ACTION.get(action.type, Tier.EXTERNAL) == Tier.EXTERNAL
+            # the world has the key: it was sent before a crash; confirm, never void
+            and self.world.store.effect(key) is None
+        ):
+            reasons = stale_reasons(fresh, action, self.world.store)
+            if reasons:
+                self.ledger.append(
+                    job_id,
+                    EventKind.effect_failed,
+                    {"key": key, "error": APPROVAL_STALE, "stale": reasons},
+                    sim_time,
+                )
+                self.crash_hook(f"after_stale:{action.type}")
+                return Outcome(status="stale", key=key, error=APPROVAL_STALE)
         try:
             result = self._call_world(action, key)
         except ToolUnavailable:

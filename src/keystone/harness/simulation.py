@@ -298,15 +298,18 @@ class Simulation:
         self._call(lambda e: e.wake(self._job_id, "start"))
         return self._job_id
 
-    def approve(self, approval_id: str, by: str = "human") -> Outcome | None:
-        """Approve an awaiting Tier-2 action; the job wakes at the next step.
+    def approve(
+        self, approval_id: str, by: str = "human", digest: str | None = None
+    ) -> Outcome | None:
+        """Approve an awaiting Tier-2 action; the job wakes at the next step. ``digest``: the
+        reviewed action digest (R45); a mismatch raises ``ValueError``.
 
         Returns the outbox outcome, or None when the process crashed on the way
         (it has then restarted and will finish the action itself).
         """
         self._require_job()
         outcome: list[Outcome] = []
-        self._call(lambda e: outcome.append(e.approve(approval_id, by=by)))
+        self._call(lambda e: outcome.append(e.approve(approval_id, by=by, digest=digest)))
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
         return outcome[0] if outcome else None
 

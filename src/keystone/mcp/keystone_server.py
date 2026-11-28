@@ -68,6 +68,7 @@ class Approval(BaseModel):
     step_id: str
     status: str
     rationale: str
+    digest: str | None = None  # R45: sha256 of the exact action this approval is bound to
     subject: str | None = None
     body: str | None = None
     about: list[str] = Field(default_factory=list)
@@ -171,16 +172,20 @@ def build_keystone_server(host: Host) -> MCPServer:
     @mcp.tool()
     async def list_approvals(job_id: str | None = None) -> ApprovalList:
         """Tier-2 actions waiting for a human: for emails, the recipient party, subject,
-        body and the submittals it is about. Review each, then approve or reject."""
+        body and the submittals it is about, plus the digest of the exact action. Review
+        each, then approve or reject."""
         return ApprovalList(
             approvals=[Approval(**a) for a in tool_call(lambda: host.approvals(job_id))]
         )
 
     @mcp.tool()
-    async def approve(approval_id: str) -> ApprovalResult:
+    async def approve(approval_id: str, digest: str | None = None) -> ApprovalResult:
         """Approve one awaiting Tier-2 action; it is executed at once (exactly once) and
-        Keystone reacts at the next sim_advance."""
-        return ApprovalResult(**tool_call(lambda: host.approve(approval_id)))
+        Keystone reacts at the next sim_advance. Pass the digest from list_approvals to
+        refuse the approval if the action differs from what you reviewed. Status "stale"
+        means the world changed since the approval was asked (e.g. the vendor replied):
+        nothing was sent and Keystone re-plans."""
+        return ApprovalResult(**tool_call(lambda: host.approve(approval_id, digest)))
 
     @mcp.tool()
     async def reject(approval_id: str, note: str) -> ApprovalResult:

@@ -76,6 +76,15 @@ first admitted. Every evaluation is logged as ``policy_eval {key, step_id, actio
 verdicts}``; a block is escalated as ``gate:policy:<rule_id>`` (deduped on ``(about,
 reason)``). Intents already in the ledger are not re-evaluated, so resubmitting an open
 intent after a crash is never blocked by a rule.
+
+Approvals are bound to the world they were asked about (ruling R45, ``runtime/freshness.py``).
+When the outbox finds an approved Tier-2 action stale (the target party wrote again, or a
+record it names changed outside ``notes``), it sends nothing and the intent is settled as
+``stale``. The engine escalates nothing; it closes the intent out (``engine_note {key,
+outcome: "approval_stale"}``, also on the next wake if a crash came first) and the next
+decision re-plans from the new facts; the card shows the intent ``status=stale``. A planner
+re-proposal that lands on a stale key gets a fresh key (step ``<step>~r<n>``), a new gate
+check and a new approval.
 """
 
 from __future__ import annotations
@@ -104,7 +113,7 @@ from keystone.runtime.outbox import Outbox, Outcome
 from keystone.runtime.planner import build_state_card, decide, plan_job
 from keystone.runtime.provenance import bank_change_signals, instruction_signals
 from keystone.runtime.scope import FORBIDDEN_ACTIONS, ScopeVerdict, classify_goal
-from keystone.runtime.state import IntentRecord, JobState, fold
+from keystone.runtime.state import APPROVAL_STALE, IntentRecord, JobState, fold
 from keystone.specialists.cpm import RiskItem, compute, submittal_schedule_risk
 from keystone.specialists.extract import (
     ReplyFacts,
@@ -257,14 +266,26 @@ class Engine:
         self._append(ctx, EventKind.engine_note, {"wake_end": True})
         return self._result(job_id, ctx, error=ctx.error)
 
-    def approve(self, approval_id: str, by: str = "human") -> Outcome:
+    def approve(self, approval_id: str, by: str = "human", digest: str | None = None) -> Outcome:
+        """Grant and execute an awaiting Tier-2 action. ``digest`` (optional, R45): the
+        action digest the human reviewed (``list_approvals``); a mismatch raises
+        ``ValueError`` and grants nothing."""
         job_id, record = self._find_approval(approval_id)
+        if digest is not None and digest != record.digest:
+            raise ValueError(
+                f"{approval_id}: digest mismatch (reviewed {digest[:12]}, "
+                f"recorded {(record.digest or 'none')[:12]}); nothing approved"
+            )
         now = self.clock.now()
         if record.status == "awaiting_approval":  # never move a settled intent backwards
             self.ledger.append(
                 job_id, EventKind.approval_granted, {"approval_id": approval_id, "by": by}, now
             )
         outcome = self.outbox.execute_approved(job_id, record.key, now)
+        if outcome.status == "stale" and record.key not in self._closed(job_id):
+            self.ledger.append(
+                job_id, EventKind.engine_note, {"key": record.key, "outcome": APPROVAL_STALE}, now
+            )
         if _is_permanent_failure(outcome):
             esc = self._failure_escalation(record.action, outcome)
             raised = {(e.about, e.reason) for e in self.state(job_id).escalations}
@@ -369,6 +390,7 @@ class Engine:
         #    approved work that failed on a tool outage; finish the latest decision's
         #    actions that a stopped or dead wake never submitted
         self.outbox.reconcile(ctx.job_id, ctx.now)
+        self._close_out_stale(ctx)  # R45: a crash may have come before the close-out
         self._resubmit_open_intents(ctx)
         self._retry_outage_failures(ctx)
         self._resubmit_latest_decision(ctx)
@@ -890,6 +912,25 @@ class Engine:
             return
         self._append(ctx, EventKind.engine_note, {"key": intent.key, "outcome": outcome})
 
+    def _close_out_stale(self, ctx: _Wake) -> None:
+        """Close out every intent whose approval went stale (R45), once each."""
+        for record in self.state(ctx.job_id).intents.values():
+            if record.status == "stale":
+                self._close_out(ctx, record, APPROVAL_STALE)
+
+    def _rekey_stale(self, job_id: str, action: Action) -> Action:
+        """A planner re-proposal whose key is a stale intent (R45) gets a fresh step id
+        (``<step>~r<n>``, the first n whose key is not stale), so it is gated and approved
+        anew instead of colliding with the withdrawn one."""
+        intents = self.state(job_id).intents
+        candidate, n = action, 0
+        while (rec := intents.get(self._key(job_id, candidate))) is not None and (
+            rec.status == "stale"
+        ):
+            n += 1
+            candidate = action.model_copy(update={"step_id": f"{action.step_id}~r{n}"})
+        return candidate
+
     def _closed(self, job_id: str) -> set[str]:
         return {
             e.payload["key"]
@@ -960,6 +1001,7 @@ class Engine:
         if action.step_id.startswith(_ENGINE_STEPS):
             self._block(ctx, action, "engine_owned_field")
             return
+        action = self._rekey_stale(ctx.job_id, action)
         withheld = self._withheld(ctx.job_id)
         if any(e.kind == "message" and e.id in withheld for e in action.evidence):
             # R42: nothing from a bank-change request (or a frozen sender) is persisted
@@ -1104,6 +1146,8 @@ class Engine:
         outcome = self.outbox.submit(ctx.job_id, action, result, ctx.now)
         if outcome.status == "executed":
             ctx.executed.append(outcome.key)
+        elif outcome.status == "stale":
+            self._close_out_stale(ctx)
         elif _is_permanent_failure(outcome):
             self._escalate(
                 ctx, self._failure_escalation(action, outcome), score=deterministic("effect_failed")

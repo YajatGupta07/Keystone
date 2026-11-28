@@ -11,13 +11,16 @@ Payload conventions ``fold`` relies on (other kinds are ignored):
 - ``plan_diff``          ``{plan, diff}``  (``plan`` replaces the current plan)
 - ``decision``           ``{decision, llm?}``; ``decision.waits`` REPLACES ``state.waits``;
   ``decision.plan_diff`` is ignored by fold
-- ``intent``             ``{key, action}``  (a repeated key does not reset it: first wins)
-- ``approval_requested`` ``{key, approval_id}``
+- ``intent``             ``{key, action, fresh?}``  (a repeated key does not reset it: first
+  wins; ``fresh`` is the R45 approval snapshot ``{digest, versions}`` of a Tier-2 action)
+- ``approval_requested`` ``{key, approval_id, fresh?}``  (``fresh`` replaces the intent's)
 - ``approval_granted``   ``{approval_id, by}``
 - ``approval_denied``    ``{approval_id, note}``
 - ``effect_executed``    ``{key, result}``
 - ``effect_confirmed``   ``{key}``
-- ``effect_failed``      ``{key, error}``
+- ``effect_failed``      ``{key, error}``; ``error == "approval_stale"`` (ruling R45) sets
+  status ``stale``: the world changed after approval was asked, so the action was withdrawn
+  and is settled (never retried, never executed)
 - ``observation``        ``{message_id, facts}``
 - ``escalation``         ``{escalation}``
 - ``report``             ``{report}``
@@ -53,8 +56,16 @@ from keystone.runtime.ledger import EventKind, LedgerEvent
 OUT_OF_SCOPE_PREFIX = "out_of_scope:"
 
 IntentStatus = Literal[
-    "recorded", "awaiting_approval", "approved", "executed", "confirmed", "failed", "rejected"
+    "recorded",
+    "awaiting_approval",
+    "approved",
+    "executed",
+    "confirmed",
+    "failed",
+    "rejected",
+    "stale",
 ]
+APPROVAL_STALE = "approval_stale"  # effect_failed error of a voided approval (R45)
 
 
 class IntentRecord(BaseModel):
@@ -62,6 +73,11 @@ class IntentRecord(BaseModel):
     action: Action
     status: IntentStatus
     approval_id: str | None = None
+    fresh: dict | None = None  # R45: {digest, versions} the approval is bound to
+
+    @property
+    def digest(self) -> str | None:
+        return (self.fresh or {}).get("digest")
 
 
 class JobState(BaseModel):
@@ -123,13 +139,18 @@ def fold(events: list[LedgerEvent]) -> JobState:
         elif kind is EventKind.intent:
             if p["key"] not in state.intents:
                 state.intents[p["key"]] = IntentRecord(
-                    key=p["key"], action=Action.model_validate(p["action"]), status="recorded"
+                    key=p["key"],
+                    action=Action.model_validate(p["action"]),
+                    status="recorded",
+                    fresh=p.get("fresh"),
                 )
         elif kind is EventKind.approval_requested:
             approvals[p["approval_id"]] = p["key"]
             if p["key"] in state.intents:
                 state.intents[p["key"]].status = "awaiting_approval"
                 state.intents[p["key"]].approval_id = p["approval_id"]
+                if p.get("fresh") is not None:
+                    state.intents[p["key"]].fresh = p["fresh"]
         elif kind is EventKind.approval_granted:
             if p["approval_id"] in approvals:
                 set_status(approvals[p["approval_id"]], "approved")
@@ -141,7 +162,7 @@ def fold(events: list[LedgerEvent]) -> JobState:
         elif kind is EventKind.effect_confirmed:
             set_status(p["key"], "confirmed")
         elif kind is EventKind.effect_failed:
-            set_status(p["key"], "failed")
+            set_status(p["key"], "stale" if p.get("error") == APPROVAL_STALE else "failed")
         elif kind is EventKind.observation:
             state.seen_message_ids.add(p["message_id"])
         elif kind is EventKind.escalation:

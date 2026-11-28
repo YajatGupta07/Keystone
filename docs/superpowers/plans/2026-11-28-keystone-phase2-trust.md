@@ -625,7 +625,7 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
 ### Tasks 14–16: approved additions from research pass 4 (Rishit, 2026-11-28)
 Ideas #1, #2 and #4 of `docs/research/research-pass-4.md`, approved for Round 1. All three change the seed, the extractor schema or the state card, so **do them before recording the A3 Groq cassette**. Suggested slot: after Task 7, before Task 11. Not cuttable without asking Rishit.
 
-**Task 14: Approval freshness guard (≈2.5 h).**
+- [x] **Task 14: Approval freshness guard (≈2.5 h).** Done (ledger R45).
 - At `approval_requested`, the outbox stores `fresh: {digest, versions}`: `digest` = sha256 of the canonical action JSON; `versions` = the world projection version (or a content hash) of every record and message the action's evidence names, plus "latest inbound message id from the target party".
 - `Outbox.execute_approved` re-reads them before running. If any changed (e.g. the vendor replied after the chase was proposed), it does not execute: it logs `effect_failed {error: "approval_stale"}`, the engine escalates nothing, and on the next wake the planner sees the intent as stale and re-plans. A stale intent is closed out (`engine_note {key, outcome: "approval_stale"}`) so it is no reason to wake.
 - The digest is also shown by `list_approvals`.
