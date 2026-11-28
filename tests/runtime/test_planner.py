@@ -89,7 +89,8 @@ def test_state_card_is_deterministic(world):
 def test_state_card_lists_only_world_party_ids(world):
     card = build_state_card(state(), world, [], None)
     parties = card.split("## PARTIES\n")[1].strip().splitlines()
-    ids = [ln.split()[0] for ln in parties]
+    assert parties[0] == "(trust: trusted, world records)"
+    ids = [ln.split()[0] for ln in parties[1:]]
     assert ids == ["ARCH", "P-PM", "V-DYNAGEN", "V-POLAR", "V-STEADY", "V-VOLTA"]
     assert "KEYSTONE" not in card.split("## PARTIES\n")[1]
     assert "@example.test" not in card
@@ -228,3 +229,18 @@ def test_comms_counts_outbound_per_party_and_submittal(world):
     assert comms[1] == "  S-262300-01: outbound=2 last_outbound=2027-01-14T09:00:00"
     assert comms[2] == "  S-262413-01: outbound=1 last_outbound=2027-01-14T09:00:00"
     assert len(comms) == 3
+
+
+def test_state_card_labels_trust(world):
+    card = build_state_card(state(), world, [facts()], None)
+    lines = card.splitlines()
+    for header, label in [
+        ("## NEW FACTS", "(trust: untrusted, from outside parties; verified quotes only)"),
+        ("## RECORDS", "(trust: trusted, world records)"),
+        ("## PARTIES", "(trust: trusted, world records)"),
+    ]:
+        assert lines[lines.index(header) + 1] == label
+    empty = build_state_card(state(), world, [], None).splitlines()
+    assert empty[empty.index("## NEW FACTS") + 1 : empty.index("## NEW FACTS") + 3] == [
+        "(trust: untrusted, from outside parties; verified quotes only)", "(none)"
+    ]

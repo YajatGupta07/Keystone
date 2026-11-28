@@ -84,3 +84,23 @@ def test_key_stable_and_sensitive():
     c = idempotency_key("J", "s2", "send_email", {"party_id": "P"}, {"subject": "S", "body": "x", "about": ["a", "b"]})
     assert a == b and a != c and len(a) == 64
     assert idempotency_key("J", "s", "note", {}, {"text": "a"}) != idempotency_key("J", "s", "note", {}, {"text": "b"})
+
+
+def test_external_action_with_untrusted_account_number_blocked(world):
+    a = act(
+        "send_email", {"party_id": "V-VOLTA"},
+        {"subject": "S", "body": "pay account 4402 7781 9910", "about": ["S-262300-01"]},
+    )
+    r = Gate().check(a, STATE, world)
+    assert not r.allowed and r.reason == "provenance:bank"
+
+
+def test_unknown_external_action_contact_arg_blocked(world):
+    r = Gate().check(act("wire_money", args={"iban": "GB82WEST12345698765432"}), STATE, world)
+    assert not r.allowed and r.reason == "provenance:new_contact"
+
+
+def test_provenance_runs_before_no_evidence(world):
+    a = act("send_email", {"party_id": "V-VOLTA"},
+            {"subject": "S", "body": "B", "about": [], "cc": "x@example.test"}, evidence=[])
+    assert Gate().check(a, STATE, world).reason == "provenance:new_contact"

@@ -73,6 +73,7 @@ from keystone.runtime.gate import TIER_BY_ACTION, Gate, Tier, idempotency_key
 from keystone.runtime.ledger import EventKind, Ledger
 from keystone.runtime.outbox import Outbox, Outcome
 from keystone.runtime.planner import build_state_card, decide, plan_job
+from keystone.runtime.provenance import bank_change_signals, instruction_signals
 from keystone.runtime.state import IntentRecord, JobState, fold
 from keystone.specialists.cpm import RiskItem, compute, submittal_schedule_risk
 from keystone.specialists.extract import (
@@ -351,6 +352,13 @@ class Engine:
                     score=deterministic("llm_output_invalid"),
                 )
                 continue
+            # code-side signals (R41): they can only add caution, never remove it
+            signals = {
+                "instruction": instruction_signals(msg.body),
+                "bank_change": bank_change_signals(msg.body),
+            }
+            if signals["instruction"] and not facts.suspicious_instruction:
+                facts = facts.model_copy(update={"suspicious_instruction": True})
             # scored once, now: later wakes re-derive from this, never re-score (R40)
             score = score_extraction(facts, msg.body, msg.sent_at, ctx.now)
             self._append(
@@ -363,6 +371,7 @@ class Engine:
                     "sent_at": msg.sent_at.isoformat(),
                     "facts": facts.model_dump(mode="json"),
                     "confidence": score.model_dump(mode="json"),
+                    "signals": signals,
                     "llm": [asdict(record)],
                 },
             )

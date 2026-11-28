@@ -2,7 +2,8 @@
 
 Tiers: READ=0, INTERNAL=1, EXTERNAL=2. Unknown action types are EXTERNAL (fail safe).
 Reasons are short machine strings: ``ok``, ``unknown_party``, ``self_recipient``,
-``missing_target``, ``no_evidence``.
+``missing_target``, ``provenance:<class>`` (an EXTERNAL action carrying an untrusted contact,
+bank or amount token, ruling R41), ``no_evidence``.
 
 ``idempotency_key`` is the identity of an action for exactly-once purposes. The
 ``step_id`` is part of it (ruling R3), so a deliberate follow-up uses a new step id.
@@ -19,6 +20,7 @@ from enum import IntEnum
 from pydantic import BaseModel
 
 from keystone.runtime.decisions import Action
+from keystone.runtime.provenance import check_tier2_provenance
 from keystone.runtime.state import JobState
 from keystone.world.service import AGENT_ID, UnknownParty, WorldService
 
@@ -87,6 +89,10 @@ class Gate:
             except KeyError:
                 return result(False, "missing_target")
 
+        if tier == Tier.EXTERNAL:
+            reason = check_tier2_provenance(action, world)
+            if reason is not None:
+                return result(False, reason)
         if tier >= Tier.INTERNAL and not action.evidence:
             return result(False, "no_evidence")
         return result(True, "ok")

@@ -57,8 +57,12 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
 
 
-def _section(name: str, lines: list[str]) -> list[str]:
-    return [f"## {name}", *(lines or ["(none)"])]
+_TRUSTED = "(trust: trusted, world records)"
+_UNTRUSTED = "(trust: untrusted, from outside parties; verified quotes only)"
+
+
+def _section(name: str, lines: list[str], trust: str | None = None) -> list[str]:
+    return [f"## {name}", *([trust] if trust else []), *(lines or ["(none)"])]
 
 
 def _party_of(world: WorldService, message_id: str) -> str:
@@ -208,12 +212,12 @@ def build_state_card(
             *_section("OPEN INTENTS", intents),
             *_section("WAITS", waits),
             *_section("COMMS", com),
-            *_section("NEW FACTS", _fact_lines(world, new_facts)),
-            *_section("RECORDS", rec),
+            *_section("NEW FACTS", _fact_lines(world, new_facts), _UNTRUSTED),
+            *_section("RECORDS", rec, _TRUSTED),
             *_section("RISK", _risk_lines(risk)),
             *_section("ESCALATIONS RAISED", escalations),
             *_section("ALLOWED ACTIONS", allowed),
-            *_section("PARTIES", parties),
+            *_section("PARTIES", parties, _TRUSTED),
         ]
         return "\n".join(out) + "\n"
 
