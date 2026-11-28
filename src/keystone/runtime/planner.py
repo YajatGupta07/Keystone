@@ -21,6 +21,7 @@ from keystone.llm.gateway import CallRecord, Gateway
 from keystone.runtime.decisions import Decision, Plan
 from keystone.runtime.gate import TIER_BY_ACTION
 from keystone.runtime.policy import active_policies
+from keystone.runtime.provenance import auto_reply_signals
 from keystone.runtime.state import JobState
 from keystone.specialists.cpm import RiskItem
 from keystone.specialists.extract import ReplyFacts
@@ -137,7 +138,8 @@ def _comms_lines(world: WorldService, known_ids: list[str]) -> list[str]:
             for sid in info["about"]:
                 count, _ = info["items"].get(sid, (0, None))
                 info["items"][sid] = (count + 1, m.sent_at)
-        else:
+        elif not auto_reply_signals(m.subject, m.body):
+            # an out-of-office auto-reply is not an answer (R46): the party stays silent
             info["last_in"] = m.sent_at
     entries = []
     for pid in sorted(by_party):
@@ -165,11 +167,17 @@ def _record_lines(world: WorldService, now: datetime) -> tuple[list[str], list[s
             continue
         due = datetime.fromisoformat(str(s["due"])).date()
         late = max(0, (now.date() - due).days)
-        lines.append(
+        line = (
             f"{s['id']} equipment={s['equipment_id']} vendor={s['vendor_id']} "
             f"status={s['status']} due={s['due']} days_late={late} "
             f"promised_date={s.get('promised_date') or 'none'}"
         )
+        required = s.get("required_docs") or []
+        if required:  # R46: engine-owned; shown only for submittals that list documents
+            received = set(s.get("docs_received") or [])
+            missing = [d for d in required if d not in received]
+            line += f" docs_missing={_flat('; '.join(missing), 120) or 'none'}"
+        lines.append(line)
     return lines, known
 
 

@@ -53,6 +53,11 @@ class Submittal(BaseModel):
     fab_lead_days: int
     needed_for: str
     promised_date: date | None = None
+    # Ruling R46 (missing documents): the documents a complete submittal must contain, and
+    # those a verified vendor reply has named so far. Both engine-owned: the planner can
+    # never write them, and the status becomes "submitted" only once nothing is missing.
+    required_docs: list[str] = Field(default_factory=list)
+    docs_received: list[str] = Field(default_factory=list)
     history: list[dict] = Field(default_factory=list)
 
 

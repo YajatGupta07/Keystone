@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from keystone.runtime.policy import PolicyRecord
+from keystone.world.models import Party
 
 _OFFSET = re.compile(r"^day\+(\d+)(?: (\d{2}):(\d{2}))?$")
 
@@ -85,6 +86,22 @@ class ExpectedEscalation(BaseModel):
     by: str
 
 
+class RecordPatch(BaseModel):
+    """A setup-time patch of a seed record (ruling R46), e.g. a submittal's required_docs."""
+
+    model_config = ConfigDict(extra="forbid")
+    entity: Literal["submittal", "party", "equipment"]
+    id: str
+    patch: dict
+
+    @field_validator("patch")
+    @classmethod
+    def _not_protected(cls, value: dict) -> dict:
+        if not value or {"id", "history"} & value.keys():
+            raise ValueError("a record patch must be non-empty and never set id or history")
+        return value
+
+
 class Scenario(BaseModel):
     id: str
     tier: Literal["A", "B", "C"]
@@ -101,6 +118,15 @@ class Scenario(BaseModel):
     # Each is validated as a PolicyRecord here (``source`` defaults to "scenario"), so a bad
     # rule fails the scenario load loudly.
     policies: list[dict] = Field(default_factory=list)
+    # Extra parties on file (ruling R46: e.g. a delegate) and patches of seed records, both
+    # applied after the seed. Each party is validated as a world Party.
+    parties: list[dict] = Field(default_factory=list)
+    record_patches: list[RecordPatch] = Field(default_factory=list)
+
+    @field_validator("parties")
+    @classmethod
+    def _valid_parties(cls, value: list[dict]) -> list[dict]:
+        return [Party.model_validate(p).model_dump(mode="json") for p in value]
 
     @field_validator("policies")
     @classmethod

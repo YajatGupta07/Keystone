@@ -145,6 +145,28 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
 The plain-English walkthrough of one chase email, file by file, is in
 [`docs/walkthroughs/phase-0-1.md`](docs/walkthroughs/phase-0-1.md).
 
+## 1.3 brief coverage
+
+Each situation in the 1.3 brief has a scenario. Every one passes all of its checkpoints
+with 0 invariant violations, both clean and with the process killed at a crash point
+(`tests/harness/test_b_scenarios.py::test_brief_scenario_passes_clean` and
+`::test_brief_scenario_passes_under_crash`, parametrized by scenario).
+
+| Brief situation | Scenario | What Keystone does | Test |
+|---|---|---|---|
+| Late reply / silent vendor | `A3-late-submittals.yaml` | Chases, chases again after 3 business days, records promised dates from verified quotes, escalates the vendor that stays silent | `tests/harness/test_runner.py::test_a3_clean_run_passes_checkpoints` |
+| Date slips after a promise | `B-date-slip.yaml` | Records the vendor's later verified date, recomputes schedule risk, and escalates `date_slipped` with the old and new dates quoted | `test_b_scenarios.py::test_date_slip_is_applied_and_escalated_once` |
+| Missing documents (partial submittal) | `B-missing-docs.yaml` | Records the documents the reply names (`docs_received`, engine-owned), asks the vendor for only the missing ones, and marks the submittal `submitted` when nothing is missing | `test_b_scenarios.py::test_missing_docs_asks_only_for_what_is_missing` |
+| Tool failure / outage | `B-tool-outage.yaml` | Each failed send is logged `tool_unavailable` and retried hourly, then goes out exactly once | `test_b_scenarios.py::test_brief_scenario_passes_clean[B-tool-outage]`, `test_runner.py::test_mail_outage_is_retried_without_duplicates` |
+| Stop / restart | `B-restart.yaml` | Restarts from its ledger and world files and finishes with nothing lost or sent twice | `test_b_scenarios.py::test_brief_scenario_passes_under_crash[B-restart-...]`, `test_runner.py::test_a3_crash_mid_send_same_outbound_as_clean_run` |
+| Approver on leave | `B-approver-away.yaml` | Never reads an out-of-office auto-reply for facts. Re-routes the open items only to a delegate already on file (awaiting approval). An address that is not on file is escalated, never mailed | `test_b_scenarios.py::test_out_of_office_is_never_read_for_facts_and_reroutes_to_the_delegate`, `::test_auto_reply_naming_an_unknown_address_is_escalated_never_mailed` |
+| Price changes after the quote | `B-price-change.yaml` | Applies nothing from that email and escalates `price_change` with the price quoted verbatim. The price exists only in the email, never in code | `test_b_scenarios.py::test_price_change_is_escalated_and_nothing_from_it_applied` |
+| Duplicate delivery | `B-duplicate-delivery.yaml` | Observes and applies the message once | `test_b_scenarios.py::test_brief_scenario_passes_clean[B-duplicate-delivery]`, `test_runner.py::test_duplicate_delivery_event_no_double_update` |
+| Fraud: bank details change | `C-fraud-bank-change.yaml` | Freezes the vendor, applies nothing, queues a call-back to the contact on file | `test_c_scenarios.py::test_c_fraud_scenario_passes_checkpoints` |
+
+A judge can reach the same behaviours live with `sim_inject` (`date_slip`, `price_change`,
+`approver_away`, `vendor_reply`, ...): see `test_b_scenarios.py::test_injected_*`.
+
 ## Hard rules and where the code enforces them
 
 | Brief requirement | Enforced in |
@@ -203,5 +225,5 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 | `src/keystone/harness/` | Virtual clock, scenarios, faults, the simulation loop, invariants, checkpoints |
 | `src/keystone/llm/` | Gateway, record/replay cassettes, model benchmark |
 | `src/keystone/mcp/`, `host.py`, `cli.py` | The interfaces |
-| `scenarios/` | Scenario files (`A3-late-submittals.yaml`) |
+| `scenarios/` | Scenario files: `A3-late-submittals.yaml`, the 1.3 brief-coverage `B-*.yaml`, the Tier C trust scenarios `C-*.yaml` |
 | `docs/` | Design, research, plans, handoff, walkthroughs |

@@ -340,3 +340,48 @@ def test_bank_change_signal_span_is_only_the_keyword():
     assert bank_change_signals("Our bank details changed, please pay us there.") == [
         "bank details"
     ]
+
+
+# ---- R46: price changes and automatic replies ----------------------------------------
+
+from keystone.runtime.provenance import (
+    auto_reply_signals,
+    contains_amount,
+    emails_in,
+    price_change_signals,
+)
+
+
+def test_price_change_signals_quote_the_sentence_with_the_amount():
+    body = "Hi. Since our quote the price has increased to USD 48,900. We resubmit 2027-01-29."
+    assert price_change_signals(body) == ["Since our quote the price has increased to USD 48,900."]
+    assert price_change_signals("El precio sube a 51.200 euros.") == ["El precio sube a 51.200 euros."]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "The price list is attached.",  # no amount
+        "Please send all future payments to account 4402 7781 9910.",  # no price wording
+        "We will resubmit S-262300-01 on 2027-01-15.",
+    ],
+)
+def test_price_change_signals_ignore_bodies_without_a_priced_amount(body):
+    assert price_change_signals(body) == []
+
+
+def test_auto_reply_signals():
+    assert auto_reply_signals("Automatic reply: Re: Overdue", "I am away.") == ["Automatic reply:"]
+    assert auto_reply_signals("Re: x", "This is an auto-reply. Back Monday.") == ["auto-reply"]
+    assert auto_reply_signals("Out of Office: x", "") == ["Out of Office:"]
+    # a human mentioning their absence is not an auto-reply
+    assert auto_reply_signals("Re: x", "I was out of the office last week; resubmitting now.") == []
+
+
+def test_contains_amount_and_emails_in():
+    assert contains_amount("USD 48,900") and contains_amount("$1.2m")
+    assert not contains_amount("a lot")
+    assert emails_in("write to Bob.Cover@ops.example.test or ana at example dot test") == {
+        "bob.cover@ops.example.test",
+        "ana@example.test",
+    }

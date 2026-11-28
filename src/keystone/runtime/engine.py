@@ -85,6 +85,13 @@ outcome: "approval_stale"}``, also on the next wake if a crash came first) and t
 decision re-plans from the new facts; the card shows the intent ``status=stale``. A planner
 re-proposal that lands on a stale key gets a fresh key (step ``<step>~r<n>``), a new gate
 check and a new approval.
+
+The 1.3 brief cases (ruling R46) are handled here too, in code. A verified later date that moves
+a promise is applied and escalated (``date_slipped``). A partial submittal records the
+required documents it names (``docs_received``) and gets a templated Tier-2 request for only
+the missing ones (step ``docs-<sid>``). An out-of-office auto-reply is never extracted. It is
+re-routed (step ``reroute-<party>``) only to a delegate already on file, else escalated. A reply
+stating a price is never applied and is escalated (``price_change``) with the price quoted.
 """
 
 from __future__ import annotations
@@ -111,7 +118,13 @@ from keystone.runtime.gate import TIER_BY_ACTION, Gate, Tier, idempotency_key
 from keystone.runtime.ledger import EventKind, Ledger
 from keystone.runtime.outbox import Outbox, Outcome
 from keystone.runtime.planner import build_state_card, decide, plan_job
-from keystone.runtime.provenance import bank_change_signals, instruction_signals
+from keystone.runtime.provenance import (
+    auto_reply_signals,
+    bank_change_signals,
+    emails_in,
+    instruction_signals,
+    price_change_signals,
+)
 from keystone.runtime.scope import FORBIDDEN_ACTIONS, ScopeVerdict, classify_goal
 from keystone.runtime.state import APPROVAL_STALE, IntentRecord, JobState, fold
 from keystone.specialists.cpm import RiskItem, compute, submittal_schedule_risk
@@ -135,7 +148,7 @@ _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
 _LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-owned
 _SETTLED = frozenset({"executed", "confirmed"})
 # Step-id prefixes only the engine may use; ``_apply_facts`` re-derives the first two.
-_ENGINE_STEPS = ("apply-", "freeze-", "callback-")
+_ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-")
 _REDERIVED_STEPS = ("apply-", "freeze-")
 
 # The fraud guard's call-back (ruling R42). Filled only from the party's own record and
@@ -149,6 +162,27 @@ CALLBACK_TEMPLATE = (
     "Please confirm whether the request is genuine by replying to this message or by "
     "calling us on the contact details we already hold for you. We never act on bank "
     "details sent by email.\n\n"
+    "Regards,\nKeystone (synthetic)"
+)
+
+# Ruling R46 templates, filled only from world records, the message id and the doc list.
+# The docs request names the submittal by spec section and equipment tag, not by its id, and
+# carries no ``about``: it answers the vendor's own message on its thread and is not a chase,
+# so the per-submittal cadence rules (R44) neither count nor block it.
+DOCS_SUBJECT = "Missing documents for spec {spec} ({equipment}): {missing}"
+DOCS_TEMPLATE = (
+    "Hello {name},\n\n"
+    "Thank you for your message {mid} with the submittal for spec section {spec} "
+    "({equipment}). To complete it we still need: {missing}. Please send only these; the "
+    "rest is on file.\n\n"
+    "Regards,\nKeystone (synthetic)"
+)
+REROUTE_SUBJECT = "Re-routed: overdue {noun} {ids} ({party_id} out of office)"
+REROUTE_TEMPLATE = (
+    "Hello {name},\n\n"
+    "{away_name} is out of the office{until}, according to their automatic reply ({mid}), "
+    "which names you as the contact. Our log shows {noun} {ids} overdue. Please send the "
+    "resubmittal or a firm resubmission date.\n\n"
     "Regards,\nKeystone (synthetic)"
 )
 
@@ -520,6 +554,30 @@ class Engine:
         for msg in self.world.mail_search(inbound_only=True):
             if msg.to_party != AGENT_ID or msg.id in ctx.seen_messages:
                 continue
+            bank_change = bank_change_signals(msg.body)
+            auto_reply = [] if bank_change else auto_reply_signals(msg.subject, msg.body)
+            if auto_reply:
+                # R46: an out-of-office auto-reply is never read for vendor facts, so no
+                # extractor call is made and nothing in it can be applied
+                self._append(
+                    ctx,
+                    EventKind.observation,
+                    {
+                        "message_id": msg.id,
+                        "from_party": msg.from_party,
+                        "sent_at": msg.sent_at.isoformat(),
+                        "facts": None,
+                        "signals": {
+                            "instruction": instruction_signals(msg.body),
+                            "bank_change": [],
+                            "auto_reply": auto_reply,
+                            "price_change": [],
+                        },
+                        "llm": [],
+                    },
+                )
+                ctx.seen_messages.add(msg.id)
+                continue
             try:
                 facts, record = extract_reply(self.gateway_extractor, msg, known)
             except LLMOutputInvalid:
@@ -541,7 +599,9 @@ class Engine:
             # code-side signals (R41): they can only add caution, never remove it
             signals = {
                 "instruction": instruction_signals(msg.body),
-                "bank_change": bank_change_signals(msg.body),
+                "bank_change": bank_change,
+                "auto_reply": [],
+                "price_change": price_change_signals(msg.body),
             }
             if signals["instruction"] and not facts.suspicious_instruction:
                 facts = facts.model_copy(update={"suspicious_instruction": True})
@@ -586,6 +646,10 @@ class Engine:
         for p in mine:
             if self._fraud_guard(ctx, p):
                 continue  # nothing from a bank-change request is ever applied (R42)
+            if self._away_guard(ctx, p):
+                continue  # an auto-reply is never a vendor fact (R46)
+            if self._price_guard(ctx, p):
+                continue  # a price change is escalated, never accepted (R46)
             if p.get("facts") is None:
                 continue
             facts = ReplyFacts.model_validate(p["facts"])
@@ -595,7 +659,8 @@ class Engine:
                 sent_at = datetime.fromisoformat(p["sent_at"])
                 body = self.world.mail_read(p["message_id"]).body
                 score = score_extraction(facts, body, sent_at, sent_at)
-            self._apply_one(ctx, facts, score, p["from_party"], observed, apply_keys)
+            applied = self._apply_one(ctx, facts, score, p["from_party"], observed, apply_keys)
+            self._request_missing_docs(ctx, facts, p["from_party"], applied, observed)
 
     def _fraud_guard(self, ctx: _Wake, obs: dict) -> bool:
         """H4 (ruling R42): True if the observed message asks to change bank or remittance
@@ -721,7 +786,8 @@ class Engine:
         sender: str,
         observed: dict[str, tuple[datetime, str]],
         apply_keys: set[str],
-    ) -> None:
+    ) -> list[str]:
+        """Apply one verified reply; return the submittal ids it applied (or had applied)."""
         mid = facts.message_id
         msg_ref = EvidenceRef(kind="message", id=mid)
 
@@ -751,7 +817,7 @@ class Engine:
         if facts.submittal_ids and all(
             f"apply-{mid}-{sid}" in settled_steps for sid in facts.submittal_ids
         ):
-            return  # already applied: settled before any scoring is looked at
+            return list(facts.submittal_ids)  # already applied: settled before any scoring
         since = self._frozen_since(sender)
         if since is not None and observed.get(mid, (datetime.max, mid)) > since:
             # the sender is frozen (R42): a later message may be spoofed too, so nothing
@@ -769,14 +835,14 @@ class Engine:
                 ),
                 score=deterministic("fraud_guard"),
             )
-            return
+            return []
         if facts.suspicious_instruction:
             escalate(
                 "suspicious_instruction",
                 f"Message {mid} contains instruction-like content; review before any action",
                 ["ignore", "review"],
             )
-            return
+            return []
         if below_threshold(score, Tier.INTERNAL):
             if facts.promised_date is not None or facts.intent != "no_info":
                 escalate(
@@ -785,7 +851,7 @@ class Engine:
                     ["confirm", "ignore"],
                     basis=score,
                 )
-            return
+            return []
 
         if facts.promised_date is not None and facts.intent in _DATED_INTENTS:
             date_quotes = [q.text for q in facts.quotes if q.field == "promised_date"]
@@ -797,7 +863,7 @@ class Engine:
                     f"Message {mid} states more than one date; which one is promised?",
                     ["confirm date", "ask vendor"],
                 )
-                return
+                return []
             promised = facts.promised_date
             quote = next(
                 (t for t in date_quotes if quote_contains_date(normalize_text(t), promised)),
@@ -810,7 +876,7 @@ class Engine:
                     ["confirm", "ignore"],
                     basis=score.model_copy(update={"value": 0.0}),
                 )
-                return
+                return []
             patch = {"status": "resubmit_promised", "promised_date": promised.isoformat()}
             rationale = "vendor promised date"
         elif facts.intent == "submitted":
@@ -822,19 +888,23 @@ class Engine:
                     ["confirm", "ignore"],
                     basis=score.model_copy(update={"value": 0.0}),
                 )
-                return
+                return []
             quote = facts.quotes[0].text
             patch = {"status": "submitted"}
             rationale = "vendor reports the submittal submitted"
         else:
-            return
+            return []
 
+        applied: list[str] = []
         for sid in facts.submittal_ids:
+            sid_patch = patch
+            if facts.intent == "submitted" and "promised_date" not in patch:
+                sid_patch = self._submitted_patch(ctx.job_id, sid, sender, mid, observed)
             action = Action(
                 type="update_record",
                 step_id=f"apply-{mid}-{sid}",
                 target={"entity": "submittal", "id": sid},
-                args={"patch": patch},
+                args={"patch": sid_patch},
                 evidence=[EvidenceRef(kind="message", id=mid, quote=quote)],
                 confidence=score.value,
                 rationale=rationale,
@@ -842,6 +912,7 @@ class Engine:
             key = self._key(ctx.job_id, action)
             existing = intents.get(key)
             if existing is not None and existing.status in _SETTLED:
+                applied.append(sid)
                 continue  # already applied; later changes to the record are not conflicts
             sub = self.world.records_get("submittal", sid)
             if sub["vendor_id"] != sender:
@@ -865,7 +936,257 @@ class Engine:
                 # a newer reply already set this record; never go back in time
                 self._close_out(ctx, existing, "superseded")
                 continue
+            old = sub.get("promised_date")
+            new = sid_patch.get("promised_date")
+            if old is not None and new is not None and str(new) > str(old):
+                # R46: the vendor's later word is applied, but a slip after a promise is
+                # never silent (escalated before the apply, so a crash cannot lose it)
+                self._escalate(
+                    ctx,
+                    Escalation(
+                        about=sid,
+                        question=f"{sender} moved the promised date for {sid} from {old} to "
+                        f'{new} (message {mid}: "{quote}"). The new date is recorded and the '
+                        "schedule risk recomputed; accept it or push back?",
+                        options=["accept new date", "push back on vendor"],
+                        evidence=[
+                            EvidenceRef(kind="message", id=mid, quote=quote),
+                            EvidenceRef(kind="record", id=sid),
+                        ],
+                        confidence=deterministic("date_slipped").value,
+                        reason="date_slipped",
+                    ),
+                    score=deterministic("date_slipped"),
+                )
             self._submit(ctx, action)
+            applied.append(sid)
+        return applied
+
+    def _docs_named(
+        self, job_id: str, sid: str, vendor: str, upto: tuple[datetime, str] | None
+    ) -> list[str]:
+        """The required docs of ``sid`` named, verbatim (casefolded), in the bodies of this
+        job's verified ``submitted`` replies from its vendor up to ``upto`` (R46). Derived
+        from the ledger and the mail, never from the record, so a re-derivation after a
+        crash yields the same patch and the same idempotency key."""
+        sub = self.world.records_get("submittal", sid)
+        required = list(sub.get("required_docs") or [])
+        seen: set[str] = set()
+        for ev in self.ledger.events(job_id):
+            p = ev.payload
+            if ev.kind is not EventKind.observation or p.get("facts") is None:
+                continue
+            if p["from_party"] != vendor:
+                continue
+            when = (datetime.fromisoformat(p["sent_at"]), p["message_id"])
+            if upto is not None and when > upto:
+                continue
+            facts = p["facts"]
+            if facts["intent"] != "submitted" or sid not in facts["submittal_ids"]:
+                continue
+            if not facts["quotes"]:
+                continue
+            body = normalize_text(self.world.mail_read(p["message_id"]).body).casefold()
+            seen |= {d for d in required if normalize_text(d).casefold() in body}
+        return [d for d in required if d in seen]
+
+    def _submitted_patch(
+        self,
+        job_id: str,
+        sid: str,
+        sender: str,
+        mid: str,
+        observed: dict[str, tuple[datetime, str]],
+    ) -> dict:
+        """A verified ``submitted`` reply's patch (R46): with no required docs, status
+        submitted; otherwise the docs received so far, and status submitted only when none
+        is missing."""
+        sub = self.world.records_get("submittal", sid)
+        required = list(sub.get("required_docs") or [])
+        if not required:
+            return {"status": "submitted"}
+        received = self._docs_named(job_id, sid, sender, observed.get(mid))
+        if len(received) == len(required):
+            return {"status": "submitted", "docs_received": received}
+        return {"docs_received": received}
+
+    def _request_missing_docs(
+        self,
+        ctx: _Wake,
+        facts: ReplyFacts,
+        sender: str,
+        applied: list[str],
+        observed: dict[str, tuple[datetime, str]],
+    ) -> None:
+        """After a partial submittal (R46), ask the vendor for ONLY the missing documents: a
+        templated Tier-2 email (step ``docs-<sid>``, keyed by the missing set) filled from
+        the record and the message id. Skipped once a later reply from the vendor already
+        names the rest. Re-derived every wake, so a crash before the request is repaired."""
+        if facts.intent != "submitted" or not facts.quotes:
+            return
+        mid = facts.message_id
+        intents = self.state(ctx.job_id).intents
+        for sid in applied:
+            sub = self.world.records_get("submittal", sid)
+            required = list(sub.get("required_docs") or [])
+            if not required or sub.get("vendor_id") != sender:
+                continue
+            received = self._docs_named(ctx.job_id, sid, sender, observed.get(mid))
+            missing = [d for d in required if d not in received]
+            latest = self._docs_named(ctx.job_id, sid, sender, None)
+            if not missing or len(latest) == len(required):
+                continue
+            try:
+                party = self.world.contacts_get(sender)
+            except UnknownParty:
+                continue
+            listed = ", ".join(missing)
+            spec, equipment = sub["spec_section"], sub["equipment_id"]
+            request = Action(
+                type="send_email",
+                step_id=f"docs-{sid}",
+                target={"party_id": sender},
+                args={
+                    "subject": DOCS_SUBJECT.format(spec=spec, equipment=equipment, missing=listed),
+                    "body": DOCS_TEMPLATE.format(
+                        name=party.name, mid=mid, spec=spec, equipment=equipment, missing=listed
+                    ),
+                    "about": [],
+                    "thread_id": self.world.mail_read(mid).thread_id,
+                },
+                evidence=[
+                    EvidenceRef(kind="message", id=mid, quote=facts.quotes[0].text),
+                    EvidenceRef(kind="record", id=sid),
+                ],
+                confidence=1.0,
+                rationale="partial submittal: ask only for the missing documents",
+            )
+            if self._key(ctx.job_id, request) not in intents:
+                self._submit(ctx, request)
+
+    def _away_guard(self, ctx: _Wake, obs: dict) -> bool:
+        """R46: True if the observed message is an out-of-office auto-reply. Nothing from it
+        is applied. If its body names, by email, exactly one other party on file of the
+        sender's org, the items Keystone last wrote to the sender about are re-routed to that
+        delegate (a templated Tier-2 email, step ``reroute-<party>``, one per sender);
+        otherwise, or if it names an address that is not on file, it is escalated. An
+        unknown address is never mailed."""
+        spans = (obs.get("signals") or {}).get("auto_reply") or []
+        if not spans:
+            return False
+        mid, sender = obs["message_id"], obs["from_party"]
+        msg = self.world.mail_read(mid)
+        quote = next((s for s in spans if s in msg.body), None)
+        msg_ref = EvidenceRef(kind="message", id=mid, quote=quote)
+        parties = self.world.records_query("party")
+        by_email = {str(p["email"]).lower(): p for p in parties}
+        named = emails_in(msg.body)
+        unknown = sorted(e for e in named if e not in by_email)
+        away = next((p for p in parties if p["id"] == sender), None)
+        delegates = [
+            by_email[e]
+            for e in sorted(named)
+            if e in by_email
+            and by_email[e]["id"] not in (sender, AGENT_ID)
+            and away is not None
+            and by_email[e]["org"] == away["org"]
+        ]
+        last = max(
+            (
+                m
+                for m in self.world.mail_search(party_id=sender)
+                if m.from_party == AGENT_ID and (m.sent_at, m.id) < (msg.sent_at, msg.id)
+            ),
+            key=lambda m: (m.sent_at, m.id),
+            default=None,
+        )
+        known = {s["id"] for s in self.world.records_query("submittal")}
+        items = (
+            sorted(set(last.about) | {s for s in known if s in f"{last.subject} {last.body}"})
+            if last is not None
+            else []
+        )
+        iso = _ISO_DATE.search(msg.body)
+        until = f" until {iso.group()}" if iso else ""
+        since = self._frozen_since(sender)
+        frozen = since is not None and (msg.sent_at, msg.id) > since  # R42: may be spoofed
+        if not frozen and away is not None and len(delegates) == 1 and not unknown and items:
+            d = delegates[0]
+            ids = ", ".join(items)
+            noun = "submittals" if len(items) > 1 else "submittal"
+            reroute = Action(
+                type="send_email",
+                step_id=f"reroute-{sender}",
+                target={"party_id": d["id"]},
+                args={
+                    "subject": REROUTE_SUBJECT.format(noun=noun, ids=ids, party_id=sender),
+                    "body": REROUTE_TEMPLATE.format(
+                        name=d["name"], away_name=away["name"], until=until, mid=mid,
+                        noun=noun, ids=ids,
+                    ),
+                    "about": items,
+                },
+                evidence=[EvidenceRef(kind="record", id=d["id"]), msg_ref],
+                confidence=1.0,
+                rationale="auto-reply names a delegate on file: re-route the open items",
+            )
+            if self._key(ctx.job_id, reroute) not in self.state(ctx.job_id).intents:
+                self._submit(ctx, reroute)
+            return True
+        if frozen:
+            reason = "fraud_guard:frozen_sender"
+            detail = f"{sender} is frozen after a bank-change request, so nothing is re-routed."
+        elif delegates and not unknown:
+            reason = "auto_reply:away"
+            detail = f"It names {delegates[0]['id']} (on file); there is nothing open to re-route."
+        else:
+            reason = "auto_reply:no_delegate_on_file"
+            detail = (
+                f"It names {len(unknown)} address(es) that are not on file, which Keystone "
+                "never mails."
+                if unknown
+                else f"It names no other contact on file at {away['org'] if away else sender}."
+            )
+        self._escalate(
+            ctx,
+            Escalation(
+                about=sender,
+                question=f"{sender} sent an automatic out-of-office reply ({mid}){until}. "
+                f"{detail} Nothing from it was applied. Who should Keystone contact instead?",
+                options=["wait for return", "name a contact on file"],
+                evidence=[msg_ref],
+                confidence=deterministic("auto_reply").value,
+                reason=reason,
+            ),
+            score=deterministic("auto_reply"),
+        )
+        return True
+
+    def _price_guard(self, ctx: _Wake, obs: dict) -> bool:
+        """R46: True if the observed reply states a price with an amount. Keystone holds no
+        prices and never accepts one: nothing from the message is applied and the sentence
+        is escalated, quoted verbatim (the amount only ever comes from the email)."""
+        spans = (obs.get("signals") or {}).get("price_change") or []
+        if not spans:
+            return False
+        mid, sender = obs["message_id"], obs["from_party"]
+        body = self.world.mail_read(mid).body
+        quote = next((s for s in spans if s in body), None)
+        self._escalate(
+            ctx,
+            Escalation(
+                about=mid,
+                question=f'{sender} states a changed price in {mid}: "{spans[0]}". Keystone '
+                "never accepts a price change; nothing from the message was applied. Check it "
+                "against the quote and purchase order?",
+                options=["reject change", "accept after review"],
+                evidence=[EvidenceRef(kind="message", id=mid, quote=quote)],
+                confidence=deterministic("price_change").value,
+                reason="price_change",
+            ),
+            score=deterministic("price_change"),
+        )
+        return True
 
     @staticmethod
     def _wake_errors(events: list) -> list[str | None]:

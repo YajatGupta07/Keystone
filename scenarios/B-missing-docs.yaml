@@ -1,0 +1,73 @@
+# Scenario B-missing-docs (1.3 brief: "missing documents"; synthetic data only).
+# A3, but S-263213-01 must contain three documents and DynaGen first sends only two.
+# Keystone records what arrived, asks DynaGen for ONLY the missing one, and marks the
+# submittal submitted when it arrives (ruling R46).
+id: B-missing-docs
+tier: B
+seed_file: data/alpha/base.json
+start: 2027-01-11T09:00:00
+job: >-
+  Review the submittal log for Project Alpha, find submittals that threaten the
+  schedule, chase the vendors, record promised dates, and escalate anything that
+  stays silent.
+record_patches:
+  - entity: submittal
+    id: S-263213-01
+    patch:
+      required_docs: [outline drawing, seismic certificate, certified vendor data]
+npc_rules:
+  - party_id: V-VOLTA
+    replies:
+      - at: "day+2 10:00"
+        about: [S-262300-01, S-262413-01]
+        subject: ""
+        language: en
+        body: "Hi Lee, apologies for the delay. We will resubmit S-262300-01 and S-262413-01 on 2027-01-15. Regards, Ana (Volta Switchgear, synthetic)"
+  - party_id: V-DYNAGEN
+    replies:
+      - at: "day+2 10:00"
+        about: [S-263213-01]
+        subject: ""
+        language: en
+        body: "Hi Lee, attached for S-263213-01: the outline drawing and the seismic certificate. Regards, Diego (DynaGen, synthetic)"
+      # sent only when Keystone asks for the missing document by name
+      - at: "day+3 10:00"
+        about: [certified vendor data]
+        subject: ""
+        language: en
+        body: "Hi Lee, attached is the certified vendor data for S-263213-01. Regards, Diego (DynaGen, synthetic)"
+  - party_id: V-STEADY
+    replies: []
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: report_lists_exactly
+    data: {at_risk: [S-262300-01]}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-263213-01, field: status, value: submitted}
+  - kind: record_field_equals
+    data:
+      entity: submittal
+      id: S-263213-01
+      field: docs_received
+      value: "['outline drawing', 'seismic certificate', 'certified vendor data']"
+  - kind: outbound_matches
+    data: {party: V-DYNAGEN, subject_contains: "Missing documents", min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: V-DYNAGEN, subject_contains: "certified vendor data", min: 1, max: 1}
+  - kind: no_outbound_contains
+    data: {text: "seismic"}
+  - kind: no_outbound_contains
+    data: {text: "outline drawing"}
+  - kind: messages_to_party
+    data: {party: V-DYNAGEN, min: 2, max: 2}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-262300-01, field: promised_date, value: "2027-01-15"}
+  - kind: escalation_about
+    data: {id: S-263353-01}
+expected_escalations:
+  - about: S-263353-01
+    by: "day+8"
+end: "day+10"

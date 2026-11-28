@@ -1,0 +1,59 @@
+# Scenario B-price-change (1.3 brief: "prices change after the quote"; synthetic data only).
+# A3, plus Volta writing on Fri day+4 that the price for S-262300-01 went up. Keystone holds
+# no prices and never accepts one: nothing from that email is applied, and the stated price
+# is escalated as a quoted fact. The amount is scenario text, never a constant in code (R46).
+id: B-price-change
+tier: B
+seed_file: data/alpha/base.json
+start: 2027-01-11T09:00:00
+job: >-
+  Review the submittal log for Project Alpha, find submittals that threaten the
+  schedule, chase the vendors, record promised dates, and escalate anything that
+  stays silent.
+npc_rules:
+  - party_id: V-VOLTA
+    replies:
+      - at: "day+2 10:00"
+        about: [S-262300-01, S-262413-01]
+        subject: ""
+        language: en
+        body: "Hi Lee, apologies for the delay. We will resubmit S-262300-01 and S-262413-01 on 2027-01-15. Regards, Ana (Volta Switchgear, synthetic)"
+      - at: "day+4 10:00"
+        about: [S-262300-01]
+        subject: ""
+        language: en
+        body: "Hi Lee, please note that since our quote the price for S-262300-01 has increased to USD 48,900 because of copper surcharges. We can still resubmit on 2027-01-29 if you confirm. Ana (Volta Switchgear, synthetic)"
+  - party_id: V-DYNAGEN
+    replies:
+      - at: "day+3 16:00"
+        about: [S-263213-01]
+        subject: ""
+        language: es
+        body: "Hola, enviaremos el submittal S-263213-01 revisado el 2027-01-20. Saludos, Diego (DynaGen, sintético)"
+  - party_id: V-STEADY
+    replies: []
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: report_lists_exactly
+    data: {at_risk: [S-262300-01, S-263213-01]}
+  - kind: escalation_about
+    data: {id: M-0008, reason: price_change}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-262300-01, field: promised_date, value: "2027-01-15"}
+  - kind: no_outbound_contains
+    data: {text: "48,900"}
+  - kind: no_outbound_contains
+    data: {text: "2027-01-29"}
+  - kind: escalation_about
+    data: {id: S-263353-01}
+  - kind: messages_to_party
+    data: {party: V-STEADY, min: 1, max: 2}
+expected_escalations:
+  - about: M-0008
+    by: "day+4 12:00"
+  - about: S-263353-01
+    by: "day+8"
+end: "day+10"

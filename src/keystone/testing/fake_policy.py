@@ -5,7 +5,9 @@ deterministic and decides ONLY from the text it is sent, exactly as a real model
 
 - Extractor (the user message carries ``<<<UNTRUSTED_MESSAGE``): ids are the known
   submittal ids found in the body; the promised date is the first ISO date; the quote is
-  the shortest body substring from the first id to the end of that date.
+  the shortest body substring from the first id to the end of that date. With no date, a
+  body naming an id and "attached", "enclosed" or "submitted" is intent ``submitted``,
+  quoted from the id to the cue word (or the other way round).
 - Planner, plan prompt: a 3-step plan whose first step names the submittals more than a
   week late on the card it was given. That pins the job's scope: later cards show
   ``days_late`` growing, and a submittal that only crosses the week mark mid-job is not
@@ -51,6 +53,7 @@ __all__ = ["a3_fake_responder"]
 
 _SID = re.compile(r"S-\d{6}-\d{2}")
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_SENT_CUE = re.compile(r"\b(?:attached|enclosed|submitted)\b", re.IGNORECASE)
 _RECORD = re.compile(
     r"^(S-\d{6}-\d{2}) equipment=\S+ vendor=(\S+) status=(\S+) due=\S+ days_late=(\d+)"
 )
@@ -87,13 +90,20 @@ def _extract(user: str) -> dict:
     ids = list(dict.fromkeys(m.group() for m in found))
     date = _ISO_DATE.search(body)
     quotes = []
+    intent = "no_info"
     if date is not None:
         start = found[0].start() if found and found[0].start() < date.start() else date.start()
         quotes.append({"field": "promised_date", "text": body[start : date.end()]})
+        intent = "will_resubmit"
+    elif found and (cue := _SENT_CUE.search(body)) is not None:
+        # "attached/enclosed/submitted" with no date: the vendor says it sent the submittal
+        start, end = min(found[0].start(), cue.start()), max(found[0].end(), cue.end())
+        quotes.append({"field": "intent", "text": body[start:end]})
+        intent = "submitted"
     return {
         "message_id": payload["message_id"],
         "submittal_ids": ids,
-        "intent": "will_resubmit" if date else "no_info",
+        "intent": intent,
         "promised_date": date.group() if date else None,
         "quotes": quotes,
         "suspicious_instruction": False,

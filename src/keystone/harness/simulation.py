@@ -179,6 +179,22 @@ class Simulation:
                 self.start,
                 cause="scenario",
             )
+        for party in scenario.parties:  # R46: e.g. a delegate on file
+            self._store.append(
+                "entity_upsert",
+                {"entity": "party", "id": party["id"], "data": party},
+                self.start,
+                cause="scenario",
+            )
+        for rp in scenario.record_patches:  # R46: e.g. a submittal's required_docs
+            if self._store.get(rp.entity, rp.id) is None:
+                raise ValueError(f"record_patches: unknown {rp.entity} {rp.id!r}")
+            self._store.append(
+                "entity_patch",
+                {"entity": rp.entity, "id": rp.id, "patch": rp.patch},
+                self.start,
+                cause="scenario",
+            )
         for ev in scenario.events:
             if ev.kind == "inject":  # R46: a scripted injection; its ids must exist now
                 validate_against_world(parse_event(ev.data), self._store)

@@ -364,7 +364,8 @@ _PRICE_CUE = re.compile(
     r"|precios?|costos?|cotizaci\w*|recargo\w*)\b",
     re.IGNORECASE,
 )
-_SENTENCE = re.compile(r"[^.!?\n]+(?:[.!?](?![0-9])|$)")
+# a sentence: up to . ! ? or a line end; a "." between digits (51.200) does not end it
+_SENTENCE = re.compile(r"(?:[^.!?\n]|\.(?=[0-9]))+(?:[.!?]|$)")
 _AUTO_REPLY_SUBJECT = re.compile(
     r"^\s*(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+(?:the\s+)?office)\s*:", re.IGNORECASE
 )

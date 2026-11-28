@@ -1435,7 +1435,9 @@ def test_observation_records_bank_change_signals(tmp_path):
     env.engine.wake(job, "inbound")
 
     [obs] = env.events(job, EventKind.observation)
-    assert obs.payload["signals"] == {"instruction": [], "bank_change": ["bank details"]}
+    assert obs.payload["signals"] == {
+        "instruction": [], "bank_change": ["bank details"], "auto_reply": [], "price_change": []
+    }
 
 
 # An account number in a body the fraud guard does not flag (no bank-change wording), so
