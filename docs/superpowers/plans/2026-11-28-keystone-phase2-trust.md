@@ -622,6 +622,28 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
 
 ---
 
+### Tasks 14–16: approved additions from research pass 4 (Rishit, 2026-11-28)
+Ideas #1, #2 and #4 of `docs/research/research-pass-4.md`, approved for Round 1. All three change the seed, the extractor schema or the state card, so **do them before recording the A3 Groq cassette**. Suggested slot: after Task 7, before Task 11. Not cuttable without asking Rishit.
+
+**Task 14: Approval freshness guard (≈2.5 h).**
+- At `approval_requested`, the outbox stores `fresh: {digest, versions}`: `digest` = sha256 of the canonical action JSON; `versions` = the world projection version (or a content hash) of every record and message the action's evidence names, plus "latest inbound message id from the target party".
+- `Outbox.execute_approved` re-reads them before running. If any changed (e.g. the vendor replied after the chase was proposed), it does not execute: it logs `effect_failed {error: "approval_stale"}`, the engine escalates nothing, and on the next wake the planner sees the intent as stale and re-plans. A stale intent is closed out (`engine_note {key, outcome: "approval_stale"}`) so it is no reason to wake.
+- The digest is also shown by `list_approvals`.
+- Tests: `test_vendor_reply_while_awaiting_approval_voids_chase` (deliver a reply between request and approve: no send, `approval_stale`); `test_unchanged_world_executes_normally`; crash between approval and execute still sends once.
+- Ruling: approvals are bound to the world state they were asked about.
+
+**Task 15: Ball-in-court-aware chasing (≈2.5 h).**
+- Seed: submittals gain `ball_in_court` (party id, default the vendor), `revision` (int, default 0) and `bic_since` (date). One A3 item gets a variant scenario `A3b-ball-in-court.yaml` where a late item has sat with the architect (`P-ARCH` or the seed's reviewer party) for 11 days.
+- The state card's RECORDS line shows `bic=<party>`. The gate blocks a `send_email` to a vendor about a submittal whose `ball_in_court` is not that vendor (`gate:ball_not_in_court`), and the prompt says to nudge the holder instead (an internal party: still Tier 2 email) or escalate to the PM.
+- `ball_in_court`, `revision`, `bic_since` are engine-owned (never in `_LLM_PATCHABLE`). A verified `submitted` reply moves `ball_in_court` to the reviewer.
+- Tests: gate block; A3b checkpoints (`messages_to_party` vendor max 0 for that item, a nudge or escalation exists); A3 unchanged.
+
+**Task 16: Commitment-strength grading (≈1.5 h).**
+- `ReplyFacts` gains `commitment: Literal["firm", "tentative", "conditional"] | None` with its own quote (`quotes[field="commitment"]`), verified verbatim like the date.
+- A deterministic lexicon backs it: tentative ("targeting", "should", "hope", "aim", "tentatively", "estimate"), conditional ("subject to", "pending", "once", "if", "provided that"). The model's tag can only add caution: if the lexicon finds a hedge in the date's quote, the commitment is at least tentative.
+- A tentative or conditional date is applied (it is still the vendor's word) but flagged `promised_firm=false` (engine-owned); CPM treats it as `basis="no_vendor_date"` for at-risk purposes, and the engine schedules a re-confirm wait (2 business days before the date).
+- Tests: lexicon; "we are targeting 2027-01-15" → tentative, stays at risk; firm reply clears risk; model says firm but quote says "should" → tentative.
+
 ## Sequencing, estimates and cut line
 - **Order:** 1 → 2 → 3 → 4 → 5 → 6 → 7 → 11 (explain + refusals) → 9 → 10 → 8 → 11 (policy tools) → 12 → 13.
   - Tasks 6 and 7 depend only on Task 1 and can swap.
