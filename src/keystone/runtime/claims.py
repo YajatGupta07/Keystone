@@ -209,14 +209,17 @@ _CARD_FIELDS = {
     "promised_date": "promised_date",
 }
 _CARD_PAIR = re.compile(r"(\w+)=(\S+)")
+_CARD_ID = re.compile(r"(?<![\w-])S-\d{6}-\d{2}(?![\w-])")  # submittal ids
 
 
 def card_quote_matches(quote: str, record_id: str, data: dict) -> bool:
-    """True if ``quote`` is (part of) the card line for this record: it names the record
-    id, states at least one checked field, and every checked field it states equals the
-    record's value (``none`` for an empty value). A wrong value on any field fails."""
-    if not re.search(rf"(?<![\w-]){re.escape(record_id)}(?![\w-])", quote):
-        return False
+    """True if ``quote`` is (part of) the card line for this record: it names no OTHER
+    record id, states at least one checked field, and every checked field it states equals
+    the record's value (``none`` for an empty value). A wrong value on any field fails.
+    The ref already names the record, so the quote need not repeat its id."""
+    for other in _CARD_ID.findall(quote):
+        if other != record_id:
+            return False
     checked = 0
     for key, value in _CARD_PAIR.findall(quote):
         field = _CARD_FIELDS.get(key)
@@ -224,7 +227,7 @@ def card_quote_matches(quote: str, record_id: str, data: dict) -> bool:
             continue
         actual = data.get(field)
         expected = "none" if actual in (None, "") else str(actual)
-        if value != expected:
+        if value.rstrip(".,;)") != expected:
             return False
         checked += 1
     return checked > 0

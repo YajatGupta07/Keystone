@@ -126,6 +126,7 @@ def test_record_quote_in_card_format_resolves(ctx):
             "days_late=21 promised_date=2027-01-15")
     assert resolver.resolves(rec("S-262300-01", quote=line))
     assert resolver.resolves(rec("S-262300-01", quote="S-262300-01 vendor=V-VOLTA"))
+    assert resolver.resolves(rec("S-262300-01", quote="vendor=V-VOLTA"))  # 2nd live run
 
 
 def test_record_quote_in_card_format_with_wrong_value_fails(ctx):
