@@ -39,6 +39,14 @@ died. Engine bookkeeping fold ignores is logged as ``engine_note`` (ruling R38;
 which wait for a human; it also retries an hour after a wake that died), and
 ``{key, outcome}`` when an unfinished engine update is abandoned as superseded or
 conflicting (so it is no reason to wake).
+
+Confidence is computed, never taken from the model alone (``runtime/confidence.py``,
+ruling R40). A reply's extraction score is computed once, when it is observed, and stored
+in its ``observation``; every later re-derivation reads it back, so an old reply never
+decays below its threshold after it was applied. A planner action is scored against its
+evidence and escalated as ``low_confidence`` below its tier's threshold. Each computed
+score is logged once as ``engine_note {confidence}``, and an escalation raised by a rule
+in code carries ``deterministic(<reason>)`` with its signals.
 """
 
 from __future__ import annotations
@@ -53,8 +61,15 @@ from keystone.harness.clock import VirtualClock
 from keystone.harness.faults import ToolUnavailable
 from keystone.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable
 from keystone.runtime.claims import ClaimCheckResult, EvidenceResolver, check_report
+from keystone.runtime.confidence import (
+    ConfidenceScore,
+    below_threshold,
+    deterministic,
+    score_action,
+    score_extraction,
+)
 from keystone.runtime.decisions import Action, Escalation, EvidenceRef, Report
-from keystone.runtime.gate import Gate, idempotency_key
+from keystone.runtime.gate import TIER_BY_ACTION, Gate, Tier, idempotency_key
 from keystone.runtime.ledger import EventKind, Ledger
 from keystone.runtime.outbox import Outbox, Outcome
 from keystone.runtime.planner import build_state_card, decide, plan_job
@@ -72,7 +87,6 @@ from keystone.world.service import AGENT_ID, WorldService
 
 __all__ = ["Engine", "WakeResult"]
 
-MIN_CONFIDENCE = 0.5
 RETRY_AFTER = timedelta(hours=1)
 WAKE_DIED = "died"  # wake outcome: no wake_end and no wake_error (ruling R24a)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -179,7 +193,13 @@ class Engine:
             raised = {(e.about, e.reason) for e in self.state(job_id).escalations}
             if (esc.about, esc.reason) not in raised:
                 self.ledger.append(
-                    job_id, EventKind.escalation, {"escalation": esc.model_dump(mode="json")}, now
+                    job_id,
+                    EventKind.escalation,
+                    {
+                        "escalation": esc.model_dump(mode="json"),
+                        "confidence_signals": deterministic(esc.reason).signals,
+                    },
+                    now,
                 )
         return outcome
 
@@ -272,10 +292,11 @@ class Engine:
                     about="planner",
                     question="The planner model returned invalid output; please review",
                     options=["retry", "take over"],
-                    confidence=1.0,
+                    confidence=deterministic("llm_output_invalid").value,
                     reason="llm_output_invalid",
                 ),
                 dedupe=False,  # each failure must re-block the job (fold status rule)
+                score=deterministic("llm_output_invalid"),
             )
             self._mark_wake_error(ctx, "llm_output_invalid")
             return
@@ -324,11 +345,14 @@ class Engine:
                         "please review the message",
                         options=["retry", "take over"],
                         evidence=[EvidenceRef(kind="message", id=msg.id)],
-                        confidence=1.0,
+                        confidence=deterministic("llm_output_invalid").value,
                         reason="llm_output_invalid",
                     ),
+                    score=deterministic("llm_output_invalid"),
                 )
                 continue
+            # scored once, now: later wakes re-derive from this, never re-score (R40)
+            score = score_extraction(facts, msg.body, msg.sent_at, ctx.now)
             self._append(
                 ctx,
                 EventKind.observation,
@@ -338,8 +362,12 @@ class Engine:
                     "from_party": msg.from_party,
                     "sent_at": msg.sent_at.isoformat(),
                     "facts": facts.model_dump(mode="json"),
+                    "confidence": score.model_dump(mode="json"),
                     "llm": [asdict(record)],
                 },
+            )
+            self._note_confidence(
+                ctx, f"observe-{msg.id}", None, score, facts.confidence, message_id=msg.id
             )
             ctx.seen_messages.add(msg.id)
             new_facts.append(facts)
@@ -361,18 +389,20 @@ class Engine:
             if ev.job_id == ctx.job_id and p.get("facts") is not None:
                 mine.append(p)
         for p in mine:
-            self._apply_one(
-                ctx,
-                ReplyFacts.model_validate(p["facts"]),
-                p["from_party"],
-                observed,
-                apply_keys,
-            )
+            facts = ReplyFacts.model_validate(p["facts"])
+            if p.get("confidence") is not None:
+                score = ConfidenceScore.model_validate(p["confidence"])
+            else:  # observed before R40: score as of its sending, never a moving now
+                sent_at = datetime.fromisoformat(p["sent_at"])
+                body = self.world.mail_read(p["message_id"]).body
+                score = score_extraction(facts, body, sent_at, sent_at)
+            self._apply_one(ctx, facts, score, p["from_party"], observed, apply_keys)
 
     def _apply_one(
         self,
         ctx: _Wake,
         facts: ReplyFacts,
+        score: ConfidenceScore,
         sender: str,
         observed: dict[str, tuple[datetime, str]],
         apply_keys: set[str],
@@ -380,7 +410,14 @@ class Engine:
         mid = facts.message_id
         msg_ref = EvidenceRef(kind="message", id=mid)
 
-        def escalate(reason: str, question: str, options: list[str]) -> None:
+        def escalate(
+            reason: str,
+            question: str,
+            options: list[str],
+            basis: ConfidenceScore | None = None,
+        ) -> None:
+            # a rule's verdict is certain; a low score is escalated with 1 - its value
+            conf = deterministic(reason) if basis is None else basis
             self._escalate(
                 ctx,
                 Escalation(
@@ -388,11 +425,18 @@ class Engine:
                     question=question,
                     options=options,
                     evidence=[msg_ref],
-                    confidence=1.0,
+                    confidence=conf.value if basis is None else round(1 - basis.value, 3),
                     reason=reason,
                 ),
+                score=conf,
             )
 
+        intents = self.state(ctx.job_id).intents
+        settled_steps = {i.action.step_id for i in intents.values() if i.status in _SETTLED}
+        if facts.submittal_ids and all(
+            f"apply-{mid}-{sid}" in settled_steps for sid in facts.submittal_ids
+        ):
+            return  # already applied: settled before any scoring is looked at
         if facts.suspicious_instruction:
             escalate(
                 "suspicious_instruction",
@@ -400,12 +444,13 @@ class Engine:
                 ["ignore", "review"],
             )
             return
-        if facts.confidence < MIN_CONFIDENCE:
+        if below_threshold(score, Tier.INTERNAL):
             if facts.promised_date is not None or facts.intent != "no_info":
                 escalate(
                     "low_confidence_extraction",
                     f"Facts extracted from {mid} are low confidence; please confirm them",
                     ["confirm", "ignore"],
+                    basis=score,
                 )
             return
 
@@ -430,6 +475,7 @@ class Engine:
                     "low_confidence_extraction",
                     f"The promised date in {mid} has no verified quote; please confirm it",
                     ["confirm", "ignore"],
+                    basis=score.model_copy(update={"value": 0.0}),
                 )
                 return
             patch = {"status": "resubmit_promised", "promised_date": promised.isoformat()}
@@ -441,6 +487,7 @@ class Engine:
                     f"{mid} reportedly says a submittal was submitted, but no quote could be "
                     "verified; please confirm it",
                     ["confirm", "ignore"],
+                    basis=score.model_copy(update={"value": 0.0}),
                 )
                 return
             quote = facts.quotes[0].text
@@ -449,7 +496,6 @@ class Engine:
         else:
             return
 
-        intents = self.state(ctx.job_id).intents
         for sid in facts.submittal_ids:
             action = Action(
                 type="update_record",
@@ -457,7 +503,7 @@ class Engine:
                 target={"entity": "submittal", "id": sid},
                 args={"patch": patch},
                 evidence=[EvidenceRef(kind="message", id=mid, quote=quote)],
-                confidence=facts.confidence,
+                confidence=score.value,
                 rationale=rationale,
             )
             key = self._key(ctx.job_id, action)
@@ -606,13 +652,37 @@ class Engine:
             ):
                 self._block(ctx, action, "engine_owned_field")
                 return
-            resolver = EvidenceResolver(
-                self.world, self.ledger, ctx.job_id, self._all_computation_ids()
+        resolver = EvidenceResolver(
+            self.world, self.ledger, ctx.job_id, self._all_computation_ids()
+        )
+        if action.type == "update_record" and not all(
+            resolver.resolves(e) for e in action.evidence
+        ):
+            self._block(ctx, action, "unresolved_evidence")
+            return
+        if not action.evidence:  # the gate blocks it as no_evidence (Tier >= 1)
+            self._submit(ctx, action)
+            return
+        score = score_action(action, resolver)
+        key = self._key(ctx.job_id, action)
+        self._note_confidence(ctx, action.step_id, key, score, action.confidence)
+        if below_threshold(score, TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)):
+            self._escalate(
+                ctx,
+                Escalation(
+                    about=self._about(action),
+                    question=f"Proposed {action.type} (step {action.step_id}) has computed "
+                    f"confidence {score.value:.2f}, below its tier's threshold; approve, "
+                    "revise or cancel it?",
+                    options=["revise", "cancel"],
+                    evidence=action.evidence,
+                    confidence=round(1 - score.value, 3),
+                    reason="low_confidence",
+                ),
+                score=score,
             )
-            if not all(resolver.resolves(e) for e in action.evidence):
-                self._block(ctx, action, "unresolved_evidence")
-                return
-        self._submit(ctx, action)
+            return
+        self._submit(ctx, action.model_copy(update={"confidence": score.value}))
 
     def _resubmit_latest_decision(self, ctx: _Wake) -> None:
         """Finish the latest decision iff it was made after the most recent FINISHED wake
@@ -669,7 +739,7 @@ class Engine:
             "revise or cancel it?",
             options=["revise", "cancel"],
             evidence=action.evidence,
-            confidence=1.0,
+            confidence=deterministic("effect_failed").value,
             reason="effect_failed",
         )
 
@@ -682,9 +752,10 @@ class Engine:
                 f"by the gate: {reason}. Revise or cancel it?",
                 options=["revise", "cancel"],
                 evidence=action.evidence,
-                confidence=1.0,
+                confidence=deterministic(f"gate:{reason}").value,
                 reason=f"gate:{reason}",
             ),
+            score=deterministic(f"gate:{reason}"),
         )
 
     def _submit(self, ctx: _Wake, action: Action) -> None:
@@ -697,7 +768,9 @@ class Engine:
         if outcome.status == "executed":
             ctx.executed.append(outcome.key)
         elif _is_permanent_failure(outcome):
-            self._escalate(ctx, self._failure_escalation(action, outcome))
+            self._escalate(
+                ctx, self._failure_escalation(action, outcome), score=deterministic("effect_failed")
+            )
 
     def _retry_outage_failures(self, ctx: _Wake) -> None:
         """Re-run intents whose last failure was a tool outage (after reconcile, so safe).
@@ -749,12 +822,50 @@ class Engine:
     def _append(self, ctx: _Wake, kind: EventKind, payload: dict) -> int:
         return self.ledger.append(ctx.job_id, kind, payload, ctx.now)
 
-    def _escalate(self, ctx: _Wake, esc: Escalation, dedupe: bool = True) -> None:
+    def _escalate(
+        self,
+        ctx: _Wake,
+        esc: Escalation,
+        dedupe: bool = True,
+        score: ConfidenceScore | None = None,
+    ) -> None:
+        """Append an escalation once per (about, reason). ``score`` is the computed or
+        deterministic confidence behind it; its signals are logged with it (fold ignores
+        the extra key). Planner-proposed escalations carry none."""
         if dedupe and (esc.about, esc.reason) in ctx.raised:
             return
-        self._append(ctx, EventKind.escalation, {"escalation": esc.model_dump(mode="json")})
+        payload: dict = {"escalation": esc.model_dump(mode="json")}
+        if score is not None:
+            payload["confidence_signals"] = score.signals
+        self._append(ctx, EventKind.escalation, payload)
         ctx.raised.add((esc.about, esc.reason))
         ctx.escalations += 1
+
+    def _note_confidence(
+        self,
+        ctx: _Wake,
+        step_id: str,
+        key: str | None,
+        score: ConfidenceScore,
+        model_confidence: float,
+        **extra: str,
+    ) -> None:
+        """Log a computed score as ``engine_note {confidence}``, once per step and key (a
+        replayed decision or a re-derived observation is not logged again)."""
+        for ev in self.ledger.events(ctx.job_id):
+            c = ev.payload.get("confidence") if ev.kind is EventKind.engine_note else None
+            if c is not None and c.get("step_id") == step_id and c.get("key") == key:
+                return
+        note = {
+            "step_id": step_id,
+            "key": key,
+            "value": score.value,
+            "basis": score.basis,
+            "signals": score.signals,
+            "model_confidence": model_confidence,
+            **extra,
+        }
+        self._append(ctx, EventKind.engine_note, {"confidence": note})
 
     def _result(self, job_id: str, ctx: _Wake | None, error: str | None = None) -> WakeResult:
         state = self.state(job_id)

@@ -1222,3 +1222,138 @@ def test_submitted_claim_needs_a_verified_quote(tmp_path):
     reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
     assert reasons == [(m1.id, "low_confidence_extraction")]
     assert env.submittal("S-262413-01")["status"] == "submitted"
+
+
+# ---- Phase 2 Task 3: computed confidence (ruling R40) ----------------------------
+
+
+def confidence_notes(env, job):
+    return [
+        e.payload["confidence"]
+        for e in env.events(job, EventKind.engine_note)
+        if "confidence" in e.payload
+    ]
+
+
+def test_engine_apply_confidence_is_computed_not_hardcoded(tmp_path):
+    from keystone.runtime.confidence import score_extraction
+    from keystone.specialists.extract import ReplyFacts
+
+    body = "We will resubmit S-262413-01 on 2027-01-15 (and the switchboard one too)."
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    msg = env.deliver("V-VOLTA", body)
+
+    env.engine.wake(job, "inbound")
+
+    obs = env.events(job, EventKind.observation)[0].payload
+    expected = score_extraction(
+        ReplyFacts.model_validate(obs["facts"]), body, msg.sent_at, T0
+    ).value
+    assert expected == pytest.approx(0.72) and expected < 1
+    assert obs["confidence"]["value"] == expected
+    applies = [
+        i for i in env.engine.state(job).intents.values() if i.action.step_id.startswith("apply-")
+    ]
+    assert len(applies) == 2
+    assert all(i.action.confidence == expected for i in applies)
+    notes = confidence_notes(env, job)
+    assert len(notes) == 1
+    assert notes[0]["value"] == expected and notes[0]["basis"] == "extraction"
+    assert notes[0]["signals"]["ids_verbatim"] == 0.8
+    assert notes[0]["model_confidence"] == 0.9
+
+
+def test_old_applied_reply_is_not_rescored_weeks_later(tmp_path):
+    """Review amendment: the score is fixed at observe time, so re-deriving an old reply
+    on a much later wake neither escalates it as stale nor logs its score again."""
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY)
+    env.engine.wake(job, "inbound")
+    env.clock.advance_to(T0 + timedelta(days=30))
+
+    result = env.engine.wake(job, "timer")
+
+    assert result.escalations == 0
+    assert env.engine.state(job).escalations == []
+    assert len(confidence_notes(env, job)) == 1
+
+
+def test_stale_reply_observed_late_escalates_low_confidence(tmp_path):
+    facts = {**VOLTA_FACTS, "confidence": 0.9}
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    msg = env.deliver("V-VOLTA", VOLTA_BODY, at=T0 - timedelta(days=17))
+
+    result = env.engine.wake(job, "inbound")
+
+    assert result.executed == []
+    [esc] = env.engine.state(job).escalations
+    assert (esc.about, esc.reason) == (msg.id, "low_confidence_extraction")
+    assert esc.confidence == pytest.approx(round(1 - 0.45, 3))
+
+
+def test_low_confidence_tier2_action_escalates(tmp_path):
+    def unsure_chase(card):
+        out = chase_late(card)
+        out["actions"] = [{**a, "confidence": 0.7} for a in out["actions"][:1]]
+        return out
+
+    env = Env(tmp_path, planner(unsure_chase))
+    job = env.engine.start_job(GOAL)
+
+    result = env.engine.wake(job, "start")
+
+    state = env.engine.state(job)
+    assert state.intents == {} and result.awaiting == [] and env.outbound() == []
+    [esc] = state.escalations
+    assert esc.reason == "low_confidence"
+    assert esc.about.startswith("V-")
+    assert esc.confidence == pytest.approx(0.3)
+    assert esc.evidence and esc.evidence[0].kind == "record"
+    [note] = confidence_notes(env, job)
+    assert note["basis"] == "planner" and note["value"] == pytest.approx(0.7)
+    assert note["step_id"].startswith("chase-") and note["key"]
+
+
+def test_tier2_action_above_threshold_carries_computed_confidence(tmp_path):
+    env = Env(tmp_path, planner(chase_late))
+    job = env.engine.start_job(GOAL)
+
+    env.engine.wake(job, "start")
+    env.engine.wake(job, "timer")  # the same decision is not replayed, nor re-scored
+
+    intents = list(env.engine.state(job).intents.values())
+    assert len(intents) == 4 and all(i.action.confidence == 0.9 for i in intents)
+    notes = confidence_notes(env, job)
+    assert sorted(n["key"] for n in notes) == sorted(i.key for i in intents)
+
+
+def test_tier1_threshold_lower_than_tier2(tmp_path):
+    def notes(card):
+        act = update("note-1", "S-262300-01", {"notes": "vendor called"},
+                     [{"kind": "record", "id": "S-262300-01"}])
+        return {"actions": [{**act, "confidence": 0.65}]}
+
+    env = Env(tmp_path, planner(notes))
+    job = env.engine.start_job(GOAL)
+
+    result = env.engine.wake(job, "start")
+
+    assert len(result.executed) == 1
+    assert env.submittal("S-262300-01")["notes"] == "vendor called"
+    assert env.engine.state(job).escalations == []
+
+
+def test_rule_escalations_carry_deterministic_signals(tmp_path):
+    facts = {**VOLTA_FACTS, "suspicious_instruction": True}
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY)
+
+    env.engine.wake(job, "inbound")
+
+    [ev] = env.events(job, EventKind.escalation)
+    assert ev.payload["escalation"]["confidence"] == 1.0
+    assert ev.payload["confidence_signals"] == {"rule:suspicious_instruction": 1.0}

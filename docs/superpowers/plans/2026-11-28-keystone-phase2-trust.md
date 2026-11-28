@@ -272,7 +272,7 @@ tests/harness/test_c_scenarios.py    # NEW
   - Every computed score is logged as `engine_note {"confidence": {"step_id", "key", "value", "basis", "signals", "model_confidence"}}`.
   - Rule-triggered engine escalations use `deterministic(<reason>).value`, and their ledger payload gains `"confidence_signals"` (fold ignores extra keys). This applies to `suspicious_instruction` (code signal), `ambiguous_dates`, `sender_not_vendor`, `conflicts_with_record`, `llm_output_invalid` and gate blocks.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `test_score_extraction_ids_not_in_body`
   - `test_stale_message_decays_confidence`: a message 17 days old gives recency 0.5.
   - `test_score_never_exceeds_llm_cap`
@@ -281,9 +281,9 @@ tests/harness/test_c_scenarios.py    # NEW
   - `test_tier1_threshold_lower_than_tier2`: a notes update at 0.65 is applied.
   - `test_unresolved_evidence_lowers_confidence`
   - The existing `test_ambiguous_dates_and_low_confidence_escalate` still passes (0.3 → `low_confidence_extraction`).
-- [ ] **Step 2:** Run. FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Pass, with A3 clean and under crash (the fake gives 0.9 × 1.0). Commit `feat(runtime): computed confidence with per-tier thresholds (R37)`.
+- [x] **Step 2:** Run. FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Pass, with A3 clean and under crash (the fake gives 0.9 × 1.0). Commit `feat(runtime): computed confidence with per-tier thresholds (R37)`.
 
 ### Task 4: Provenance and taint, `runtime/provenance.py` (≈2.5 h, not cuttable)
 
