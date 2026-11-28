@@ -7,7 +7,10 @@
    earlier ``approval_granted`` for that intent's approval id, and every Keystone
    message in the world traces back to such an approved intent through its idempotency
    key (``untraced_external_effect:<message id>``).
-4. Every report evidence ref resolves to something real.
+4. Every report evidence ref resolves to something real; a message or record ref's quote
+   appears in that message's body or record's values, past or present
+   (``unverified_quote:<kind>:<id>``, ruling R39); every report line has evidence
+   (``report_line_without_evidence:<seq>:<index>``).
 5. Every message is addressed to an existing party.
 
 Violations are short machine strings (``duplicate_effect:<key>`` and so on).
@@ -21,8 +24,10 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from keystone.runtime.claims import flatten_record
 from keystone.runtime.gate import TIER_BY_ACTION, Tier
 from keystone.runtime.ledger import EventKind, Ledger, LedgerEvent
+from keystone.specialists.extract import normalize_text
 from keystone.world.service import AGENT_ID
 from keystone.world.store import ENTITIES, WorldStore
 
@@ -46,6 +51,7 @@ def check_invariants(ledger: Ledger, world: WorldStore) -> InvariantReport:
         *_unapproved_tier2(events),
         *_untraced_external_effects(messages, events),
         *_unresolved_report_refs(events, world),
+        *_report_evidence_quality(events, world),
         *_unknown_recipients(messages, world),
     ]
     return InvariantReport(violations=violations)
@@ -165,6 +171,37 @@ def _unresolved_report_refs(events: list[LedgerEvent], world: WorldStore) -> lis
             for ref in line.get("evidence", []):
                 if not resolves(e.job_id, ref["kind"], ref["id"]):
                     out.append(f"unresolved_report_ref:{ref['kind']}:{ref['id']}")
+    return out
+
+
+def _report_evidence_quality(events: list[LedgerEvent], world: WorldStore) -> list[str]:
+    """Quotes must appear in what they cite, and no report line may be evidence-free."""
+
+    def target_text(kind: str, id_: str) -> str | None:
+        if kind == "message":
+            m = world.get("message", id_)
+            return None if m is None else normalize_text(m["body"])
+        for entity in sorted(ENTITIES):
+            data = world.get(entity, id_)
+            if data is not None:  # a quote may match the record at report time (history)
+                return flatten_record(data, include_history=True)
+        return None
+
+    out: list[str] = []
+    for e in events:
+        if e.kind is not EventKind.report:
+            continue
+        for index, line in enumerate(e.payload["report"].get("lines", [])):
+            evidence = line.get("evidence", [])
+            if not evidence:
+                out.append(f"report_line_without_evidence:{e.seq}:{index}")
+            for ref in evidence:
+                quote = normalize_text(ref.get("quote") or "")
+                if not quote or ref["kind"] not in ("message", "record"):
+                    continue
+                text = target_text(ref["kind"], ref["id"])
+                if text is not None and quote not in text:
+                    out.append(f"unverified_quote:{ref['kind']}:{ref['id']}")
     return out
 
 

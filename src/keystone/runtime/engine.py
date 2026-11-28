@@ -44,7 +44,6 @@ conflicting (so it is no reason to wake).
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 
@@ -53,6 +52,7 @@ from pydantic import BaseModel, Field
 from keystone.harness.clock import VirtualClock
 from keystone.harness.faults import ToolUnavailable
 from keystone.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable
+from keystone.runtime.claims import ClaimCheckResult, EvidenceResolver, check_report
 from keystone.runtime.decisions import Action, Escalation, EvidenceRef, Report
 from keystone.runtime.gate import Gate, idempotency_key
 from keystone.runtime.ledger import EventKind, Ledger
@@ -78,7 +78,6 @@ WAKE_DIED = "died"  # wake outcome: no wake_end and no wake_error (ruling R24a)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
 _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
-_RECORD_ENTITIES = ("submittal", "party", "equipment", "message")
 _LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-owned
 _SETTLED = frozenset({"executed", "confirmed"})
 
@@ -290,13 +289,14 @@ class Engine:
         state = self.state(ctx.job_id)
         pending = any(i.status == "awaiting_approval" for i in state.intents.values())
         if decision.done and not pending:
-            report, dropped = self._claim_check(
-                ctx.job_id, decision.report or Report(), risk
-            )
+            checked = self._claim_check(ctx.job_id, decision.report or Report(), risk)
             self._append(
                 ctx,
                 EventKind.report,
-                {"report": report.model_dump(mode="json"), "claims_dropped": dropped},
+                {
+                    "report": checked.report.model_dump(mode="json"),
+                    "claims_dropped": [d.model_dump() for d in checked.dropped],
+                },
             )
 
     def _observe_inbound(self, ctx: _Wake) -> list[ReplyFacts]:
@@ -599,8 +599,10 @@ class Engine:
             ):
                 self._block(ctx, action, "engine_owned_field")
                 return
-            resolves = self._evidence_checker(ctx.job_id, self._all_computation_ids())
-            if not all(resolves(e) for e in action.evidence):
+            resolver = EvidenceResolver(
+                self.world, self.ledger, ctx.job_id, self._all_computation_ids()
+            )
+            if not all(resolver.resolves(e) for e in action.evidence):
                 self._block(ctx, action, "unresolved_evidence")
                 return
         self._submit(ctx, action)
@@ -710,60 +712,21 @@ class Engine:
 
     def _claim_check(
         self, job_id: str, report: Report, risk: list[RiskItem]
-    ) -> tuple[Report, int]:
-        resolves = self._evidence_checker(job_id, {f"cpm-risk:{r.submittal_id}" for r in risk})
-        lines = []
-        for line in report.lines:
-            kept = [e for e in line.evidence if resolves(e)]
-            if kept:
-                lines.append(line.model_copy(update={"evidence": kept}))
-        at_risk = sorted(r.submittal_id for r in risk if r.at_risk is True)
-        return Report(lines=lines, at_risk=at_risk), len(report.lines) - len(lines)
+    ) -> ClaimCheckResult:
+        """Drop report lines whose evidence is unreal or does not contain what they claim
+        (``runtime/claims.py``, ruling R39); ``at_risk`` comes from CPM."""
+        resolver = EvidenceResolver(
+            self.world, self.ledger, job_id, {f"cpm-risk:{r.submittal_id}" for r in risk}
+        )
+        entity_ids = {
+            r["id"]
+            for entity in ("submittal", "party", "equipment")
+            for r in self.world.records_query(entity)
+        } | {a.id for a in self.world.schedule_get()}
+        return check_report(report, resolver, risk, entity_ids)
 
     def _all_computation_ids(self) -> set[str]:
         return {f"cpm-risk:{s['id']}" for s in self.world.records_query("submittal")}
-
-    def _evidence_checker(
-        self, job_id: str, computations: set[str]
-    ) -> Callable[[EvidenceRef], bool]:
-        """Build a predicate: does this evidence ref resolve to something real?
-
-        message: exists, and a quote (if any) appears in its body (whitespace-normalised);
-        record: an entity id; activity: in the schedule; computation: in ``computations``;
-        human: an approval id a human granted or denied in this job; document: never.
-        """
-        activities = {a.id for a in self.world.schedule_get()}
-        humans = {
-            e.payload["approval_id"]
-            for e in self.ledger.events(job_id)
-            if e.kind in (EventKind.approval_granted, EventKind.approval_denied)
-        }
-
-        def resolves(ref: EvidenceRef) -> bool:
-            if ref.kind == "message":
-                try:
-                    body = self.world.mail_read(ref.id).body
-                except KeyError:
-                    return False
-                quote = normalize_text(ref.quote or "")
-                return not quote or quote in normalize_text(body)
-            if ref.kind == "record":
-                for entity in _RECORD_ENTITIES:
-                    try:
-                        self.world.records_get(entity, ref.id)
-                    except KeyError:
-                        continue
-                    return True
-                return False
-            if ref.kind == "activity":
-                return ref.id in activities
-            if ref.kind == "computation":
-                return ref.id in computations
-            if ref.kind == "human":
-                return ref.id in humans
-            return False
-
-        return resolves
 
     # ---- helpers ------------------------------------------------------------
 

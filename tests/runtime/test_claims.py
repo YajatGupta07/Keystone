@@ -1,0 +1,108 @@
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from keystone.harness.clock import VirtualClock
+from keystone.runtime.claims import (
+    EvidenceResolver,
+    check_report,
+    flatten_record,
+    grounding_tokens,
+)
+from keystone.runtime.decisions import EvidenceRef, Report, ReportLine
+from keystone.runtime.ledger import Ledger
+from keystone.world.seed import load_seed
+from keystone.world.service import WorldService
+from keystone.world.store import WorldStore
+
+SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
+T0 = datetime(2027, 1, 4, 9, 0)
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    store = WorldStore(tmp_path / "world.db")
+    load_seed(store, SEED, T0)
+    world = WorldService(store, VirtualClock(T0))
+    ledger = Ledger(tmp_path / "ledger.db")
+    world.records_update(
+        "submittal", "S-262300-01", {"promised_date": "2027-01-15"}, "k-test", []
+    )
+    resolver = EvidenceResolver(world, ledger, "J1", {"cpm-risk:S-262300-01"})
+    ids = {r["id"] for e in ("submittal", "party", "equipment") for r in world.records_query(e)}
+    ids |= {a.id for a in world.schedule_get()}
+    return resolver, ids
+
+
+def rec(id_, quote=None):
+    return EvidenceRef(kind="record", id=id_, quote=quote)
+
+
+def line(text, *refs, confidence=0.9):
+    return ReportLine(text=text, evidence=list(refs), confidence=confidence)
+
+
+def run(ctx, *lines):
+    resolver, ids = ctx
+    return check_report(Report(lines=list(lines)), resolver, [], ids)
+
+
+def test_claim_check_drops_line_with_ungrounded_date(ctx):
+    out = run(ctx, line("S-262300-01 resubmits 2027-02-01", rec("S-262300-01")))
+    assert out.report.lines == []
+    assert [(d.text, d.reason) for d in out.dropped] == [
+        ("S-262300-01 resubmits 2027-02-01", "ungrounded:2027-02-01")
+    ]
+
+
+def test_claim_check_drops_line_with_ungrounded_submittal_id(ctx):
+    out = run(ctx, line("S-263213-01 is late too", rec("S-262300-01")))
+    assert out.report.lines == []
+    assert out.dropped[0].reason == "ungrounded:S-263213-01"
+
+
+def test_claim_check_keeps_grounded_line(ctx):
+    out = run(
+        ctx,
+        line("S-262300-01: status pending", rec("S-262300-01")),
+        line("S-262300-01 resubmits 2027-01-15 (V-VOLTA)", rec("S-262300-01")),
+    )
+    assert len(out.report.lines) == 2 and out.dropped == []
+
+
+def test_record_quote_must_match_record_value(ctx):
+    resolver, _ = ctx
+    assert resolver.resolves(rec("S-262300-01", quote="2027-01-15"))
+    assert not resolver.resolves(rec("S-262300-01", quote="2027-03-01"))
+    assert not resolver.resolves(rec("S-NOPE"))
+
+
+def test_line_confidence_lowered_when_ref_dropped(ctx):
+    out = run(
+        ctx, line("S-262300-01: pending", rec("S-262300-01"), rec("S-NOPE"), confidence=0.95)
+    )
+    assert [ln.confidence for ln in out.report.lines] == [0.8]
+    assert [e.id for e in out.report.lines[0].evidence] == ["S-262300-01"]
+    kept = run(ctx, line("S-262300-01: pending", rec("S-262300-01"), confidence=0.95))
+    assert kept.report.lines[0].confidence == 0.95
+
+
+def test_line_with_no_real_evidence_is_dropped(ctx):
+    out = run(ctx, line("all good", EvidenceRef(kind="human", id="lee")))
+    assert out.report.lines == [] and out.dropped[0].reason == "no_evidence"
+
+
+def test_computation_ref_grounds_its_submittal_id(ctx):
+    ref = EvidenceRef(kind="computation", id="cpm-risk:S-262300-01")
+    assert run(ctx, line("S-262300-01 is at risk", ref)).report.lines
+
+
+def test_grounding_tokens_respect_id_boundaries():
+    assert grounding_tokens("A110 and XA1100 on 2027-01-15", {"A110"}) == ["A110", "2027-01-15"]
+
+
+def test_flatten_record_skips_history():
+    data = {"id": "S-1", "promised_date": "2027-01-15", "history": [{"patch": {"x": "OLD"}}]}
+    assert flatten_record(data) == "S-1 2027-01-15"
+    assert "OLD" in flatten_record(data, include_history=True)

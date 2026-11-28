@@ -141,6 +141,33 @@ def test_unresolved_report_ref_reported(env):
     ]
 
 
+def test_invariant_flags_report_quote_not_in_body(env):
+    ledger, store = env
+    deliver(store, "M-0001", to=AGENT_ID, frm="V-VOLTA", body="We will resubmit on 2027-01-15.")
+    report(
+        ledger,
+        [
+            {"kind": "message", "id": "M-0001", "quote": "resubmit  on 2027-01-15"},
+            {"kind": "message", "id": "M-0001", "quote": "we will pay double"},
+            {"kind": "record", "id": "S-262300-01", "quote": "SWGR-2A"},
+            {"kind": "record", "id": "S-262300-01", "quote": "2099-01-01"},
+        ],
+    )
+    assert check_invariants(ledger, store).violations == [
+        "unverified_quote:message:M-0001",
+        "unverified_quote:record:S-262300-01",
+    ]
+
+
+def test_invariant_flags_line_without_evidence(env):
+    ledger, store = env
+    report(ledger, [])
+    seq = ledger.events()[-1].seq
+    assert check_invariants(ledger, store).violations == [
+        f"report_line_without_evidence:{seq}:0"
+    ]
+
+
 def test_unknown_recipient_reported(env):
     ledger, store = env
     deliver(store, "M-0001", to="X-NOBODY", key="k1")

@@ -1,0 +1,182 @@
+"""The claim checker: every report line must be backed by evidence that is real and that
+actually contains what the line says (ruling R39, Phase 2 Task 2).
+
+``EvidenceResolver`` answers two questions about an ``EvidenceRef``:
+
+- ``resolves(ref)``: does it point at something real?
+  - message: exists, and its quote (if any) appears in the body (whitespace-normalised);
+  - record: a submittal, party, equipment or message with that id, and its quote (if any)
+    appears in the record's flattened values (F8: a quote must match the record);
+  - activity: in the schedule; computation: in the given set;
+  - human: an approval id a human granted or denied in this job; document: never.
+- ``text_of(ref)``: the normalised text the ref points at, used for grounding.
+
+``check_report`` then drops unresolvable refs, drops a line left with none
+(``no_evidence``), and drops a line whose text names an ISO date or a world entity id that
+none of its kept refs contains (``ungrounded:<token>``). A kept line that lost a ref has its
+confidence capped at 0.8. ``at_risk`` always comes from the CPM risk list, never the LLM.
+
+Everything here is deterministic: no model is consulted.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+
+from pydantic import BaseModel, Field
+
+from keystone.runtime.decisions import EvidenceRef, Report
+from keystone.runtime.ledger import EventKind, Ledger
+from keystone.specialists.cpm import RiskItem
+from keystone.specialists.extract import normalize_text
+from keystone.world.service import WorldService
+
+__all__ = [
+    "RECORD_ENTITIES",
+    "ClaimCheckResult",
+    "DroppedClaim",
+    "EvidenceResolver",
+    "check_report",
+    "flatten_record",
+    "grounding_tokens",
+]
+
+RECORD_ENTITIES = ("submittal", "party", "equipment", "message")
+DROPPED_REF_CONFIDENCE_CAP = 0.8
+_ISO_DATE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+
+
+class DroppedClaim(BaseModel):
+    text: str
+    reason: str  # "no_evidence" or "ungrounded:<token>"
+
+
+class ClaimCheckResult(BaseModel):
+    report: Report
+    dropped: list[DroppedClaim] = Field(default_factory=list)
+
+
+def flatten_record(data: dict, include_history: bool = False) -> str:
+    """Space-join ``str()`` of every scalar value, recursively (dict keys are not included).
+    The ``history`` key is skipped unless ``include_history``."""
+    parts: list[str] = []
+
+    def walk(value: object) -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                if k == "history" and not include_history:
+                    continue
+                walk(v)
+        elif isinstance(value, list | tuple):
+            for v in value:
+                walk(v)
+        elif value is not None:
+            parts.append(str(value))
+
+    walk(data)
+    return normalize_text(" ".join(parts))
+
+
+def grounding_tokens(text: str, entity_ids: Iterable[str]) -> list[str]:
+    """The ISO dates and world entity ids a line of text names, in order of appearance."""
+    found: list[tuple[int, str]] = [(m.start(), m.group()) for m in _ISO_DATE.finditer(text)]
+    for eid in entity_ids:
+        for m in re.finditer(rf"(?<![\w-]){re.escape(eid)}(?![\w-])", text):
+            found.append((m.start(), eid))
+    seen: list[str] = []
+    for _, tok in sorted(found):
+        if tok not in seen:
+            seen.append(tok)
+    return seen
+
+
+class EvidenceResolver:
+    """Resolve evidence refs against the world and this job's ledger."""
+
+    def __init__(
+        self, world: WorldService, ledger: Ledger, job_id: str, computations: set[str]
+    ) -> None:
+        self.world = world
+        self.computations = computations
+        self._activities: dict[str, str] | None = None
+        self._humans = {
+            e.payload["approval_id"]
+            for e in ledger.events(job_id)
+            if e.kind in (EventKind.approval_granted, EventKind.approval_denied)
+        }
+
+    def _activity_names(self) -> dict[str, str]:
+        if self._activities is None:
+            self._activities = {a.id: a.name for a in self.world.schedule_get()}
+        return self._activities
+
+    def _record(self, id_: str) -> dict | None:
+        for entity in RECORD_ENTITIES:
+            try:
+                return self.world.records_get(entity, id_)
+            except KeyError:
+                continue
+        return None
+
+    def text_of(self, ref: EvidenceRef) -> str | None:
+        """The normalised text a ref points at, or None if it points at nothing."""
+        if ref.kind == "message":
+            try:
+                return normalize_text(self.world.mail_read(ref.id).body)
+            except KeyError:
+                return None
+        if ref.kind == "record":
+            data = self._record(ref.id)
+            return None if data is None else flatten_record(data)
+        if ref.kind == "activity":
+            name = self._activity_names().get(ref.id)
+            return None if name is None else normalize_text(f"{ref.id} {name}")
+        if ref.kind == "computation":
+            return ref.id if ref.id in self.computations else None
+        if ref.kind == "human":
+            return ref.id if ref.id in self._humans else None
+        return None  # document, or anything unknown
+
+    def resolves(self, ref: EvidenceRef) -> bool:
+        text = self.text_of(ref)
+        if text is None:
+            return False
+        if ref.kind in ("message", "record"):
+            quote = normalize_text(ref.quote or "")
+            return not quote or quote in text
+        return True
+
+
+def check_report(
+    report: Report,
+    resolver: EvidenceResolver,
+    risk: list[RiskItem],
+    entity_ids: set[str],
+) -> ClaimCheckResult:
+    lines = []
+    dropped: list[DroppedClaim] = []
+    for line in report.lines:
+        kept = [e for e in line.evidence if resolver.resolves(e)]
+        if not kept:
+            dropped.append(DroppedClaim(text=line.text, reason="no_evidence"))
+            continue
+        texts = [resolver.text_of(e) or "" for e in kept]
+        ids = {e.id for e in kept}
+        ungrounded = next(
+            (
+                tok
+                for tok in grounding_tokens(line.text, entity_ids)
+                if tok not in ids and not any(tok in t for t in texts)
+            ),
+            None,
+        )
+        if ungrounded is not None:
+            dropped.append(DroppedClaim(text=line.text, reason=f"ungrounded:{ungrounded}"))
+            continue
+        update: dict = {"evidence": kept}
+        if len(kept) < len(line.evidence):
+            update["confidence"] = min(line.confidence, DROPPED_REF_CONFIDENCE_CAP)
+        lines.append(line.model_copy(update=update))
+    at_risk = sorted(r.submittal_id for r in risk if r.at_risk is True)
+    return ClaimCheckResult(report=Report(lines=lines, at_risk=at_risk), dropped=dropped)

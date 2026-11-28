@@ -217,7 +217,7 @@ tests/harness/test_c_scenarios.py    # NEW
   - `unverified_quote:<kind>:<id>`: a report ref of kind message or record whose quote is not in the target text.
   - `report_line_without_evidence:<seq>:<index>`.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `test_claim_check_drops_line_with_ungrounded_date`: the line says "S-262300-01 resubmits 2027-02-01" and cites record S-262300-01 (whose promised_date is 2027-01-15). The line is dropped with reason `ungrounded:2027-02-01`.
   - `test_claim_check_drops_line_with_ungrounded_submittal_id`: the text names S-263213-01 but cites only S-262300-01.
   - `test_claim_check_keeps_grounded_line`: an A3-fake style line, "S-262300-01: status resubmit_promised", cites record S-262300-01 and is kept.
@@ -227,9 +227,9 @@ tests/harness/test_c_scenarios.py    # NEW
   - `test_invariant_flags_report_quote_not_in_body`.
   - `test_invariant_flags_line_without_evidence`.
   - The existing `test_claim_check_requires_real_human_refs_and_real_quotes` still passes.
-- [ ] **Step 2:** Run. FAIL.
-- [ ] **Step 3:** Implement. `entity_ids` = the ids of every world submittal, party, equipment and activity (computed in the engine).
-- [ ] **Step 4:** Pass, including the A3 runner tests. Commit `feat(runtime): hardened claim checker with grounding and quote-must-match (R36)`.
+- [x] **Step 2:** Run. FAIL.
+- [x] **Step 3:** Implement. `entity_ids` = the ids of every world submittal, party, equipment and activity (computed in the engine).
+- [x] **Step 4:** Pass, including the A3 runner tests. Commit `feat(runtime): hardened claim checker with grounding and quote-must-match (R36)`.
 
 ### Task 3: Computed confidence and per-tier thresholds, `runtime/confidence.py` (≈2 h, not cuttable)
 

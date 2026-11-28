@@ -785,6 +785,36 @@ def test_claim_check_requires_real_human_refs_and_real_quotes(tmp_path):
     assert texts == ["human approved", "human rejected", "quote ok"]
 
 
+def test_claims_dropped_reasons_in_report_payload(tmp_path):
+    def report(card):
+        return {
+            "done": True,
+            "report": {
+                "lines": [
+                    {"text": "S-262300-01: status pending", "confidence": 0.9,
+                     "evidence": [{"kind": "record", "id": "S-262300-01"}]},
+                    {"text": "S-262300-01 resubmits 2027-02-01", "confidence": 0.9,
+                     "evidence": [{"kind": "record", "id": "S-262300-01"}]},
+                    {"text": "all vendors confirmed", "confidence": 0.9,
+                     "evidence": [{"kind": "human", "id": "lee"}]},
+                ],
+            },
+        }
+
+    env = Env(tmp_path, planner(report))
+    job = env.engine.start_job(GOAL)
+    assert env.engine.wake(job, "start").done is True
+
+    (event,) = env.events(job, EventKind.report)
+    assert [ln["text"] for ln in event.payload["report"]["lines"]] == [
+        "S-262300-01: status pending"
+    ]
+    assert event.payload["claims_dropped"] == [
+        {"text": "S-262300-01 resubmits 2027-02-01", "reason": "ungrounded:2027-02-01"},
+        {"text": "all vendors confirmed", "reason": "no_evidence"},
+    ]
+
+
 def test_reject_failed_intent_cancels_the_retry(tmp_path):
     faults = FaultInjector([FaultRule("mail_send", T0, None, 1)])
     env = Env(tmp_path, planner(chase_late), faults=faults)
