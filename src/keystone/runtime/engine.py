@@ -105,7 +105,12 @@ from pydantic import BaseModel, Field
 from keystone.harness.clock import VirtualClock
 from keystone.harness.faults import ToolUnavailable
 from keystone.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable
-from keystone.runtime.claims import ClaimCheckResult, EvidenceResolver, check_report
+from keystone.runtime.claims import (
+    ClaimCheckResult,
+    EvidenceResolver,
+    check_report,
+    grounding_tokens,
+)
 from keystone.runtime.confidence import (
     ConfidenceScore,
     below_threshold,
@@ -477,7 +482,7 @@ class Engine:
         # 7. escalations first (an outage while submitting must not lose them), then
         #    every action through the engine guard, the gate and the outbox
         for esc in decision.escalations:
-            self._escalate(ctx, esc)
+            self._escalate(ctx, self._normalize_about(esc))
         for action in decision.actions:
             self._submit_proposed(ctx, action)
 
@@ -494,6 +499,26 @@ class Engine:
                     "claims_dropped": [d.model_dump() for d in checked.dropped],
                 },
             )
+
+    def _normalize_about(self, esc: Escalation) -> Escalation:
+        """A planner escalation must be about a real id. Real models write free text
+        ("silent vendor V-STEADY"); keep ``about`` if it is a known submittal or party id,
+        else use the one submittal its record evidence names, else the one submittal or
+        party id its text names. Deterministic and from the card's own ids: nothing is
+        invented, and an ``about`` that resolves to nothing is left as written."""
+        subs = {s["id"] for s in self.world.records_query("submittal")}
+        parties = {p["id"] for p in self.world.records_query("party")}
+        if esc.about in subs or esc.about in parties:
+            return esc
+        cited = sorted({e.id for e in esc.evidence if e.kind == "record" and e.id in subs})
+        if len(cited) == 1:
+            return esc.model_copy(update={"about": cited[0]})
+        named = [t for t in grounding_tokens(esc.about, subs | parties)]
+        named_subs = [t for t in named if t in subs]
+        pick = named_subs if named_subs else named
+        if len(set(pick)) == 1:
+            return esc.model_copy(update={"about": pick[0]})
+        return esc
 
     def _scope_refused(self, ctx: _Wake) -> bool:
         """The scope check (ruling R43). True when the job's goal is out of scope: the

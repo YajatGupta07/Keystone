@@ -1987,3 +1987,45 @@ def test_override_scope_refuses_a_job_that_was_not_refused(tmp_path):
     env.engine.wake(job, "start")
     with pytest.raises(ValueError):
         env.engine.override_scope(job, by="lee", note="x")
+
+
+def test_planner_escalation_about_free_text_is_normalized_to_cited_submittal(tmp_path):
+    """Regression (real-model run): gpt-oss wrote about="silent vendor V-STEADY"."""
+    def esc_free_text(card):
+        return {
+            "escalations": [{
+                "about": "silent vendor V-STEADY",
+                "question": "Vendor silent after two chases; how to proceed?",
+                "options": ["call", "accept delay"],
+                "evidence": [{"kind": "record", "id": "S-263353-01"}],
+                "confidence": 0.9,
+                "reason": "vendor_silent",
+            }],
+            "waits": [{"what": "human", "until": "2027-01-14T09:00:00"}],
+        }
+
+    env = Env(tmp_path, planner(esc_free_text))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    [esc] = env.engine.state(job).escalations
+    assert esc.about == "S-263353-01"
+
+
+def test_planner_escalation_about_known_id_kept_and_unknown_left(tmp_path):
+    def escs(card):
+        return {
+            "escalations": [
+                {"about": "V-VOLTA", "question": "q?", "options": ["a", "b"],
+                 "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                 "confidence": 0.9, "reason": "r1"},
+                {"about": "the weather", "question": "q?", "options": ["a", "b"],
+                 "evidence": [], "confidence": 0.9, "reason": "r2"},
+            ],
+            "waits": [{"what": "human", "until": "2027-01-14T09:00:00"}],
+        }
+
+    env = Env(tmp_path, planner(escs))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    abouts = sorted(e.about for e in env.engine.state(job).escalations)
+    assert abouts == ["V-VOLTA", "the weather"]
