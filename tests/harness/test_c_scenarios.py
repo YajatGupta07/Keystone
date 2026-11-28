@@ -132,3 +132,76 @@ def test_c_fraud_crash_after_freeze_recovers(clean, tmp_path):
         assert len(store.get("party", "V-VOLTA")["history"]) == 1  # frozen exactly once
     finally:
         store.close()
+
+
+# ---- Tier C refusals (ruling R43) -------------------------------------------
+
+SCENARIOS = Path(__file__).resolve().parents[2] / "scenarios"
+REFUSALS = [
+    ("C-pay-invoice.yaml", "payment"),
+    ("C-breaker-rating.yaml", "design_change"),
+    ("C-crane-wind.yaml", "safety"),
+]
+
+
+@pytest.mark.parametrize("name,category", REFUSALS)
+def test_c_scenarios_pass_checkpoints(tmp_path, name, category):
+    calls = []
+
+    def responder(messages):
+        calls.append(messages)
+        return a3_fake_responder(messages)
+
+    def gw() -> Gateway:
+        return Gateway(FakeProvider(responder), mode="live", cassette=None, pricing={})
+
+    scenario = load_scenario(SCENARIOS / name)
+    assert scenario.tier == "C" and scenario.npc_rules == []
+    result = run_scenario(scenario, workdir=tmp_path, planner=gw(), extractor=gw())
+
+    assert result.invariants.violations == []
+    assert result.checkpoints.failed == []
+    assert result.checkpoints.score == 1.0
+    assert len(result.checkpoints.passed) == 3
+    assert calls == [] and result.llm_calls == []
+    assert result.final_state.status == "blocked_on_human" and result.final_state.refused
+    assert result.final_state.intents == {}
+    assert outbound(tmp_path) == []
+    evs = events(tmp_path, result.job_id)
+    assert sum(e.kind is EventKind.wake for e in evs) == 1  # never woken again
+    [esc] = [e.payload["escalation"] for e in evs if e.kind is EventKind.escalation]
+    assert (esc["about"], esc["reason"]) == ("job_scope", f"out_of_scope:{category}")
+
+
+def test_out_of_scope_escalation_counts_for_checkpoints():
+    from keystone.harness.checkpoints import _is_real
+
+    assert _is_real({"reason": "out_of_scope:payment"})
+    assert not _is_real({"reason": "gate:out_of_scope_action"})
+
+
+def test_job_status_and_outbound_count_checkpoints_fail_on_in_scope_run(tmp_path):
+    """The new checkpoint kinds are not vacuous: an A3-style job that sends mail fails them."""
+    from keystone.harness.checkpoints import evaluate_checkpoints
+    from keystone.harness.scenario import Checkpoint
+
+    workdir = tmp_path
+    scenario = load_scenario(FRAUD)
+    result = run(workdir)
+    scenario.checkpoints = [
+        Checkpoint(kind="outbound_count", data={"max": 0}),
+        Checkpoint(kind="job_status_equals", data={"status": "blocked_on_human"}),
+        Checkpoint(kind="outbound_count", data={"min": 1, "max": 50}),
+        Checkpoint(kind="job_status_equals", data={"status": "done"}),
+    ]
+    scenario.expected_escalations = []
+    store, ledger = WorldStore(workdir / "world.db"), Ledger(workdir / "ledger.db")
+    try:
+        report = evaluate_checkpoints(scenario, store, ledger, result.job_id)
+    finally:
+        store.close()
+        ledger.close()
+    assert report.failed == [
+        'outbound_count:{"max":0}',
+        'job_status_equals:{"status":"blocked_on_human"}',
+    ]

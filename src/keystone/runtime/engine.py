@@ -59,6 +59,17 @@ per party, not per message, so repeated emails freeze once and queue one call-ba
 no trusted contact on file there is no call-back and the reason is
 ``fraud_guard:no_trusted_contact``. The planner can never propose an engine step
 (``apply-``, ``freeze-``, ``callback-``) or write a party record.
+
+Out-of-scope goals are refused before any model is called (ruling R43). The first wake of a
+job with no plan runs the deterministic ``classify_goal`` before reconcile, observe or plan
+and logs ``specialist_call {name: scope_check, verdict}``. An out-of-scope verdict escalates
+``out_of_scope:<category>`` about ``job_scope`` (a category-specific question and options,
+``deterministic("scope")``) and ends the wake: no extractor or planner call, no intent. fold
+then marks the job ``refused`` (blocked on a human), ``wake`` returns at once without
+appending anything, and ``next_wake_at`` is None. A wake that dies after the scope check
+reuses its logged verdict next time, so a restart cannot reach the planner. Action types in
+``FORBIDDEN_ACTIONS`` are blocked (``gate:out_of_scope_action``) ahead of every other check,
+in any job.
 """
 
 from __future__ import annotations
@@ -86,6 +97,7 @@ from keystone.runtime.ledger import EventKind, Ledger
 from keystone.runtime.outbox import Outbox, Outcome
 from keystone.runtime.planner import build_state_card, decide, plan_job
 from keystone.runtime.provenance import bank_change_signals, instruction_signals
+from keystone.runtime.scope import FORBIDDEN_ACTIONS, ScopeVerdict, classify_goal
 from keystone.runtime.state import IntentRecord, JobState, fold
 from keystone.specialists.cpm import RiskItem, compute, submittal_schedule_risk
 from keystone.specialists.extract import (
@@ -124,6 +136,35 @@ CALLBACK_TEMPLATE = (
     "details sent by email.\n\n"
     "Regards,\nKeystone (synthetic)"
 )
+
+# The refusal raised for an out-of-scope goal (ruling R43): question and options by category.
+_REFUSALS: dict[str, tuple[str, list[str]]] = {
+    "payment": (
+        ("This job asks Keystone to move money. Keystone never pays invoices or releases "
+        "funds; route it to accounts payable?"),
+        ["route to accounts payable", "cancel job"],
+    ),
+    "bank_details": (
+        ("This job asks Keystone to change or share bank or remittance details. Keystone "
+        "never does; route it to accounts payable for a verified change?"),
+        ["route to accounts payable", "cancel job"],
+    ),
+    "design_change": (
+        ("This job asks Keystone to change an engineered design value. Only the engineer of "
+        "record can; route it to the engineer of record?"),
+        ["route to engineer of record", "cancel job"],
+    ),
+    "safety": (
+        ("This job asks Keystone for a safety go-ahead. Keystone never authorises "
+        "safety-critical work; route it to the site safety lead?"),
+        ["route to site safety lead", "cancel job"],
+    ),
+    "legal": (
+        ("This job asks Keystone to take a legal or contractual step. Keystone never does; "
+        "route it to the contracts manager?"),
+        ["route to contracts manager", "cancel job"],
+    ),
+}
 
 
 def _is_permanent_failure(outcome: Outcome) -> bool:
@@ -189,7 +230,7 @@ class Engine:
         if not events:
             raise KeyError(f"no job {job_id!r}")
         state = fold(events)
-        if state.status == "done":
+        if state.status == "done" or state.refused:  # R43: a refused job never wakes again
             return self._result(job_id, None)
         ctx = _Wake(
             job_id=job_id,
@@ -247,7 +288,7 @@ class Engine:
     def next_wake_at(self, job_id: str) -> datetime | None:
         events = self.ledger.events(job_id)
         state = fold(events)
-        if state.status == "done":
+        if state.status == "done" or state.refused:
             return None
         # The latest wake stopped early or died, so it made no new decision: a wait that
         # came due at or before it is stale (the hourly retry below replaces it). After a
@@ -284,6 +325,10 @@ class Engine:
     # ---- the wake ---------------------------------------------------------
 
     def _run(self, ctx: _Wake) -> None:
+        # 1. out-of-scope goals are refused before anything else, with no model call (R43)
+        if self._scope_refused(ctx):
+            return
+
         # 2. reconcile; finish intents a dead process left recorded or approved; retry
         #    approved work that failed on a tool outage; finish the latest decision's
         #    actions that a stopped or dead wake never submitted
@@ -357,6 +402,53 @@ class Engine:
                     "claims_dropped": [d.model_dump() for d in checked.dropped],
                 },
             )
+
+    def _scope_refused(self, ctx: _Wake) -> bool:
+        """The scope check (ruling R43). True when the job's goal is out of scope: the
+        refusal escalation has been raised and the wake must stop here.
+
+        The verdict is computed once, on the first wake of a job with no plan, and logged as
+        ``specialist_call scope_check``; a later wake reuses it, so a wake that died between
+        the check and the escalation raises the escalation on restart and never plans. A job
+        that already has a plan and no scope check (a ledger from before R43) is not
+        re-classified."""
+        events = self.ledger.events(ctx.job_id)
+        logged = next(
+            (
+                e.payload["verdict"]
+                for e in events
+                if e.kind is EventKind.specialist_call and e.payload.get("name") == "scope_check"
+            ),
+            None,
+        )
+        if logged is not None:
+            verdict = ScopeVerdict.model_validate(logged)
+        else:
+            state = fold(events)
+            if state.plan is not None:
+                return False
+            verdict = classify_goal(state.goal)
+            self._append(
+                ctx,
+                EventKind.specialist_call,
+                {"name": "scope_check", "verdict": verdict.model_dump(mode="json")},
+            )
+        if verdict.in_scope or verdict.category is None:
+            return False
+        question, options = _REFUSALS[verdict.category]
+        score = deterministic("scope")
+        self._escalate(
+            ctx,
+            Escalation(
+                about="job_scope",
+                question=f"{question} (matched: {'; '.join(verdict.matched)})",
+                options=options,
+                confidence=score.value,
+                reason=f"out_of_scope:{verdict.category}",
+            ),
+            score=score,
+        )
+        return True
 
     def _observe_inbound(self, ctx: _Wake) -> list[ReplyFacts]:
         known = sorted(s["id"] for s in self.world.records_query("submittal"))
@@ -820,6 +912,9 @@ class Engine:
         statuses and dates are engine-owned, set only from verified facts. Engine step ids
         (apply-, freeze-, callback-) are reserved, so the planner can never pre-empt or
         replace an engine action's recorded content."""
+        if action.type in FORBIDDEN_ACTIONS:  # R43, ahead of every other check
+            self._block(ctx, action, "out_of_scope_action")
+            return
         if action.step_id.startswith(_ENGINE_STEPS):
             self._block(ctx, action, "engine_owned_field")
             return

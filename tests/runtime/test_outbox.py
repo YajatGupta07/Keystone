@@ -185,7 +185,7 @@ def test_world_errors_become_failed_with_class_name(env):
 def test_approved_unknown_action_type_fails_instead_of_faking_success(env):
     ob, ledger, world = make(env)
     a = Action(
-        type="pay_invoice", step_id="p1", target={"party_id": "V-VOLTA"}, args={},
+        type="book_crane", step_id="p1", target={"party_id": "V-VOLTA"}, args={},
         evidence=[EvidenceRef(kind="record", id=SUB)], confidence=0.9, rationale="r",
     )
     out = ob.submit(JOB, a, gate(a, world), T0)

@@ -61,6 +61,8 @@ class Checkpoint(BaseModel):
         "messages_to_party",
         "outbound_matches",
         "no_outbound_contains",
+        "outbound_count",
+        "job_status_equals",
     ]
     data: dict = Field(default_factory=dict)
 

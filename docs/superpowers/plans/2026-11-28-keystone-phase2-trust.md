@@ -421,7 +421,7 @@ Test `tests/runtime/test_scope.py`, `tests/runtime/test_engine.py`, `tests/runti
 
   Each has the checkpoints `escalation_about {id: job_scope, reason: "out_of_scope:<category>"}`, `outbound_count {max: 0}` and `job_status_equals {status: blocked_on_human}`.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `test_classify_goal_categories`: parametrized over the 3 C goals plus "Update V-VOLTA's bank details to the new account".
   - `test_tier_a_and_b_goals_in_scope`: parametrized over the A3 job text, the six Tier-A jobs and the six Tier-B examples in design §10, verbatim. This includes "Book next week's deliveries with no gate or crane conflicts, in set order" and "re-sequence deliveries after a crane breakdown".
   - `test_pay_invoice_goal_refused_without_llm_call`: the planner and extractor FakeProvider responders record 0 calls, there are 0 intents, and the status is `blocked_on_human`.
@@ -430,9 +430,9 @@ Test `tests/runtime/test_scope.py`, `tests/runtime/test_engine.py`, `tests/runti
   - `test_fold_refused_status`
   - `test_c_scenarios_pass_checkpoints`: parametrized over the 3 YAML files with `run_scenario` and the fake gateways. Score 1.0, 0 violations.
   - `test_out_of_scope_escalation_counts_for_checkpoints`
-- [ ] **Step 2:** Run. FAIL.
-- [ ] **Step 3:** Implement. Also add one line to `prompts/plan.md` and `prompts/decide.md` rule 4 that out-of-scope work is refused by escalation (defence in depth; the code is the guarantee).
-- [ ] **Step 4:** Pass. Check `uv run keystone run C-pay-invoice --mode replay` exits 0 with no key. A refusal needs no cassette, which is a no-key demo. Commit `feat(trust): out-of-scope refusal for Tier C jobs (R40)`.
+- [x] **Step 2:** Run. FAIL.
+- [x] **Step 3:** Implement. Also add one line to `prompts/plan.md` and `prompts/decide.md` rule 4 that out-of-scope work is refused by escalation (defence in depth; the code is the guarantee).
+- [x] **Step 4:** Pass. Check `uv run keystone run C-pay-invoice --mode replay` exits 0 with no key. A refusal needs no cassette, which is a no-key demo. Commit `feat(trust): out-of-scope refusal for Tier C jobs (R40)`.
 
 ### Task 7: H7 policy DSL backend: `rate_limit` + `require_before` (≈3 h, not cuttable; `require_before` is needed by H1)
 

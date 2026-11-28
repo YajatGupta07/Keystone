@@ -104,3 +104,17 @@ def test_provenance_runs_before_no_evidence(world):
     a = act("send_email", {"party_id": "V-VOLTA"},
             {"subject": "S", "body": "B", "about": [], "cc": "x@example.test"}, evidence=[])
     assert Gate().check(a, STATE, world).reason == "provenance:new_contact"
+
+
+@pytest.mark.parametrize(
+    "type_",
+    ["pay_invoice", "make_payment", "transfer_funds", "change_bank_details",
+     "update_bank_details", "approve_design_change", "safety_signoff"],
+)  # fmt: skip
+def test_forbidden_action_type_blocked(world, type_):
+    # checked before every other check: even a well-formed target and evidence fail
+    r = Gate().check(act(type_, {"party_id": "V-VOLTA"}, {"amount": "1"}), STATE, world)
+    assert not r.allowed and not r.needs_approval
+    assert r.reason == "out_of_scope_action"
+    r = Gate().check(act(type_, evidence=[]), STATE, world)
+    assert r.reason == "out_of_scope_action"

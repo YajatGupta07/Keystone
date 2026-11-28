@@ -2,7 +2,8 @@
 
 Tiers: READ=0, INTERNAL=1, EXTERNAL=2. Unknown action types are EXTERNAL (fail safe).
 Reasons are short machine strings: ``ok``, ``unknown_party``, ``self_recipient``,
-``missing_target``, ``provenance:<class>`` (an EXTERNAL action carrying an untrusted contact,
+``missing_target``, ``out_of_scope_action`` (a type in ``scope.FORBIDDEN_ACTIONS``, checked
+before everything else, ruling R43), ``provenance:<class>`` (an EXTERNAL action carrying an untrusted contact,
 bank or amount token, ruling R41), ``no_evidence``.
 
 ``idempotency_key`` is the identity of an action for exactly-once purposes. The
@@ -21,6 +22,7 @@ from pydantic import BaseModel
 
 from keystone.runtime.decisions import Action
 from keystone.runtime.provenance import check_tier2_provenance
+from keystone.runtime.scope import FORBIDDEN_ACTIONS
 from keystone.runtime.state import JobState
 from keystone.world.service import AGENT_ID, UnknownParty, WorldService
 
@@ -70,6 +72,8 @@ class Gate:
                 tier=tier,
             )
 
+        if action.type in FORBIDDEN_ACTIONS:  # R43: never, whoever proposes it
+            return result(False, "out_of_scope_action")
         if action.type == "send_email":
             party_id = action.target.get("party_id")
             if party_id == AGENT_ID:

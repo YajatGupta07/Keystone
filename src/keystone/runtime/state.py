@@ -27,7 +27,11 @@ Payload conventions ``fold`` relies on (other kinds are ignored):
 ``engine_note`` (engine bookkeeping: wake markers and close-outs, ruling R38) and
 ``policy_eval`` (policy-rule evaluations) are ignored by fold.
 
-Status priority, computed at the end: report present -> done; last
+An escalation whose reason starts with ``out_of_scope:`` sets ``refused`` (ruling R43): the
+job was refused by the scope check and stays blocked on a human for good.
+
+Status priority, computed at the end: report present -> done; refused -> blocked_on_human;
+last
 ``llm_output_invalid`` escalation after the last decision -> blocked_on_human; any
 intent awaiting_approval -> blocked_on_human; waits -> waiting; plan -> active;
 else planning. ``failed`` is reserved; nothing sets it yet.
@@ -41,6 +45,8 @@ from pydantic import BaseModel, Field
 
 from keystone.runtime.decisions import Action, Escalation, Plan, Report, WaitSpec
 from keystone.runtime.ledger import EventKind, LedgerEvent
+
+OUT_OF_SCOPE_PREFIX = "out_of_scope:"
 
 IntentStatus = Literal[
     "recorded", "awaiting_approval", "approved", "executed", "confirmed", "failed", "rejected"
@@ -67,6 +73,7 @@ class JobState(BaseModel):
     escalations: list[Escalation] = Field(default_factory=list)
     report: Report | None = None
     wakes: int = 0
+    refused: bool = False  # an out_of_scope:<category> escalation was raised (R43)
 
 
 def _derive_status(
@@ -74,6 +81,8 @@ def _derive_status(
 ) -> Literal["planning", "active", "waiting", "blocked_on_human", "done", "failed"]:
     if state.report is not None:
         return "done"
+    if state.refused:
+        return "blocked_on_human"
     if last_invalid_esc_idx > last_decision_idx:
         return "blocked_on_human"
     if any(i.status == "awaiting_approval" for i in state.intents.values()):
@@ -135,6 +144,8 @@ def fold(events: list[LedgerEvent]) -> JobState:
             state.escalations.append(esc)
             if esc.reason == "llm_output_invalid":
                 last_invalid_esc = idx
+            if esc.reason.startswith(OUT_OF_SCOPE_PREFIX):
+                state.refused = True
         elif kind is EventKind.report:
             state.report = Report.model_validate(p["report"])
         elif kind is EventKind.wake:

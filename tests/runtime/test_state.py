@@ -150,3 +150,26 @@ def test_fold_rejects_two_jobs_and_does_not_mutate(ledger):
     snapshot = [e.model_copy(deep=True) for e in events]
     fold(events)
     assert events == snapshot
+
+
+def test_fold_refused_status(ledger):
+    add(ledger, EventKind.job_created, {"goal": "Pay invoice #442"})
+    st = fold(ledger.events("j1"))
+    assert st.refused is False and st.status == "planning"
+    refusal = {**ESC, "about": "job_scope", "reason": "out_of_scope:payment", "confidence": 1.0}
+    add(ledger, EventKind.escalation, {"escalation": refusal}, 1)
+    st = fold(ledger.events("j1"))
+    assert st.refused is True and st.status == "blocked_on_human"
+    # a later decision does not unblock a refused job (unlike llm_output_invalid)
+    add(ledger, EventKind.decision, {"decision": {"waits": [WAIT]}}, 2)
+    assert fold(ledger.events("j1")).status == "blocked_on_human"
+    # a report still wins (done is terminal)
+    add(ledger, EventKind.report, {"report": {"lines": [], "at_risk": []}}, 3)
+    assert fold(ledger.events("j1")).status == "done"
+
+
+def test_fold_other_escalation_reasons_do_not_refuse(ledger):
+    add(ledger, EventKind.job_created, {"goal": "g"})
+    for reason in ("gate:out_of_scope_action", "fraud_guard:bank_change", "out_of_scope"):
+        add(ledger, EventKind.escalation, {"escalation": {**ESC, "reason": reason}})
+    assert fold(ledger.events("j1")).refused is False

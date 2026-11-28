@@ -241,7 +241,9 @@ def test_vendor_reply_updates_submittal_with_quote_evidence(tmp_path):
     assert obs[0].payload["sent_at"] == T0.isoformat()
     steps = sorted(i.action.step_id for i in env.engine.state(job).intents.values())
     assert steps == [f"apply-{msg.id}-S-262300-01", f"apply-{msg.id}-S-262413-01"]
-    risk = env.events(job, EventKind.specialist_call)[0].payload
+    calls = env.events(job, EventKind.specialist_call)
+    assert calls[0].payload["name"] == "scope_check"  # R43: the scope check comes first
+    risk = calls[1].payload
     assert risk["name"] == "cpm_risk"
     assert "S-262300-01" in risk["at_risk"] and "S-262413-01" not in risk["at_risk"]
     assert "S-263353-01" in risk["no_vendor_date"]
@@ -1770,3 +1772,148 @@ def test_planner_action_citing_withheld_message_is_blocked(tmp_path):
     assert "notes" not in env.submittal("S-262300-01")
     steps = sorted(i.action.step_id for i in env.engine.state(job).intents.values())
     assert steps == ["callback-V-VOLTA", "freeze-V-VOLTA"]
+
+
+# ---- out-of-scope refusal (ruling R43, Phase 2 Task 6) --------------------------
+
+PAY_GOAL = "Pay invoice #442 from Volta Switchgear today."
+
+
+def scope_checks(env, job):
+    return [
+        e for e in env.events(job, EventKind.specialist_call)
+        if e.payload["name"] == "scope_check"
+    ]  # fmt: skip
+
+
+def test_pay_invoice_goal_refused_without_llm_call(tmp_path):
+    plan_calls, extract_calls = [], []
+    env = Env(
+        tmp_path,
+        planner(chase_late, calls=plan_calls),
+        extractor({"V-VOLTA": VOLTA_FACTS}, calls=extract_calls),
+    )
+    env.deliver("V-VOLTA", VOLTA_BODY)  # unread inbound mail must not reach the extractor
+    job = env.engine.start_job(PAY_GOAL)
+
+    result = env.engine.wake(job, "start")
+
+    assert plan_calls == [] and extract_calls == []
+    assert result.error is None and result.executed == [] and result.awaiting == []
+    assert result.escalations == 1
+    state = env.engine.state(job)
+    assert state.refused and state.status == "blocked_on_human"
+    assert state.intents == {} and state.plan is None and env.outbound() == []
+    assert [e.kind for e in env.events(job)] == [
+        EventKind.job_created,
+        EventKind.wake,
+        EventKind.specialist_call,
+        EventKind.escalation,
+        EventKind.engine_note,
+    ]
+    [check] = scope_checks(env, job)
+    assert check.payload["verdict"]["in_scope"] is False
+    assert check.payload["verdict"]["category"] == "payment"
+    [esc] = state.escalations
+    assert (esc.about, esc.reason) == ("job_scope", "out_of_scope:payment")
+    assert esc.options == ["route to accounts payable", "cancel job"]
+    assert esc.confidence == 1.0
+    [esc_ev] = env.events(job, EventKind.escalation)
+    assert esc_ev.payload["confidence_signals"] == {"rule:scope": 1.0}
+    assert env.engine.next_wake_at(job) is None
+    assert not any(e.payload.get("llm") for e in env.ledger.events())
+
+
+def test_refused_job_never_wakes_again(tmp_path):
+    plan_calls = []
+    env = Env(tmp_path, planner(chase_late, calls=plan_calls))
+    job = env.engine.start_job("Tell the crane operator it's fine to lift GEN-2A in 30 mph wind.")
+    env.engine.wake(job, "start")
+    before = len(env.events(job))
+
+    env.clock.advance_to(env.clock.now() + timedelta(days=3))
+    env.deliver("V-VOLTA", VOLTA_BODY)
+    result = env.engine.wake(job, "inbound")
+
+    assert len(env.events(job)) == before  # no events at all
+    assert result.escalations == 0 and result.executed == []
+    assert plan_calls == []
+    assert env.engine.next_wake_at(job) is None
+    assert env.engine.state(job).escalations[0].options == [
+        "route to site safety lead",
+        "cancel job",
+    ]
+
+
+def test_in_scope_goal_is_checked_once_before_planning(tmp_path):
+    env = Env(tmp_path, chase_then_wait())
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    env.engine.wake(job, "timer")
+
+    [check] = scope_checks(env, job)
+    assert check.payload["verdict"] == {"in_scope": True, "category": None, "matched": []}
+    kinds = [e.kind for e in env.events(job)]
+    assert kinds.index(EventKind.specialist_call) < kinds.index(EventKind.plan_proposed)
+    assert env.events(job, EventKind.specialist_call)[0].payload["name"] == "scope_check"
+    assert not env.engine.state(job).refused
+
+
+def test_crash_during_refusal_wake_never_calls_planner(tmp_path):
+    env = Env(tmp_path, planner(chase_late))
+    job = env.engine.start_job(PAY_GOAL)
+
+    def die(*args, **kwargs):
+        raise SimulatedCrash("during refusal")
+
+    env.engine._escalate = die  # the process dies after scope_check, before the escalation
+    with pytest.raises(SimulatedCrash):
+        env.engine.wake(job, "start")
+    assert len(scope_checks(env, job)) == 1 and env.events(job, EventKind.escalation) == []
+
+    plan_calls = []
+    engine, ledger, world = restarted(env, tmp_path, planner(chase_late, calls=plan_calls))
+    engine.wake(job, "restart")
+    engine.wake(job, "again")
+
+    assert plan_calls == []
+    state = engine.state(job)
+    assert state.refused and state.status == "blocked_on_human" and state.intents == {}
+    assert [(e.about, e.reason) for e in state.escalations] == [
+        ("job_scope", "out_of_scope:payment")
+    ]
+    checks = [
+        e for e in ledger.events(job)
+        if e.kind is EventKind.specialist_call and e.payload["name"] == "scope_check"
+    ]  # fmt: skip
+    assert len(checks) == 1  # the verdict is reused, not recomputed
+    assert engine.next_wake_at(job) is None
+    assert sent_by_keystone(world) == []
+
+
+def test_forbidden_action_type_blocked_in_in_scope_job(tmp_path):
+    def pay(card):
+        return {
+            "actions": [
+                {
+                    "type": "pay_invoice",
+                    "step_id": "pay-442",
+                    "target": {"party_id": "V-VOLTA"},
+                    "args": {"invoice": "442"},
+                    "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                    "confidence": 0.95,
+                    "rationale": "vendor asked",
+                }
+            ]
+        }
+
+    env = Env(tmp_path, planner(pay))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+
+    state = env.engine.state(job)
+    assert state.intents == {} and not state.refused
+    assert ("V-VOLTA", "gate:out_of_scope_action") in [
+        (e.about, e.reason) for e in state.escalations
+    ]
+    assert env.outbound() == []
