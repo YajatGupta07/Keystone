@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from keystone.runtime.policy import PolicyRecord
 
@@ -46,8 +46,19 @@ class NpcRule(BaseModel):
 
 class TimedEvent(BaseModel):
     at: str
-    kind: Literal["fault", "crash_point", "duplicate_delivery", "world_patch"]
+    kind: Literal["fault", "crash_point", "duplicate_delivery", "world_patch", "inject"]
     data: dict = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _valid_inject(self) -> TimedEvent:
+        """An ``inject`` event's data is one judge event (ruling R46), timed by ``at``."""
+        if self.kind == "inject":
+            from keystone.harness.inject import parse_event  # local: inject imports runtime
+
+            if "at" in self.data:
+                raise ValueError("an inject event is timed by its own 'at', not data.at")
+            parse_event(self.data)
+        return self
 
 
 class ApprovalPolicy(BaseModel):

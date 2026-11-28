@@ -298,6 +298,16 @@ class Host:
         state = self.sim.engine.state(self._job(job_id))
         return state.report.model_dump(mode="json") if state.report else None
 
+    def inject(self, event: dict) -> dict:
+        """Drop one judge event into the running world (ruling R46). ``None`` fields are
+        dropped first, so an MCP caller can leave every unused field empty. Returns
+        ``{kind, at, note, status}``; a bad event raises ``ValueError`` and changes nothing.
+        In replay mode a free-text event needs a model call the cassette cannot hold, so
+        the next ``advance`` raises ``ReplayMiss``."""
+        self._job(None)
+        result = self.sim.inject({k: v for k, v in event.items() if v is not None})
+        return {**result, "status": self.status()}
+
     def kill_and_restart(self) -> dict:
         """Kill the Keystone process and restart it from disk (in-process in Phase 1)."""
         self._job(None)

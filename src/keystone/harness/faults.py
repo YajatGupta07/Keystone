@@ -36,6 +36,10 @@ class FaultInjector:
     def __init__(self, rules: list[FaultRule]) -> None:
         self._rules = rules
 
+    def add(self, rule: FaultRule) -> None:
+        """Add a rule at run time (an injected outage, ruling R46)."""
+        self._rules.append(rule)
+
     def before_tool(self, tool: str, now: datetime) -> None:
         for rule in self._rules:
             if rule.tool != tool or rule.count <= 0:

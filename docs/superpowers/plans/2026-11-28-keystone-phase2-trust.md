@@ -644,6 +644,23 @@ Ideas #1, #2 and #4 of `docs/research/research-pass-4.md`, approved for Round 1.
 - A tentative or conditional date is applied (it is still the vendor's word) but flagged `promised_firm=false` (engine-owned); CPM treats it as `basis="no_vendor_date"` for at-risk purposes, and the engine schedules a re-confirm wait (2 business days before the date).
 - Tests: lexicon; "we are targeting 2027-01-15" → tentative, stays at risk; firm reply clears risk; model says firm but quote says "should" → tentative.
 
+### Task 17: judge event injector + 1.3 brief-coverage scenarios (≈4 h; research pass 3 ideas #1–#2, pass 5 ideas #3–#4; ruling R46)
+Not cuttable without asking Rishit. Does not touch Tasks 15–16.
+
+**Part A, the injector.** `harness/inject.py` (pydantic, `extra="forbid"`, discriminated on `kind`): `vendor_reply {party_id, body, subject?}`, `date_slip {submittal_id, new_date, party_id?}`, `price_change {submittal_id, new_price, party_id?}`, `approver_away {party_id, until, delegate_id?}`, `duplicate {message_id}`, `tool_outage {tool, hours}`, `kill_restart`; each with an optional `at` (`day+N HH:MM`, not before now, not after the end).
+- `validate_against_world`: unknown party/submittal/message/delegate → `ValueError`, never invented. Free text may only name `example.test` addresses and links.
+- `Simulation.inject(event)` schedules an `inject` timer; it fires on the next step. Mail kinds are delivered as `message_delivered` (cause `inject`) through the normal inbound path. `tool_outage` adds a `FaultRule`; `kill_restart` restarts. Both are logged as world `sim_event` (cause `inject`).
+- `Host.inject`, MCP `sim_inject` (flat optional fields). A scenario may also script one as a timed event `kind: inject`.
+- No CLI command (the CLI runs a whole scenario in one process). In replay mode an injected free-text event is a readable `ReplayMiss` tool error.
+- Tests: `tests/harness/test_inject.py` (each kind, validation table, determinism, crash in the injected reply's wake, after-done note), MCP tests.
+
+**Part B, one scenario per 1.3 brief situation.** Behaviour is engine-side and deterministic:
+- Date slip after a promise: the later verified date is applied, and `date_slipped` is escalated about the submittal (old and new date, quoted).
+- Missing documents: `Submittal.required_docs` / `docs_received` (engine-owned). A verified `submitted` reply applies `docs_received` (the doc names found verbatim in the body). The submittal is `submitted` only when every required doc is in. Otherwise an engine Tier-2 `docs-<sid>` email asks for only the missing ones. Cadence rules skip `docs-` (it answers the vendor, it is not a chase).
+- Approver away: `auto_reply_signals` (subject prefix or "automatic reply" in the body). No extractor call, nothing applied, and the auto-reply is not counted as a reply in COMMS. If exactly one party on file of the same org is named by email, a Tier-2 `reroute-<party>` email goes to it about the items Keystone last wrote about. Otherwise `auto_reply:no_delegate_on_file` (or `auto_reply:away` with nothing to re-route) is escalated.
+- Price change: `price_change_signals` (a price/cost/quote sentence with an amount). Nothing from the message is applied, and `price_change` is escalated about the message with the sentence quoted.
+- Scenarios: `B-date-slip`, `B-missing-docs`, `B-approver-away`, `B-price-change`, `B-tool-outage`, `B-duplicate-delivery`, `B-restart`. Each passes clean and under one crash with 0 invariant violations (`tests/harness/test_b_scenarios.py`). README table "1.3 brief coverage".
+
 ## Sequencing, estimates and cut line
 - **Order:** 1 → 2 → 3 → 4 → 5 → 6 → 7 → 11 (explain + refusals) → 9 → 10 → 8 → 11 (policy tools) → 12 → 13.
   - Tasks 6 and 7 depend only on Task 1 and can swap.

@@ -108,6 +108,13 @@ class JobReport(BaseModel):
     lines: list[dict] = Field(default_factory=list)
 
 
+class InjectResult(BaseModel):
+    kind: str
+    at: str  # sim time the event fires
+    note: str | None = None
+    status: SimStatus
+
+
 def build_keystone_server(host: Host) -> MCPServer:
     mcp = MCPServer(
         "keystone",
@@ -220,6 +227,58 @@ def build_keystone_server(host: Host) -> MCPServer:
         if report is None:
             return JobReport(job_id=jid, ready=False)
         return JobReport(job_id=jid, ready=True, **report)
+
+    @mcp.tool()
+    async def sim_inject(
+        kind: str,
+        party_id: str | None = None,
+        body: str | None = None,
+        subject: str | None = None,
+        submittal_id: str | None = None,
+        new_date: str | None = None,
+        new_price: str | None = None,
+        until: str | None = None,
+        delegate_id: str | None = None,
+        message_id: str | None = None,
+        tool: str | None = None,
+        hours: float | None = None,
+        at: str | None = None,
+    ) -> InjectResult:
+        """Judge tool: drop ONE event into the running simulated world (synthetic data
+        only; nothing leaves the simulation). It fires at the current sim time, or at `at`
+        ("day+N HH:MM" from the scenario start, not in the past), on the next sim_advance.
+        kind and its fields:
+        - vendor_reply: party_id, body, [subject] (free text from a party on file; goes
+          through Keystone's normal inbound checks: extractor, fraud guard, provenance);
+        - date_slip: submittal_id, new_date (YYYY-MM-DD), [party_id] (vendor's revised date);
+        - price_change: submittal_id, new_price (e.g. "USD 48,900"), [party_id];
+        - approver_away: party_id, until (YYYY-MM-DD), [delegate_id] (an out-of-office
+          auto-reply; the delegate must already be on file);
+        - duplicate: message_id (re-deliver an existing message);
+        - tool_outage: tool (e.g. mail_send), hours;
+        - kill_restart: (kill and restart Keystone's process).
+        Unknown parties, submittals or messages are refused, never invented. In replay mode
+        a free-text event is not in the cassette, so the next sim_advance returns a
+        ReplayMiss error: use live mode for unscripted events."""
+        fields = {
+            "kind": kind,
+            "party_id": party_id,
+            "body": body,
+            "subject": subject,
+            "submittal_id": submittal_id,
+            "new_date": new_date,
+            "new_price": new_price,
+            "until": until,
+            "delegate_id": delegate_id,
+            "message_id": message_id,
+            "tool": tool,
+            "hours": hours,
+            "at": at,
+        }
+        result = tool_call(lambda: host.inject(fields))
+        return InjectResult(
+            kind=result["kind"], at=result["at"], note=result["note"], status=SimStatus(**result["status"])
+        )
 
     @mcp.tool()
     async def sim_kill_and_restart() -> SimStatus:

@@ -35,17 +35,29 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel
+
 from keystone.harness.clock import Timer, VirtualClock
 from keystone.harness.faults import FaultInjector, FaultRule, SimulatedCrash
+from keystone.harness.inject import (
+    ApproverAway,
+    Duplicate,
+    KillRestart,
+    ToolOutage,
+    parse_event,
+    render_message,
+    validate_against_world,
+)
 from keystone.harness.scenario import Scenario, parse_offset
 from keystone.llm.gateway import Gateway, LLMUnavailable
 from keystone.runtime.engine import Engine
 from keystone.runtime.gate import Gate
 from keystone.runtime.ledger import EventKind, Ledger
 from keystone.runtime.outbox import Outbox, Outcome
+from keystone.world.models import Message
 from keystone.world.npc import NpcEngine
 from keystone.world.seed import load_seed
-from keystone.world.service import WorldService
+from keystone.world.service import AGENT_ID, WorldService
 from keystone.world.store import WorldStore
 
 __all__ = ["REPO_ROOT", "CrashHook", "Simulation"]
@@ -53,7 +65,7 @@ __all__ = ["REPO_ROOT", "CrashHook", "Simulation"]
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MAX_ITERATIONS = 500
 _CRASH_SPEC = re.compile(r"^([a-z_]+):([A-Za-z_]+)(?:#(\d+))?$")
-_BLOCKING_KINDS = ("npc_reply", "approve")  # a done job still waits for these
+_BLOCKING_KINDS = ("npc_reply", "approve", "inject")  # a done job still waits for these
 
 
 class CrashHook:
@@ -168,6 +180,8 @@ class Simulation:
                 cause="scenario",
             )
         for ev in scenario.events:
+            if ev.kind == "inject":  # R46: a scripted injection; its ids must exist now
+                validate_against_world(parse_event(ev.data), self._store)
             if ev.kind != "fault":
                 self._clock.schedule(
                     parse_offset(ev.at, self.start), {"kind": ev.kind, "data": dict(ev.data)}
@@ -325,6 +339,80 @@ class Simulation:
         self._engine.override_scope(self._job_id, by=by, note=note)
         self._clock.schedule(self._clock.now(), {"kind": "scope_override"})
 
+    def inject(self, event: dict | BaseModel) -> dict:
+        """Drop ONE judge event into the running world (ruling R46, ``harness/inject.py``).
+
+        The event is validated (schema, then every id against the world) and scheduled as a
+        timer at the current sim time or its ``at`` offset (not before now, not after the
+        scenario end); it fires at the next step. Returns ``{kind, at, note}``. Raises
+        ``ValueError`` for a bad event; nothing is scheduled then."""
+        self._require_job()
+        ev = parse_event(event)
+        validate_against_world(ev, self._store)
+        now = self._clock.now()
+        at = now if ev.at is None else parse_offset(ev.at, self.start)
+        if at < now:
+            raise ValueError(f"at {ev.at!r} ({at.isoformat()}) is before now ({now.isoformat()})")
+        if at > self.end:
+            raise ValueError(f"at {ev.at!r} is after the scenario end ({self.end.isoformat()})")
+        self._clock.schedule(at, {"kind": "inject", "event": ev.model_dump(mode="json")})
+        note = None
+        if self._engine.state(self._job_id).status == "done":
+            note = "the job is done and no longer wakes; the event only reaches the world"
+        return {"kind": ev.kind, "at": at.isoformat(), "note": note}
+
+    def _fire_injection(self, data: dict) -> str | None:
+        """Apply a fired ``inject`` timer; return the wake reason it calls for, if any."""
+        ev = parse_event(data)
+        now = self._clock.now()
+        record = {"inject": ev.model_dump(mode="json", exclude_none=True)}
+        if isinstance(ev, ToolOutage):
+            self.faults.add(
+                FaultRule(tool=ev.tool, start=now, end=now + timedelta(hours=ev.hours), count=10**9)
+            )
+            self._store.append("sim_event", record, now, cause="inject")
+            return None
+        if isinstance(ev, KillRestart):
+            self._store.append("sim_event", record, now, cause="inject")
+            self.restart()
+            return None
+        if isinstance(ev, Duplicate):
+            message = self._store.get("message", ev.message_id)
+            if message is None:  # validated at inject time; the world never deletes mail
+                raise ValueError(f"duplicate of unknown message {ev.message_id!r}")
+            self._store.append("message_delivered", {"message": message}, now, cause="inject")
+            return "inbound"
+        sender, subject, body, language = render_message(ev, self._store)
+        # reply on Keystone's latest thread to that party, as a real reply would
+        last = max(
+            (
+                m
+                for m in self._store.query("message", to_party=sender)
+                if m["from_party"] == AGENT_ID
+            ),
+            key=lambda m: (m["sent_at"], m["id"]),
+            default=None,
+        )
+        if subject is None:
+            prefix = "Automatic reply: " if isinstance(ev, ApproverAway) else ""
+            subject = prefix + (f"Re: {last['subject']}" if last else "(no subject)")
+        mid = self._service.next_message_id()
+        msg = Message(
+            id=mid,
+            channel="email",
+            thread_id=last["thread_id"] if last else f"T-{mid}",
+            from_party=sender,
+            to_party=AGENT_ID,
+            sent_at=now,
+            subject=subject,
+            body=body,
+            language=language,
+        )
+        self._store.append(
+            "message_delivered", {"message": msg.model_dump(mode="json")}, now, cause="inject"
+        )
+        return "inbound"
+
     def awaiting_approvals(self) -> list[str]:
         if not self._job_id:
             return []
@@ -437,4 +525,6 @@ class Simulation:
         if kind == "crash_point":
             self.restart()
             return None
+        if kind == "inject":  # sim_inject puts "event"; a scenario's inject event "data"
+            return self._fire_injection(p["event"] if "event" in p else p["data"])
         raise ValueError(f"unknown timer kind {kind!r}")

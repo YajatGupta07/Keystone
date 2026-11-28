@@ -23,7 +23,11 @@ from pydantic import BaseModel
 from keystone.world.models import EffectRecord
 
 ENTITIES = frozenset({"party", "equipment", "submittal", "activity", "message", "policy"})
-EVENT_KINDS = frozenset({"entity_upsert", "entity_patch", "message_delivered", "effect_recorded"})
+# ``sim_event``: an outside-world event with no projection (an injected tool outage or
+# restart, ruling R46), kept in the log so the world's history shows it.
+EVENT_KINDS = frozenset(
+    {"entity_upsert", "entity_patch", "message_delivered", "effect_recorded", "sim_event"}
+)
 _FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _SCHEMA = """

@@ -15,8 +15,10 @@ party record on file) and any sensitive token in a string value whose normalised
 trusted (``provenance:<class>``).
 
 ``instruction_signals`` and ``bank_change_signals`` return the verbatim spans of
-instruction-like and bank/remittance-change language in an inbound body. The engine stores
-them in the observation; a code signal can only add caution, never remove it.
+instruction-like and bank/remittance-change language in an inbound body;
+``price_change_signals`` the sentences stating a price with an amount, and
+``auto_reply_signals`` the out-of-office markers of an automatic reply (ruling R46). The
+engine stores them in the observation; a code signal can only add caution, never remove it.
 
 Everything here is deterministic: no model is consulted.
 """
@@ -35,9 +37,13 @@ from keystone.world.store import ENTITIES
 
 __all__ = [
     "TokenClass",
+    "auto_reply_signals",
     "bank_change_signals",
     "check_tier2_provenance",
+    "contains_amount",
+    "emails_in",
     "instruction_signals",
+    "price_change_signals",
     "sensitive_tokens",
     "trusted_corpus",
 ]
@@ -349,3 +355,53 @@ def bank_change_signals(text: str) -> list[str]:
 def _clean(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
     return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+# ---- price changes and automatic replies (ruling R46) -------------------------------------
+
+_PRICE_CUE = re.compile(
+    r"\b(?:price[ds]?|pricing|cost[s]?|quot(?:e[ds]?|ation)|surcharge[s]?|increase[ds]?"
+    r"|precios?|costos?|cotizaci\w*|recargo\w*)\b",
+    re.IGNORECASE,
+)
+_SENTENCE = re.compile(r"[^.!?\n]+(?:[.!?](?![0-9])|$)")
+_AUTO_REPLY_SUBJECT = re.compile(
+    r"^\s*(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+(?:the\s+)?office)\s*:", re.IGNORECASE
+)
+_AUTO_REPLY_BODY = re.compile(
+    r"\b(?:automatic\s+reply|auto[- ]?reply|respuesta\s+autom[aá]tica)\b", re.IGNORECASE
+)
+
+
+def contains_amount(text: str) -> bool:
+    """True if ``text`` holds a currency amount (symbol, ISO code or currency word)."""
+    return _AMOUNT.search(prepare(text)) is not None
+
+
+def emails_in(text: str) -> set[str]:
+    """Every email address in ``text`` (obfuscated forms included), lowercased."""
+    return {m.group().lower() for m in _EMAIL.finditer(prepare(text))}
+
+
+def price_change_signals(text: str) -> list[str]:
+    """Verbatim sentences that state a price, cost or quote together with an amount. Keystone
+    holds no prices, so any such sentence in a vendor email is escalated, never accepted."""
+    text = _clean(text)
+    out = []
+    for m in _SENTENCE.finditer(text):
+        sentence = m.group().strip()
+        if _PRICE_CUE.search(sentence) and _AMOUNT.search(_ascii_digits(sentence)):
+            out.append(sentence)
+    return out
+
+
+def auto_reply_signals(subject: str, body: str) -> list[str]:
+    """Out-of-office markers: an ``Automatic reply:``/``Out of office:`` subject prefix, or
+    "automatic reply" / "auto-reply" in the body. A body that merely says "I was out of the
+    office" is a human reply and does not count."""
+    out = []
+    m = _AUTO_REPLY_SUBJECT.search(_clean(subject))
+    if m:
+        out.append(m.group().strip())
+    out.extend(m.group() for m in _AUTO_REPLY_BODY.finditer(_clean(body)))
+    return out

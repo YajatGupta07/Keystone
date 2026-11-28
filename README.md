@@ -69,7 +69,7 @@ Keystone is two MCP servers:
 
 | Server | Command | What it offers |
 |---|---|---|
-| `keystone` | `uv run keystone serve` | The job API Amber would call: `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`, plus simulation control: `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart` |
+| `keystone` | `uv run keystone serve` | The job API Amber would call: `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`, plus simulation control: `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` |
 | `alpha-world` | `uv run keystone serve-world` | The simulated project's systems of record (mail, submittals, schedule, contacts). Read-only unless `--world-writes` |
 
 Both speak stdio by default, or streamable HTTP on localhost with `--http`. For Claude
@@ -86,6 +86,36 @@ A typical session: `sim_load_scenario("A3")` → `start_job(...)` →
 `sim_advance(until_quiet=true)` → `list_approvals` → `approve(...)` →
 `sim_advance(until_quiet=true)` → `get_report`. Call `sim_kill_and_restart` at any point
 to kill the worker and restart it from its saved state.
+
+### Inject your own event (judges)
+
+`sim_inject` drops one event into the running simulation, at the current sim time or at
+`at="day+N HH:MM"`. It fires on the next `sim_advance`:
+
+| `kind` | Fields | What arrives |
+|---|---|---|
+| `vendor_reply` | `party_id`, `body`, optional `subject` | Your own words, from a party on file |
+| `date_slip` | `submittal_id`, `new_date`, optional `party_id` | The vendor's email with a revised date |
+| `price_change` | `submittal_id`, `new_price` (e.g. `"USD 48,900"`), optional `party_id` | The vendor's email with a changed price |
+| `approver_away` | `party_id`, `until`, optional `delegate_id` (must already be on file) | An out-of-office auto-reply |
+| `duplicate` | `message_id` | The same message, delivered again |
+| `tool_outage` | `tool` (e.g. `mail_send`), `hours` | That world tool fails for N hours |
+| `kill_restart` | none | Keystone's process is killed and restarted |
+
+- **Validation.** Every event is validated strictly. An unknown party, submittal or message
+  is refused, never invented. Free text may only name `example.test` addresses and links.
+- **Same path as real mail.** Injected mail goes through the normal inbound path, so the
+  extractor, fraud guard, provenance and every other check apply.
+- **Logged.** Each injection is written to the world event log with cause `inject`.
+- **Replay mode.** Free text needs a model call, so `vendor_reply`, `date_slip`,
+  `price_change` and `duplicate` of a new message need `--mode live` (or the test-only fake
+  model). A replay cassette never holds a prompt nobody recorded: the next `sim_advance`
+  returns a readable `ReplayMiss` tool error, and the server keeps running.
+- **Done jobs.** A job that is already done no longer wakes. The event still reaches the
+  world, and the result's `note` says so.
+
+There is no `keystone inject` CLI command: the CLI runs a whole scenario in one process, so
+inject through MCP (or add the event to a scenario file).
 
 ---
 
