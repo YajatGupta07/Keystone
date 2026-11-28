@@ -13,6 +13,7 @@ card when the card does not already carry the goal.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from datetime import datetime
 from importlib.resources import files
 
@@ -72,9 +73,17 @@ def _party_of(world: WorldService, message_id: str) -> str:
         return "unknown"
 
 
-def _fact_lines(world: WorldService, new_facts: list[ReplyFacts]) -> list[str]:
+def _fact_lines(
+    world: WorldService, new_facts: list[ReplyFacts], withheld: Collection[str] = frozenset()
+) -> list[str]:
     lines: list[str] = []
     for f in sorted(new_facts, key=lambda f: f.message_id):
+        if f.message_id in withheld:  # a bank-change request or a frozen sender (R42)
+            lines.append(
+                f"{f.message_id} from={_party_of(world, f.message_id)} "
+                "!! bank-change request: party frozen, content withheld"
+            )
+            continue
         promised = f.promised_date.isoformat() if f.promised_date else "none"
         lines.append(
             f"{f.message_id} from={_party_of(world, f.message_id)} intent={f.intent} "
@@ -168,7 +177,10 @@ def build_state_card(
     world: WorldService,
     new_facts: list[ReplyFacts],
     risk: list[RiskItem] | None,
+    withheld: Collection[str] = frozenset(),
 ) -> str:
+    """``withheld``: message ids whose content the planner must not see (ruling R42): each
+    renders in NEW FACTS as one line with no quotes, dates or intent."""
     now = world.clock_now()
     record_lines, known_ids = _record_lines(world, now)
     comms = _comms_lines(world, known_ids)
@@ -213,7 +225,7 @@ def build_state_card(
             *_section("OPEN INTENTS", intents),
             *_section("WAITS", waits),
             *_section("COMMS", com),
-            *_section("NEW FACTS", _fact_lines(world, new_facts), _UNTRUSTED),
+            *_section("NEW FACTS", _fact_lines(world, new_facts, withheld), _UNTRUSTED),
             *_section("RECORDS", rec, _TRUSTED),
             *_section("RISK", _risk_lines(risk)),
             *_section("ESCALATIONS RAISED", escalations),

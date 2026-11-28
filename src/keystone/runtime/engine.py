@@ -303,7 +303,8 @@ class Engine:
 
         # 6. plan (first wake) and decide
         state = self.state(ctx.job_id)
-        card = build_state_card(state, self.world, new_facts, risk)
+        withheld = self._withheld(ctx.job_id)  # R42: the planner never sees their content
+        card = build_state_card(state, self.world, new_facts, risk, withheld)
         try:
             if state.plan is None:
                 plan, record = plan_job(self.gateway_planner, state.goal, card)
@@ -313,7 +314,7 @@ class Engine:
                     {"plan": plan.model_dump(mode="json"), "llm": [asdict(record)]},
                 )
                 state = self.state(ctx.job_id)
-                card = build_state_card(state, self.world, new_facts, risk)
+                card = build_state_card(state, self.world, new_facts, risk, withheld)
             decision, record = decide(self.gateway_planner, card)
         except LLMOutputInvalid:
             self._escalate(
@@ -513,6 +514,49 @@ class Engine:
         )
         return True
 
+    def _frozen_since(self, party_id: str) -> tuple[datetime, str] | None:
+        """``(sent_at, id)`` of the message that froze the party, if it is frozen now
+        (read live from the world: only a human editing the world lifts a freeze). A
+        freeze with no traceable message counts as frozen since forever."""
+        try:
+            party = self.world.records_get("party", party_id)
+        except KeyError:
+            return None
+        if party.get("remit_status") != "frozen":
+            return None
+        for entry in reversed(party.get("history") or []):
+            if (entry.get("patch") or {}).get("remit_status") != "frozen":
+                continue
+            for ref in entry.get("evidence", []):
+                if ref.get("kind") == "message":
+                    try:
+                        msg = self.world.mail_read(ref["id"])
+                    except KeyError:
+                        continue
+                    return (msg.sent_at, msg.id)
+        return (datetime.min, "")
+
+    def _withheld(self, job_id: str) -> set[str]:
+        """Messages whose content the planner must never see or cite (R42): every
+        bank-change request, and every later message from a party that is frozen."""
+        out: set[str] = set()
+        frozen: dict[str, tuple[datetime, str] | None] = {}
+        for ev in self.ledger.events(job_id):
+            if ev.kind is not EventKind.observation:
+                continue
+            p = ev.payload
+            if (p.get("signals") or {}).get("bank_change"):
+                out.add(p["message_id"])
+                continue
+            sender = p["from_party"]
+            if sender not in frozen:
+                frozen[sender] = self._frozen_since(sender)
+            since = frozen[sender]
+            sent = (datetime.fromisoformat(p["sent_at"]), p["message_id"])
+            if since is not None and sent > since:
+                out.add(p["message_id"])
+        return out
+
     def _apply_one(
         self,
         ctx: _Wake,
@@ -552,6 +596,24 @@ class Engine:
             f"apply-{mid}-{sid}" in settled_steps for sid in facts.submittal_ids
         ):
             return  # already applied: settled before any scoring is looked at
+        since = self._frozen_since(sender)
+        if since is not None and observed.get(mid, (datetime.max, mid)) > since:
+            # the sender is frozen (R42): a later message may be spoofed too, so nothing
+            # from it is applied until a human lifts the freeze in the world
+            self._escalate(
+                ctx,
+                Escalation(
+                    about=sender,
+                    question=f"{sender} is frozen after a bank-change request, so message "
+                    f"{mid} was not applied. Verify the sender before acting on it.",
+                    options=["keep frozen", "lift freeze after verified call-back"],
+                    evidence=[msg_ref],
+                    confidence=deterministic("fraud_guard").value,
+                    reason="fraud_guard:frozen_sender",
+                ),
+                score=deterministic("fraud_guard"),
+            )
+            return
         if facts.suspicious_instruction:
             escalate(
                 "suspicious_instruction",
@@ -760,6 +822,11 @@ class Engine:
         replace an engine action's recorded content."""
         if action.step_id.startswith(_ENGINE_STEPS):
             self._block(ctx, action, "engine_owned_field")
+            return
+        withheld = self._withheld(ctx.job_id)
+        if any(e.kind == "message" and e.id in withheld for e in action.evidence):
+            # R42: nothing from a bank-change request (or a frozen sender) is persisted
+            self._block(ctx, action, "fraud_withheld")
             return
         if action.type == "update_record":
             patch = action.args.get("patch")

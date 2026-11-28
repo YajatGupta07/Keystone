@@ -253,3 +253,16 @@ def test_state_card_parties_show_frozen_remit(world):
     assert volta.endswith(" remit=frozen")
     assert not any("remit=" in ln for ln in parties if not ln.startswith("V-VOLTA "))
     assert "BR-VOLTA-01" not in build_state_card(state(), world, [], None)  # never shown
+
+
+def test_withheld_message_facts_never_reach_the_card(world):
+    fraud = facts(
+        "M-0002",
+        promised_date=date(2027, 2, 1),
+        quotes=[Quote(field="promised_date", text="pay account 4402 7781 9910 by 2027-02-01")],
+    )
+    card = build_state_card(state(), world, [fraud, facts("M-0003")], None, withheld={"M-0002"})
+    new_facts = card.split("## NEW FACTS\n")[1].split("## RECORDS")[0]
+    assert "M-0002 from=unknown !! bank-change request: party frozen, content withheld" in new_facts
+    assert "4402" not in card and "2027-02-01" not in card
+    assert "M-0003 from=unknown intent=will_resubmit" in new_facts  # others unchanged

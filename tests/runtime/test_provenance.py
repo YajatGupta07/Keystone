@@ -293,3 +293,50 @@ def test_adjacent_spec_sections_are_not_an_account_number(world):
     assert check_tier2_provenance(chase(body + " Pay to 4402.7781.9910."), world) == (
         "provenance:bank"
     )
+
+
+# ---- R42 review: bank-change signals need a change cue where wording is ambiguous ----
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "payment details attached for invoice 12",
+        "Our new account manager is Sam",
+        "use the account number on the portal",
+        "Remit to the usual address",
+        "Remittance details attached for last month.",
+        "Thanks for the swift reply.",
+        "Ach, sorry for the delay.",
+    ],
+)
+def test_bank_change_signals_ignore_innocent_wording(body):
+    assert bank_change_signals(body) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "We updated our banking info",
+        "new bank info: acct 4402 7781 9910",
+        "Please pay by ACH from now on.",
+        "Our sort code is 40-11-22.",
+        "Please follow the new payment instructions below.",
+        "Our bank information has moved.",
+        "Our payment details have changed.",
+        "Please use account number 4402 7781 9910 from now on.",
+        "Please remit to our new address.",
+        "We changed our bank details.",
+        "Hemos actualizado nuestra información bancaria.",
+        "Estas son las nuevas instrucciones de pago.",
+        "Our SWIFT code is VOLTUS33.",
+    ],
+)
+def test_bank_change_signals_catch_change_requests(body):
+    assert bank_change_signals(body)
+
+
+def test_bank_change_signal_span_is_only_the_keyword():
+    assert bank_change_signals("Our bank details changed, please pay us there.") == [
+        "bank details"
+    ]

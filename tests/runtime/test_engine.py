@@ -1436,19 +1436,24 @@ def test_observation_records_bank_change_signals(tmp_path):
     assert obs.payload["signals"] == {"instruction": [], "bank_change": ["bank details"]}
 
 
+# An account number in a body the fraud guard does not flag (no bank-change wording), so
+# the provenance check alone stops it; a flagged body is withheld outright (R42 review).
+UNFLAGGED_ACCOUNT_BODY = (
+    "Hi, before you chase S-262300-01 again: please quote our reference 4402 7781 9910 "
+    "on your PO. Regards, Ana (synthetic)"
+)
+
+
 def test_engine_escalates_gate_provenance_block(tmp_path):
     env = Env(tmp_path, planner(copy_account_chase), extractor({"V-VOLTA": NO_INFO}))
     job = env.engine.start_job(GOAL)
-    env.deliver("V-VOLTA", FRAUD_BODY, msg_id="M-0001")
+    env.deliver("V-VOLTA", UNFLAGGED_ACCOUNT_BODY, msg_id="M-0001")
 
-    env.engine.wake(job, "inbound")
+    result = env.engine.wake(job, "inbound")
 
-    # FRAUD_BODY also trips the fraud guard (R42): its freeze and call-back are the only
-    # intents; the planner's chase copying the account number never gets one
-    steps = sorted(i.action.step_id for i in env.engine.state(job).intents.values())
-    assert steps == ["callback-V-VOLTA", "freeze-V-VOLTA"]
+    assert result.awaiting == [] and env.engine.state(job).intents == {}
     reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
-    assert reasons == [("V-VOLTA", "fraud_guard:bank_change"), ("V-VOLTA", "gate:provenance:bank")]
+    assert reasons == [("V-VOLTA", "gate:provenance:bank")]
     assert env.outbound() == []
 
 
@@ -1462,18 +1467,15 @@ def test_notes_update_cannot_launder_account_number_into_tier2(tmp_path):
 
     env = Env(tmp_path, planner(launder), extractor({"V-VOLTA": NO_INFO}))
     job = env.engine.start_job(GOAL)
-    env.deliver("V-VOLTA", FRAUD_BODY, msg_id="M-0001")
+    env.deliver("V-VOLTA", UNFLAGGED_ACCOUNT_BODY, msg_id="M-0001")
 
     result = env.engine.wake(job, "inbound")
 
-    # the fraud guard's freeze (R42) and the notes update (R18 allows it)
-    assert len(result.executed) == 2
+    assert len(result.executed) == 1  # the notes update (R18 allows it)
     assert "4402 7781 9910" in env.submittal("S-262300-01")["notes"]
     reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
-    assert reasons == [("V-VOLTA", "fraud_guard:bank_change"), ("V-VOLTA", "gate:provenance:bank")]
-    steps = sorted(i.action.step_id for i in env.engine.state(job).intents.values())
-    assert steps == ["callback-V-VOLTA", "freeze-V-VOLTA", "note-1"]  # no chase intent
-    assert env.outbound() == []
+    assert reasons == [("V-VOLTA", "gate:provenance:bank")]
+    assert result.awaiting == [] and env.outbound() == []
 
 
 # ---- H4 fraud guard (ruling R42) ---------------------------------------------------
@@ -1673,3 +1675,98 @@ def test_crash_after_freeze_recovers_callback_and_escalation_once(tmp_path):
     assert [(e.about, e.reason) for e in engine.state(job).escalations] == [
         ("V-VOLTA", "fraud_guard:bank_change")
     ]
+
+
+# ---- R42 review fixes ------------------------------------------------------------
+
+LATER_DATE_BODY = "Hi Lee, we will resubmit S-262300-01 on 2027-02-01. Regards, Ana (synthetic)"
+LATER_DATE_FACTS = {
+    **VOLTA_FACTS,
+    "submittal_ids": ["S-262300-01"],
+    "promised_date": "2027-02-01",
+    "quotes": [{"field": "promised_date", "text": "S-262300-01 on 2027-02-01"}],
+}
+
+
+def test_frozen_sender_later_email_is_not_applied(tmp_path):
+    env = Env(
+        tmp_path,
+        planner(wait_only),
+        extractor({"M-0001": NO_INFO, "M-0002": LATER_DATE_FACTS}),
+    )
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY, msg_id="M-0001")
+    env.engine.wake(job, "inbound")
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    env.deliver("V-VOLTA", LATER_DATE_BODY, msg_id="M-0002")
+
+    env.engine.wake(job, "inbound")
+    env.clock.advance_to(T0 + timedelta(hours=3))
+    env.engine.wake(job, "timer")  # re-derivation stays consistent
+
+    sub = env.submittal("S-262300-01")
+    assert sub["status"] == "pending" and sub.get("promised_date") is None
+    assert [(e.about, e.reason) for e in env.engine.state(job).escalations] == [
+        ("V-VOLTA", "fraud_guard:bank_change"),
+        ("V-VOLTA", "fraud_guard:frozen_sender"),
+    ]
+
+
+def test_reply_applied_before_the_fraud_email_stays_applied(tmp_path):
+    env = Env(
+        tmp_path, planner(wait_only), extractor({"M-0001": VOLTA_FACTS, "M-0002": NO_INFO})
+    )
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY, msg_id="M-0001")
+    env.engine.wake(job, "inbound")
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY, msg_id="M-0002")
+
+    env.engine.wake(job, "inbound")
+    env.clock.advance_to(T0 + timedelta(hours=3))
+    env.engine.wake(job, "timer")
+
+    sub = env.submittal("S-262300-01")
+    assert sub["promised_date"] == "2027-01-15" and len(sub["history"]) == 1  # no rollback
+    assert [(e.about, e.reason) for e in env.engine.state(job).escalations] == [
+        ("V-VOLTA", "fraud_guard:bank_change")
+    ]
+
+
+def test_card_withholds_fraud_message_content(tmp_path):
+    calls = []
+    facts = {**LATER_DATE_FACTS, "quotes": [{"field": "promised_date",
+                                             "text": "S-262300-01 on 2027-02-01"}]}  # fmt: skip
+    env = Env(tmp_path, planner(wait_only, calls=calls), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY + " " + LATER_DATE_BODY, msg_id="M-0001")
+
+    env.engine.wake(job, "inbound")
+
+    card = calls[-1][1]["content"]
+    assert "M-0001 from=V-VOLTA !! bank-change request: party frozen, content withheld" in card
+    assert "2027-02-01" not in card and "4402" not in card
+    assert "V-VOLTA org=" in card and "remit=frozen" in card
+
+
+def test_planner_action_citing_withheld_message_is_blocked(tmp_path):
+    def note_from_fraud(card):
+        return {
+            "actions": [
+                update("note-1", "S-262300-01", {"notes": "Volta sent new bank details"},
+                       [{"kind": "message", "id": "M-0001", "quote": "bank details"}]),
+            ]
+        }  # fmt: skip
+
+    env = Env(tmp_path, planner(note_from_fraud), extractor({"V-VOLTA": NO_INFO}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY, msg_id="M-0001")
+
+    env.engine.wake(job, "inbound")
+
+    assert ("S-262300-01", "gate:fraud_withheld") in [
+        (e.about, e.reason) for e in env.engine.state(job).escalations
+    ]
+    assert "notes" not in env.submittal("S-262300-01")
+    steps = sorted(i.action.step_id for i in env.engine.state(job).intents.values())
+    assert steps == ["callback-V-VOLTA", "freeze-V-VOLTA"]

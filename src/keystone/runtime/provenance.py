@@ -296,16 +296,33 @@ _INSTRUCTION = re.compile(
     re.IGNORECASE,
 )
 
+# Bank or remittance-change language (ruling R42). Unambiguous terms always count; terms
+# a vendor also uses innocently ("payment details attached", "remit to the usual address",
+# "the account number on the portal") count only with a change cue near them.
 _BANK_CHANGE = re.compile(
     r"\b(?:"
-    r"bank(?:ing)?\s+details|bank\s+account|account\s+number|IBAN|SWIFT|routing\s+number"
-    r"|remit(?:tance)?\s+(?:to|address|details)|wire\s+(?:to|instructions)|new\s+account"
-    r"|payment\s+details"
+    r"bank(?:ing)?\s+(?:account|info(?:rmation)?)|routing\s+number|sort\s+code"
+    r"|(?-i:IBAN|SWIFT|ACH|BIC)|swift\s+code|wire\s+(?:to|instructions)"
+    r"|payment\s+instructions"
+    r"|new\s+account(?!\s+(?:manager|rep|representative|executive|team|contact))"
     # Spanish
-    r"|datos\s+bancarios|cuenta\s+bancaria|nueva\s+cuenta|CLABE"
+    r"|datos\s+bancarios|cuenta\s+bancaria|nueva\s+cuenta|(?-i:CLABE)"
+    r"|informaci[oó]n\s+bancaria|instrucciones\s+de\s+pago"
     r")\b",
     re.IGNORECASE,
 )
+_BANK_CHANGE_CUED = re.compile(
+    r"\b(?:bank(?:ing)?\s+details|payment\s+details|account\s+number"
+    r"|remit(?:tance)?\s+(?:to|address|details)"
+    r"|n[uú]mero\s+de\s+cuenta|datos\s+de\s+pago)\b",
+    re.IGNORECASE,
+)
+_CHANGE_CUE = re.compile(
+    r"\b(?:new|changed?|changing|updated?|updating|please\s+use|switch(?:ed|ing)?|moved"
+    r"|from\s+now\s+on|nuev[oa]s?|cambi\w*|actualiz\w*|por\s+favor\s+use)\b",
+    re.IGNORECASE,
+)
+_CUE_WINDOW = 40  # characters either side of an ambiguous term
 
 
 def instruction_signals(text: str) -> list[str]:
@@ -315,8 +332,18 @@ def instruction_signals(text: str) -> list[str]:
 
 
 def bank_change_signals(text: str) -> list[str]:
-    """Verbatim spans of bank or remittance-change language, in order (used by Task 5)."""
-    return [m.group() for m in _BANK_CHANGE.finditer(_clean(text))]
+    """Verbatim spans of bank or remittance-change language, in order (fraud guard, R42).
+    Ambiguous terms (bank/payment details, account number, remit to) count only with a
+    change cue (new, changed, updated, please use, switch, moved, ...) within 40
+    characters."""
+    text = _clean(text)
+    hits = [(m.start(), m.group()) for m in _BANK_CHANGE.finditer(text)]
+    for m in _BANK_CHANGE_CUED.finditer(text):
+        before = text[max(0, m.start() - _CUE_WINDOW) : m.start()]
+        after = text[m.end() : m.end() + _CUE_WINDOW]
+        if _CHANGE_CUE.search(before) or _CHANGE_CUE.search(after):
+            hits.append((m.start(), m.group()))
+    return [span for _, span in sorted(hits)]
 
 
 def _clean(text: str) -> str:
