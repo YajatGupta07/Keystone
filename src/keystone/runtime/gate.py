@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from enum import IntEnum
 
 from pydantic import BaseModel
@@ -31,7 +32,7 @@ from keystone.runtime.decisions import Action
 from keystone.runtime.policy import RuleVerdict, evaluate
 from keystone.runtime.provenance import check_tier2_provenance
 from keystone.runtime.scope import FORBIDDEN_ACTIONS
-from keystone.runtime.state import JobState
+from keystone.runtime.state import IntentRecord, JobState
 from keystone.world.service import AGENT_ID, UnknownParty, WorldService
 
 
@@ -70,7 +71,14 @@ def idempotency_key(job_id: str, step_id: str, action_type: str, target: dict, a
 
 
 class Gate:
-    def check(self, action: Action, state: JobState, world: WorldService) -> GateResult:
+    def check(
+        self,
+        action: Action,
+        state: JobState,
+        world: WorldService,
+        other_intents: Iterable[IntentRecord] = (),
+    ) -> GateResult:
+        """``other_intents``: every other job's intents, counted by policy rules (R44)."""
         tier = TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)
 
         def result(allowed: bool, reason: str) -> GateResult:
@@ -112,7 +120,7 @@ class Gate:
         key = idempotency_key(state.job_id, action.step_id, action.type, action.target, action.args)
         if key in state.intents:  # admitted earlier: rules are not re-evaluated (R44)
             return result(True, "ok")
-        verdicts = evaluate(action, key, state, world, world.clock_now())
+        verdicts = evaluate(action, key, state, world, world.clock_now(), other_intents)
         block = next((v for v in verdicts if v.verdict == "block"), None)
         out = result(block is None, "ok" if block is None else f"policy:{block.rule_id}")
         return out.model_copy(update={"policy": verdicts})

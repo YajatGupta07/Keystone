@@ -8,10 +8,15 @@ Two rule kinds:
 
 - ``rate_limit``: at most ``n`` actions of one type to a party (``count_by: party``) or to a
   party about one submittal (``count_by: party_item``) inside a window of ``window_days``
-  calendar or business days. It counts the Keystone messages already in the world plus this
-  job's open intents (``recorded``/``awaiting_approval``/``approved``) of the same type and
-  party, never the intent under check (its own key) and never an intent twice (one already
-  in the world as a message counts once, as that message). A message is inside the window iff
+  calendar or business days. It counts the Keystone messages already in the world plus the
+  open intents (``recorded``/``awaiting_approval``/``approved``) of the same type and party
+  of EVERY job (this job's ``state`` plus ``other_intents``, which the engine folds from the
+  rest of the ledger), never the intent under check (its own key) and never an intent twice
+  (one already in the world as a message counts once, as that message). Open intents count
+  with no window: they have not been sent yet, so they would land inside any window, which
+  is deliberately conservative. A message's items are its recorded ``about`` (set by
+  ``mail_send`` from the action's args) plus the known submittal ids its subject or body
+  names as whole tokens, so a chase naming an item only in ``about`` still counts. A message is inside the window iff
   ``sent_at > now - window_days`` (calendar) or ``add_business_days(sent_at, window_days) >
   now`` (business), so Mon 11:00 + 3 business days == Thu 11:00 is already outside. A
   ``party_item`` rule applies only to the submittals the action names (``action_items``); an
@@ -27,6 +32,8 @@ later (exactly-once). This module must not import ``gate.py``: the gate passes t
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
@@ -34,7 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from keystone.harness.clock import add_business_days
 from keystone.runtime.decisions import Action
-from keystone.runtime.state import JobState
+from keystone.runtime.state import IntentRecord, JobState
 from keystone.world.service import AGENT_ID, WorldService
 from keystone.world.store import WorldStore
 
@@ -140,7 +147,13 @@ def _known_ids(store: WorldStore) -> set[str]:
 
 
 def _mentioned(text: str, known: set[str]) -> set[str]:
-    return {sid for sid in known if sid in text}
+    """Known ids named as whole tokens (S-1 is not inside S-10; same rule as claims)."""
+    return {sid for sid in known if re.search(rf"(?<![\w-]){re.escape(sid)}(?![\w-])", text)}
+
+
+def _message_items(message: dict, known: set[str]) -> set[str]:
+    about = {str(a) for a in message.get("about") or []}
+    return about | _mentioned(f"{message['subject']} {message['body']}", known)
 
 
 def action_items(action: Action, known_submittal_ids: set[str]) -> set[str]:
@@ -172,7 +185,12 @@ def _in_window(sent_at: datetime, now: datetime, rule: RateLimit) -> bool:
 
 
 def _rate_limit(
-    rule: RateLimit, action: Action, key: str, state: JobState, store: WorldStore, now: datetime
+    rule: RateLimit,
+    action: Action,
+    key: str,
+    intents: list[IntentRecord],
+    store: WorldStore,
+    now: datetime,
 ) -> RuleVerdict:
     def verdict(v: Literal["pass", "block"], detail: str) -> RuleVerdict:
         return RuleVerdict(rule_id=rule.id, kind=rule.kind, verdict=v, detail=detail)
@@ -200,12 +218,8 @@ def _rate_limit(
                 continue  # this very action, already sent (crash before confirm)
             if not _in_window(datetime.fromisoformat(m["sent_at"]), now, rule):
                 continue
-            mentioned = _mentioned(f"{m['subject']} {m['body']}", known)
-            own = state.intents.get(m.get("idempotency_key") or "")
-            if own is not None:
-                mentioned |= action_items(own.action, known)
-            prior.append(mentioned)
-    for record in state.intents.values():
+            prior.append(_message_items(m, known))
+    for record in intents:
         if record.key == key or record.key in sent_keys:
             continue
         if record.status not in OPEN_INTENT_STATUSES or record.action.type != rule.action:
@@ -259,16 +273,25 @@ def _require_before(
 
 
 def evaluate(
-    action: Action, key: str, state: JobState, world: WorldService, now: datetime
+    action: Action,
+    key: str,
+    state: JobState,
+    world: WorldService,
+    now: datetime,
+    other_intents: Iterable[IntentRecord] = (),
 ) -> list[RuleVerdict]:
-    """One verdict per active rule whose action type (and party, if set) matches."""
+    """One verdict per active rule whose action type (and party, if set) matches.
+
+    ``other_intents``: the intents of every other job in the ledger, so two jobs cannot each
+    admit a chase that only together break a rule."""
     store = _store(world)
+    intents = [*state.intents.values(), *other_intents]
     verdicts: list[RuleVerdict] = []
     for rule in active_rules(store):
         if not _applies(rule, action):
             continue
         if isinstance(rule, RateLimit):
-            verdicts.append(_rate_limit(rule, action, key, state, store, now))
+            verdicts.append(_rate_limit(rule, action, key, intents, store, now))
         else:
             verdicts.append(_require_before(rule, action, store))
     return verdicts
@@ -295,7 +318,7 @@ def check_policy_history(world: WorldStore) -> list[str]:
             if rule.party is not None and rule.party != party:
                 continue
             at = datetime.fromisoformat(m["sent_at"])
-            items = _mentioned(f"{m['subject']} {m['body']}", known)
+            items = _message_items(m, known)
             prior = [p for t, p in history.get(party, []) if _in_window(t, at, rule)]
             if rule.count_by == "party":
                 if len(prior) >= rule.n:

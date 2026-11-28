@@ -74,6 +74,9 @@ class Message(BaseModel):
     body: str
     language: str = "en"
     idempotency_key: str | None = None
+    # Submittal ids a Keystone send_email named in its ``about`` (ruling R44 review), so
+    # policy counting sees what a message was about even when its text never names it.
+    about: list[str] = Field(default_factory=list)
 
 
 class EffectRecord(BaseModel):

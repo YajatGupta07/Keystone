@@ -36,6 +36,12 @@ class Outcome(BaseModel):
     error: str | None = None  # set when status is "failed" on this call
 
 
+def _about(action: Action) -> list[str]:
+    """The submittal ids a send names in ``about``, recorded on the world message (R44)."""
+    about = action.args.get("about")
+    return [a for a in about if isinstance(a, str)] if isinstance(about, list) else []
+
+
 def _no_hook(point: str) -> None:
     return None
 
@@ -157,6 +163,7 @@ class Outbox:
                 action.args["body"],
                 action.args.get("thread_id"),
                 key,
+                about=_about(action),
             )
             return sent.model_dump(mode="json")
         if action.type == "update_record":

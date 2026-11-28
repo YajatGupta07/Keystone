@@ -1086,7 +1086,7 @@ class Engine:
 
     def _submit(self, ctx: _Wake, action: Action) -> None:
         state = self.state(ctx.job_id)
-        result = self.gate.check(action, state, self.world)
+        result = self.gate.check(action, state, self.world, self._other_intents(ctx.job_id))
         if result.policy:  # R44: every real policy evaluation is logged, pass or block
             self._append(
                 ctx,
@@ -1108,6 +1108,13 @@ class Engine:
             self._escalate(
                 ctx, self._failure_escalation(action, outcome), score=deterministic("effect_failed")
             )
+
+    def _other_intents(self, job_id: str) -> list[IntentRecord]:
+        """Every other job's intents (R44 review): policy rules count open intents across
+        jobs, so two jobs cannot each admit a chase that together break a rule. The ledger
+        caches its events, so this is a fold per other job, with no extra reads."""
+        jobs = sorted({e.job_id for e in self.ledger.events()} - {job_id})
+        return [r for j in jobs for r in fold(self.ledger.events(j)).intents.values()]
 
     def _retry_outage_failures(self, ctx: _Wake) -> None:
         """Re-run intents whose last failure was a tool outage (after reconcile, so safe).

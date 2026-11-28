@@ -386,3 +386,75 @@ def test_invariant_flags_spacing_violation(store):
     sent(store, "M-0002", MON + timedelta(days=3, hours=1))  # Thu 10:00
     sent(store, "M-0003", MON + timedelta(hours=3), to="V-POLAR", sid=None)  # other party
     assert check_policy_history(store) == [f"policy_violation:POL-CADENCE-2:V-STEADY:{SID}"]
+
+
+# ---- review fixes (R44 review) ---------------------------------------------------------
+
+
+def _engine(tmp_path, store, now, actions_by_goal):
+    clock = VirtualClock(now)
+    world = WorldService(store, clock)
+
+    def responder(messages):
+        if messages[0]["content"] == load_prompt("plan"):
+            return json.dumps({"steps": [{"id": "chase", "description": "c", "status": "doing"}]})
+        card = messages[1]["content"]
+        goal = card.split("## GOAL\n", 1)[1].split("\n", 1)[0]
+        return json.dumps({"actions": actions_by_goal.get(goal, [])})
+
+    def gw(r):
+        return Gateway(FakeProvider(r), "live", None, {})
+
+    ledger = Ledger(tmp_path / "ledger.db")
+    engine = Engine(ledger, world, gw(responder), gw(responder), clock,
+                    Outbox(ledger, world), Gate(), MON.date())
+    return engine, ledger, world
+
+
+def test_rate_limit_counts_open_intents_of_other_jobs(tmp_path, store):
+    """Two jobs chasing the same vendor about the same submittal in one wake: the second is
+    blocked by the first job's open (awaiting approval) intent."""
+    a = chase(step="chase-a").model_dump(mode="json")
+    b = chase(step="chase-b").model_dump(mode="json")
+    engine, ledger, _ = _engine(tmp_path, store, MON, {"Job A": [a], "Job B": [b]})
+    ja, jb = engine.start_job("Job A"), engine.start_job("Job B")
+    engine.wake(ja, "start")
+    engine.wake(jb, "start")
+    assert [i.status for i in engine.state(ja).intents.values()] == ["awaiting_approval"]
+    assert engine.state(jb).intents == {}
+    assert "gate:policy:POL-CADENCE-2" in [e.reason for e in engine.state(jb).escalations]
+    # job A's own resubmission is not blocked by job B (nothing open there) nor by itself
+    engine.wake(ja, "again")
+    assert [i.status for i in engine.state(ja).intents.values()] == ["awaiting_approval"]
+    ledger.close()
+
+
+def test_about_only_chase_is_recorded_and_counted(tmp_path, store):
+    """A chase naming its submittal only in ``about`` (not in its text) is recorded on the
+    world message, counted by a later check in another job and by the invariant."""
+    silent = chase(step="chase-a", subject="Overdue item").model_copy(
+        update={"args": {"subject": "Overdue item", "body": "Please send a date.",
+                         "about": [SID]}}
+    )
+    engine, ledger, world = _engine(tmp_path, store, MON, {"Job A": [silent.model_dump()]})
+    ja = engine.start_job("Job A")
+    engine.wake(ja, "start")
+    (record,) = engine.state(ja).intents.values()
+    engine.approve(record.approval_id)
+    (msg,) = [m for m in world.mail_search() if m.from_party == AGENT_ID]
+    assert msg.about == [SID] and SID not in f"{msg.subject} {msg.body}"
+    # another job, later the same day: blocked by POL-CADENCE-2 through the message's about
+    other = Gate().check(chase(step="chase-b"), JobState(job_id="J-other"), world)
+    assert other.reason == "policy:POL-CADENCE-2"
+    # a second about-only send inside the spacing window is flagged by the invariant
+    world.mail_send("V-STEADY", "Overdue item again", "Still waiting.", None, "k-x",
+                    about=[SID])
+    assert check_policy_history(store) == [f"policy_violation:POL-CADENCE-2:V-STEADY:{SID}"]
+    ledger.close()
+
+
+def test_mentioned_ids_match_whole_tokens_only():
+    known = {"S-1", "S-10"}
+    a = chase(about=(), subject="Overdue S-10")
+    assert action_items(a, known) == {"S-10"}
+    assert action_items(chase(about=(), subject="S-1, and S-10x"), known) == {"S-1"}

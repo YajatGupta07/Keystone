@@ -68,7 +68,13 @@ class WorldService:
     # ---- mail ---------------------------------------------------------
 
     def mail_send(
-        self, to_party: str, subject: str, body: str, thread_id: str | None, idempotency_key: str
+        self,
+        to_party: str,
+        subject: str,
+        body: str,
+        thread_id: str | None,
+        idempotency_key: str,
+        about: list[str] | None = None,
     ) -> SendResult:
         self._fault("mail_send")
         effect = self._store.effect(idempotency_key)
@@ -94,6 +100,7 @@ class WorldService:
             subject=subject,
             body=body,
             idempotency_key=idempotency_key,
+            about=list(about or []),
         )
         self._store.append("message_delivered", {"message": message.model_dump(mode="json")}, now)
         self._record_effect(idempotency_key, "mail_send", {"message_id": message_id})
