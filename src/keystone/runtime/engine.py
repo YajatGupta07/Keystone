@@ -1182,7 +1182,41 @@ class Engine:
                 )
             return []
 
-        if facts.promised_date is not None and facts.intent in _DATED_INTENTS:
+        # sid -> (patch, quote, rationale); a patch without ball fields (added per sid below)
+        plans: dict[str, tuple[dict, str, str]] = {}
+        if facts.commitments:
+            # R51: per-submittal dates; the scalar promised_date is ignored
+            by_sid: dict[str, list] = {}
+            for c in facts.commitments:
+                by_sid.setdefault(c.submittal_id, []).append(c)
+            for sid, cs in by_sid.items():
+                if len({c.date for c in cs}) > 1:
+                    self._escalate(
+                        ctx,
+                        Escalation(
+                            about=sid,
+                            question=f"Message {mid} promises more than one date for {sid}; "
+                            "which one is promised?",
+                            options=["confirm date", "ask vendor"],
+                            evidence=[msg_ref, EvidenceRef(kind="record", id=sid)],
+                            confidence=deterministic("ambiguous_dates").value,
+                            reason="ambiguous_dates",
+                        ),
+                        score=deterministic("ambiguous_dates"),
+                    )
+                    continue
+                c = cs[0]
+                firm = c.strength not in ("tentative", "conditional")
+                plans[sid] = (
+                    {
+                        "status": "resubmit_promised",
+                        "promised_date": c.date.isoformat(),
+                        "promised_firm": firm,
+                    },
+                    c.quote,
+                    "vendor promised date" if firm else f"vendor {c.strength} date",
+                )
+        elif facts.promised_date is not None and facts.intent in _DATED_INTENTS:
             date_quotes = [q.text for q in facts.quotes if q.field == "promised_date"]
             iso_dates = {d for t in date_quotes for d in _ISO_DATE.findall(t)}
             month_days = {d for t in date_quotes for d in quote_dates(normalize_text(t))}
@@ -1214,6 +1248,7 @@ class Engine:
                 "promised_firm": firm,
             }
             rationale = "vendor promised date" if firm else f"vendor {facts.commitment} date"
+            plans = {sid: (patch, quote, rationale) for sid in facts.submittal_ids}
         elif facts.intent == "submitted":
             if not facts.quotes:  # every quote failed verification: nothing backs the claim
                 escalate(
@@ -1227,13 +1262,14 @@ class Engine:
             quote = facts.quotes[0].text
             patch = {"status": "submitted"}
             rationale = "vendor reports the submittal submitted"
+            plans = {sid: (patch, quote, rationale) for sid in facts.submittal_ids}
         else:
             return []
 
         applied: list[str] = []
-        for sid in facts.submittal_ids:
+        for sid, (patch, quote, rationale) in plans.items():
             sid_patch = patch
-            if facts.intent == "submitted" and "promised_date" not in patch:
+            if "promised_date" not in patch:
                 sid_patch = self._submitted_patch(ctx.job_id, sid, sender, mid, observed)
             elif "promised_date" in patch:  # R47 review: a resubmit promise takes the ball back
                 sid_patch = {**patch, **self._ball_back(sid, sender, mid, observed)}

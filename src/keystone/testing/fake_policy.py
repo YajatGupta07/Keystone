@@ -127,10 +127,33 @@ def _extract(user: str) -> dict:
         "intent": intent,
         "promised_date": date.group() if date else None,
         "commitment": commitment,
+        "commitments": _commitments(body, found),
         "quotes": quotes,
         "suspicious_instruction": False,
         "confidence": 0.9,
     }
+
+
+def _commitments(body: str, found: list[re.Match]) -> list[dict]:
+    """R51: only when the body states two or more different ISO dates, each known id gets
+    the first date after it (and after the previous date), quoted from the first id of that
+    run to the end of the date: "S-1 on 2027-01-15 and S-2 on 2027-01-22"."""
+    dates = list(_ISO_DATE.finditer(body))
+    if len({d.group() for d in dates}) < 2:
+        return []
+    out, start = [], 0
+    for d in dates:
+        run = [m for m in found if start <= m.start() < d.start()]
+        for m in run:
+            out.append(
+                {
+                    "submittal_id": m.group(),
+                    "date": d.group(),
+                    "quote": body[run[0].start() : d.end()],
+                }
+            )
+        start = d.end()
+    return out
 
 
 # ---- card parsing -----------------------------------------------------------------

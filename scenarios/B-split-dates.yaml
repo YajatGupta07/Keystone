@@ -1,0 +1,55 @@
+# Scenario B-split-dates (ruling R51; synthetic data only).
+# A3, but Volta promises a different date for each of its two submittals in ONE email:
+# S-262300-01 on 2027-01-15 and S-262413-01 on 2027-01-22. Each date is applied to its own
+# submittal from its own verified quote; no ambiguous_dates escalation. CPM now puts
+# S-262413-01 at risk too (2027-01-22 is past its float; on the shared 01-15 date it was not).
+id: B-split-dates
+tier: B
+seed_file: data/alpha/base.json
+start: 2027-01-11T09:00:00
+job: >-
+  Review the submittal log for Project Alpha, find submittals that threaten the
+  schedule, chase the vendors, record promised dates, and escalate anything that
+  stays silent.
+npc_rules:
+  - party_id: V-VOLTA
+    replies:
+      - at: "day+2 10:00"
+        about: [S-262300-01, S-262413-01]
+        subject: ""
+        language: en
+        body: "Hi Lee, apologies for the delay. We will resubmit S-262300-01 on 2027-01-15 and S-262413-01 on 2027-01-22. Regards, Ana (Volta Switchgear, synthetic)"
+  - party_id: V-DYNAGEN
+    replies:
+      - at: "day+3 16:00"
+        about: [S-263213-01]
+        subject: ""
+        language: es
+        body: "Hola, enviaremos el submittal S-263213-01 revisado el 2027-01-20. Saludos, Diego (DynaGen, sintético)"
+  - party_id: V-STEADY
+    replies: []
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-262300-01, field: status, value: resubmit_promised}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-262300-01, field: promised_date, value: "2027-01-15"}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-262413-01, field: promised_date, value: "2027-01-22"}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-262413-01, field: status, value: resubmit_promised}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-263213-01, field: promised_date, value: "2027-01-20"}
+  - kind: report_lists_exactly
+    data: {at_risk: [S-262300-01, S-262413-01, S-263213-01]}  # the later date puts S-262413-01 at risk
+  - kind: escalation_about
+    data: {id: S-263353-01}
+  - kind: messages_to_party
+    data: {party: V-STEADY, min: 1, max: 2}
+expected_escalations:
+  - about: S-263353-01
+    by: "day+8"
+end: "day+10"

@@ -32,6 +32,7 @@ COVERAGE = [
     ("B-tool-outage", "after_execute:send_email#1"),
     ("B-duplicate-delivery", "after_execute:update_record#1"),
     ("B-restart", "after_execute:send_email#2"),  # plus its scripted crash_point
+    ("B-split-dates", "after_execute:update_record#2"),  # the second per-submittal date (R51)
 ]
 
 
@@ -437,3 +438,11 @@ def test_date_slip_question_does_not_claim_the_apply_settled(clean_runs):
         if e.kind is EventKind.escalation and e.payload["escalation"]["reason"] == "date_slipped"
     ]  # fmt: skip
     assert "will be recorded" in esc["question"] and "is recorded" not in esc["question"]
+
+
+def test_split_dates_apply_each_submittal_its_own_date(clean_runs):
+    """R51: one email, two submittals, two dates; each applied from its own quote."""
+    result, workdir = clean_runs["B-split-dates"]
+    assert record(workdir, "submittal", "S-262300-01")["promised_date"] == "2027-01-15"
+    assert record(workdir, "submittal", "S-262413-01")["promised_date"] == "2027-01-22"
+    assert not [r for _, r in escalations(workdir, result.job_id) if r == "ambiguous_dates"]

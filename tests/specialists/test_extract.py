@@ -360,3 +360,121 @@ def test_no_promised_date_means_no_commitment():
         "Hi, we hope to resubmit sometime soon.", KNOWN,
     )
     assert f.promised_date is None and f.commitment is None
+
+
+# ---- Task 10 (R51): per-submittal commitments --------------------------------------------
+
+SPLIT_BODY = (
+    "Hi Lee, we will resubmit S-262300-01 on 2027-01-15 and S-262413-01 on 2027-01-22. "
+    "Regards, Ana (synthetic)"
+)
+
+
+def split_facts(commitments, **extra) -> ReplyFacts:
+    return ReplyFacts.model_validate(
+        {
+            "message_id": "M-1",
+            "submittal_ids": ["S-262300-01", "S-262413-01"],
+            "intent": "will_resubmit",
+            "promised_date": "2027-01-15",
+            "quotes": [{"field": "promised_date", "text": "S-262300-01 on 2027-01-15"}],
+            "suspicious_instruction": False,
+            "confidence": 0.9,
+            "commitments": commitments,
+            **extra,
+        }
+    )
+
+
+def test_commitments_verified_per_submittal():
+    facts = split_facts(
+        [
+            {"submittal_id": "S-262300-01", "date": "2027-01-15", "quote": "S-262300-01 on 2027-01-15"},
+            {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 on 2027-01-22"},
+        ]
+    )
+    out = verify_quotes(facts, SPLIT_BODY, KNOWN)
+    assert [(c.submittal_id, c.date) for c in out.commitments] == [
+        ("S-262300-01", date(2027, 1, 15)),
+        ("S-262413-01", date(2027, 1, 22)),
+    ]
+    assert all(c.strength == "firm" for c in out.commitments)
+    assert out.confidence == 0.9
+
+
+def test_commitment_without_id_in_quote_dropped_when_multiple_ids():
+    facts = split_facts(
+        [{"submittal_id": "S-262413-01", "date": "2027-01-15", "quote": "on 2027-01-15"}]
+    )
+    out = verify_quotes(facts, SPLIT_BODY, KNOWN)
+    assert out.commitments == []
+    assert out.confidence == pytest.approx(0.45)
+
+
+def test_commitment_without_id_kept_when_message_names_one_submittal():
+    body = "We will resubmit S-263213-01 on 2027-01-20. Regards (synthetic)"
+    facts = ReplyFacts.model_validate(
+        {
+            "message_id": "M-1", "submittal_ids": ["S-263213-01"], "intent": "will_resubmit",
+            "promised_date": None, "quotes": [], "suspicious_instruction": False,
+            "confidence": 0.9,
+            "commitments": [{"submittal_id": "S-263213-01", "date": "2027-01-20", "quote": "on 2027-01-20"}],
+        }
+    )
+    assert len(verify_quotes(facts, body, KNOWN).commitments) == 1
+
+
+def test_commitment_wrong_year_dropped():
+    body = "We will resubmit S-262300-01 on 15 January 2027 and S-262413-01 on 22 January 2027."
+    facts = split_facts(
+        [
+            {"submittal_id": "S-262300-01", "date": "2026-01-15", "quote": "S-262300-01 on 15 January 2027"},
+            {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 on 22 January 2027"},
+        ],
+        quotes=[],
+        promised_date=None,
+    )
+    out = verify_quotes(facts, body, KNOWN)
+    assert [c.submittal_id for c in out.commitments] == ["S-262413-01"]
+    assert out.confidence == pytest.approx(0.45)
+
+
+def test_commitment_unknown_id_or_unquoted_dropped():
+    facts = split_facts(
+        [
+            {"submittal_id": "S-999999-01", "date": "2027-01-15", "quote": "S-262300-01 on 2027-01-15"},
+            {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 by 2027-01-22"},
+        ]
+    )
+    assert verify_quotes(facts, SPLIT_BODY, KNOWN).commitments == []
+
+
+def test_commitment_strength_graded_per_commitment():
+    body = (
+        "We will resubmit S-262300-01 on 2027-01-15. "
+        "S-262413-01 should follow around 2027-01-22, subject to the lab."
+    )
+    facts = split_facts(
+        [
+            {"submittal_id": "S-262300-01", "date": "2027-01-15", "quote": "S-262300-01 on 2027-01-15"},
+            {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 should follow around 2027-01-22"},
+        ]
+    )
+    out = verify_quotes(facts, body, KNOWN)
+    assert {c.submittal_id: c.strength for c in out.commitments} == {
+        "S-262300-01": "firm",
+        "S-262413-01": "conditional",
+    }
+
+
+def test_fake_extractor_emits_commitments_from_text():
+    from keystone.testing.fake_policy import a3_fake_responder
+
+    gw = Gateway(FakeProvider(a3_fake_responder), "live", None, {})
+    facts, _ = extract_reply(gw, msg(SPLIT_BODY, sender="V-VOLTA"), KNOWN)
+    assert {c.submittal_id: c.date.isoformat() for c in facts.commitments} == {
+        "S-262300-01": "2027-01-15",
+        "S-262413-01": "2027-01-22",
+    }
+    one, _ = extract_reply(gw, msg(VOLTA_BODY, sender="V-VOLTA"), KNOWN)
+    assert one.commitments == []  # one date for both: the scalar path (A3 unchanged)

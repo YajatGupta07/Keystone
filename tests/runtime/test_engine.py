@@ -2531,3 +2531,88 @@ def test_poison_message_extraction_capped_then_marked_seen(tmp_path):
     reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
     assert reasons.count((msg.id, "llm_output_invalid")) == 1
     assert env.submittal("S-262300-01")["status"] == "pending"
+
+
+# ---- Task 10 (R51): per-submittal commitments ----------------------------------------
+
+SPLIT_BODY = (
+    "Hi Lee, we will resubmit S-262300-01 on 2027-01-15 and S-262413-01 on 2027-01-22. "
+    "Regards, Ana (Volta Switchgear, synthetic)"
+)
+SPLIT_FACTS = {
+    **VOLTA_FACTS,
+    "quotes": [{"field": "promised_date", "text": "S-262300-01 on 2027-01-15"}],
+    "commitments": [
+        {"submittal_id": "S-262300-01", "date": "2027-01-15", "quote": "S-262300-01 on 2027-01-15"},
+        {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 on 2027-01-22"},
+    ],
+}
+
+
+def test_commitments_apply_per_submittal_dates(tmp_path):
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": SPLIT_FACTS}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", SPLIT_BODY)
+
+    result = env.engine.wake(job, "inbound")
+
+    assert len(result.executed) == 2
+    assert env.submittal("S-262300-01")["promised_date"] == "2027-01-15"
+    assert env.submittal("S-262413-01")["promised_date"] == "2027-01-22"
+    assert env.submittal("S-262413-01")["status"] == "resubmit_promised"
+    quotes = {
+        e.payload["action"]["target"]["id"]: e.payload["action"]["evidence"][0]["quote"]
+        for e in env.events(job, EventKind.intent)
+    }
+    assert quotes["S-262413-01"] == "S-262413-01 on 2027-01-22"
+    assert not [e for e in env.engine.state(job).escalations if e.reason == "ambiguous_dates"]
+
+
+def test_conflicting_commitments_escalate(tmp_path):
+    body = "We will resubmit S-262300-01 on 2027-01-15, or S-262300-01 on 2027-01-22."
+    facts = {
+        **VOLTA_FACTS,
+        "submittal_ids": ["S-262300-01"],
+        "quotes": [{"field": "promised_date", "text": "S-262300-01 on 2027-01-15"}],
+        "commitments": [
+            {"submittal_id": "S-262300-01", "date": "2027-01-15", "quote": "S-262300-01 on 2027-01-15"},
+            {"submittal_id": "S-262300-01", "date": "2027-01-22", "quote": "S-262300-01 on 2027-01-22"},
+        ],
+    }
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", body)
+
+    assert env.engine.wake(job, "inbound").executed == []
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert ("S-262300-01", "ambiguous_dates") in reasons
+    assert env.submittal("S-262300-01")["status"] == "pending"
+
+
+def test_tentative_commitment_marks_only_its_submittal_not_firm(tmp_path):
+    body = (
+        "We will resubmit S-262300-01 on 2027-01-15. "
+        "S-262413-01 should follow on 2027-01-22."
+    )
+    facts = {
+        **SPLIT_FACTS,
+        "commitments": [
+            SPLIT_FACTS["commitments"][0],
+            {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 should follow on 2027-01-22"},
+        ],
+    }
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", body)
+    env.engine.wake(job, "inbound")
+    assert env.submittal("S-262300-01")["promised_firm"] is True
+    assert env.submittal("S-262413-01")["promised_firm"] is False
+
+
+def test_no_commitments_falls_back_to_scalar_date(tmp_path):
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY)
+    assert len(env.engine.wake(job, "inbound").executed) == 2
+    assert env.submittal("S-262300-01")["promised_date"] == "2027-01-15"
+    assert env.submittal("S-262413-01")["promised_date"] == "2027-01-15"

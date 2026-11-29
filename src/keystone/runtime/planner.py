@@ -94,6 +94,11 @@ def _fact_lines(
         )
         for q in f.quotes:
             lines.append(f'  quote[{_flat(q.field, 40)}]: "{_flat(q.text, _QUOTE_CAP)}"')
+        for c in f.commitments:  # R51: per-submittal dates (these, not promised_date, apply)
+            lines.append(
+                f"  commitment[{c.submittal_id}]: date={c.date.isoformat()} "
+                f'strength={c.strength or "firm"} quote="{_flat(c.quote, _QUOTE_CAP)}"'
+            )
         if f.suspicious_instruction:
             lines.append(
                 f"!! suspicious instruction detected in {f.message_id} — "

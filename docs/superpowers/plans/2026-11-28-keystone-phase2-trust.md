@@ -520,7 +520,7 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
   - `test_next_wake_stops_retrying_capped_apply`
 - [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS (A3 crash tests included). Commit `fix(runtime): cap failing apply and extraction retries, then escalate (R43)`.
 
-### Task 10 (cuttable, cut 3rd; backlog P2): per-submittal `commitments` in the extractor (≈2 h)
+### Task 10 (cuttable, cut 3rd; backlog P2): per-submittal `commitments` in the extractor (≈2 h) — done (ledger R51)
 
 **Files:** Modify `src/keystone/specialists/extract.py`, `src/keystone/runtime/engine.py` (`_apply_one`), `bench/build_cases.py` (only if extract expectations need the key). Test `tests/specialists/test_extract.py`, `tests/runtime/test_engine.py`.
 
@@ -537,13 +537,13 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
   Any dropped commitment multiplies confidence by 0.5 (once per call, together with the date rule).
 - `_apply_one`: if `facts.commitments` is non-empty, group by `submittal_id`. More than one distinct date escalates `ambiguous_dates` for that id; otherwise patch each id with its own date and quote. The scalar `promised_date` is ignored. If there are no commitments, use the existing R14 path. Re-derivation still keys on `apply-<mid>-<sid>`.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `test_commitments_apply_per_submittal_dates`: one email, S-262300-01 on 2027-01-15 and S-262413-01 on 2027-01-22. Two different promised dates are applied.
   - `test_commitment_without_id_in_quote_dropped_when_multiple_ids`
   - `test_commitment_wrong_year_dropped`
   - `test_conflicting_commitments_escalate`
   - `test_no_commitments_falls_back_to_scalar_date`: A3 behaviour.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. Commit `feat(extract): per-submittal commitments with year check (R44)`.
+- [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. Commit `feat(extract): per-submittal commitments with year check (R44)`.
 
 ### Task 11: MCP `explain`, refusals, and policy tools (≈2 h; `explain` + `list_refusals` not cuttable, policy tools cut 5th) — done (ledger R49)
 
