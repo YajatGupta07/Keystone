@@ -105,7 +105,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from pydantic import BaseModel, Field
 
-from keystone.harness.clock import VirtualClock
+from keystone.harness.clock import VirtualClock, add_business_days
 from keystone.harness.faults import ToolUnavailable
 from keystone.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable
 from keystone.runtime.claims import (
@@ -123,7 +123,7 @@ from keystone.runtime.confidence import (
     score_extraction,
 )
 from keystone.runtime.decisions import Action, Escalation, EvidenceRef, Report
-from keystone.runtime.gate import TIER_BY_ACTION, Gate, Tier, idempotency_key
+from keystone.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
 from keystone.runtime.ledger import EventKind, Ledger
 from keystone.runtime.outbox import Outbox, Outcome
 from keystone.runtime.planner import build_state_card, decide, plan_job
@@ -163,8 +163,10 @@ _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
 _LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-owned
 _REVIEWER_ROLES = frozenset({"architect", "engineer"})  # who reviews a submittal (R47)
 _SETTLED = frozenset({"executed", "confirmed"})
+_OPEN = frozenset({"recorded", "awaiting_approval", "approved"})  # an intent still in flight
+STALL_WAKE_AT = time(9, 0)  # R52: an empty decision wakes the next business day at 09:00
 # Step-id prefixes only the engine may use; ``_apply_facts`` re-derives the first two.
-_ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-")
+_ENGINE_STEPS = ENGINE_STEPS
 _REDERIVED_STEPS = ("apply-", "freeze-")
 
 # The fraud guard's call-back (ruling R42). Filled only from the party's own record and
@@ -504,6 +506,14 @@ class Engine:
             if stale_before is None or w.until > stale_before
         ]
         candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
+        # R52: an empty decision's engine wait (only the latest decision's counts)
+        last_decision = max((e.seq for e in events if e.kind is EventKind.decision), default=-1)
+        candidates += [
+            datetime.fromisoformat(e.payload["auto_wait"])
+            for e in events
+            if e.kind is EventKind.engine_note and "auto_wait" in e.payload
+            and e.seq > last_decision
+        ]
         closed = self._closed(job_id)
         # Only an outage is worth retrying on a timer; any other failure was escalated.
         last_error = {
@@ -612,10 +622,34 @@ class Engine:
         for action in decision.actions:
             self._submit_proposed(ctx, action)
 
-        # 8. the claim-checked report, only when truly done
+        # 8. the claim-checked report, only when truly done (R52: and only when every late
+        #    item in scope is accounted for)
         state = self.state(ctx.job_id)
         pending = any(i.status == "awaiting_approval" for i in state.intents.values())
+        if not decision.done and not pending and not (
+            decision.actions or decision.waits or decision.escalations
+        ):
+            self._stalled(ctx)
         if decision.done and not pending:
+            uncovered = self._uncovered(state, risk)
+            if uncovered:
+                self._append(ctx, EventKind.engine_note, {"done_rejected": uncovered})
+                if not decision.waits:
+                    self._escalate(
+                        ctx,
+                        Escalation(
+                            about="job_done",
+                            question="The planner says the job is done, but these late "
+                            f"submittals have no promised date, open action or escalation: "
+                            f"{', '.join(uncovered)}. Chase them, or close the job by hand?",
+                            options=["chase them", "close the job"],
+                            evidence=[EvidenceRef(kind="record", id=sid) for sid in uncovered],
+                            confidence=deterministic("incomplete_done").value,
+                            reason="incomplete_done",
+                        ),
+                        score=deterministic("incomplete_done"),
+                    )
+                return
             checked = self._claim_check(ctx.job_id, decision.report or Report(), risk)
             self._append(
                 ctx,
@@ -625,6 +659,61 @@ class Engine:
                     "claims_dropped": [d.model_dump() for d in checked.dropped],
                 },
             )
+
+    def _uncovered(self, state: JobState, risk: list[RiskItem]) -> list[str]:
+        """R52: the late, non-closed submittals in scope (the RISK list, narrowed to the ids
+        the job's plan names when it names any) that have no promised date, are not
+        ``submitted``, have no open intent about them and no escalation about them."""
+        scope = [r.submittal_id for r in risk]
+        if state.plan is not None:
+            text = " ".join(f"{s.id} {s.description}" for s in state.plan.steps)
+            named = [sid for sid in scope if sid in text]
+            scope = named or scope
+        escalated = {e.about for e in state.escalations}
+        in_flight: set[str] = set()
+        for i in state.intents.values():
+            if i.status in _OPEN:
+                in_flight.add(str(i.action.target.get("id")))
+                in_flight |= {str(a) for a in i.action.args.get("about") or []}
+        out = []
+        for sid in scope:
+            sub = self.world.store.get("submittal", sid) or {}
+            if sub.get("promised_date") or sub.get("status") == "submitted":
+                continue
+            if sid in escalated or sid in in_flight:
+                continue
+            out.append(sid)
+        return out
+
+    def _stalled(self, ctx: _Wake) -> None:
+        """R52: a decision with nothing in it (no actions, waits, escalations or done) and no
+        approval pending would stop the job silently. The first time, wake again at 09:00
+        the next business day (``engine_note {auto_wait}``); if the previous decision
+        stalled too, escalate ``no_progress`` instead."""
+        events = self.ledger.events(ctx.job_id)
+        decisions = [e.seq for e in events if e.kind is EventKind.decision]
+        previous = decisions[-2] if len(decisions) >= 2 else None
+        again = previous is not None and any(
+            e.kind is EventKind.engine_note and "auto_wait" in e.payload
+            and previous < e.seq < decisions[-1]
+            for e in events
+        )
+        if again:
+            self._escalate(
+                ctx,
+                Escalation(
+                    about="planner",
+                    question="The planner proposed nothing (no action, wait, escalation or "
+                    "report) twice in a row; please review the job",
+                    options=["retry", "take over"],
+                    confidence=deterministic("no_progress").value,
+                    reason="no_progress",
+                ),
+                score=deterministic("no_progress"),
+            )
+            return
+        until = datetime.combine(add_business_days(ctx.now, 1).date(), STALL_WAKE_AT)
+        self._append(ctx, EventKind.engine_note, {"auto_wait": until.isoformat()})
 
     def _normalize_about(self, esc: Escalation) -> Escalation:
         """A planner escalation must be about a real id. Real models write free text

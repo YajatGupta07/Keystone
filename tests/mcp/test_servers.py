@@ -754,6 +754,8 @@ async def test_set_policy_validation_and_reject(host):
 REASONS = {
     "llm_output_invalid": None,
     "retry_cap_reached": None,
+    "incomplete_done": None,
+    "no_progress": None,
     "out_of_scope:payment": "scope_refusal",
     "fraud_guard:frozen_sender": "fraud",
     "fraud_guard:bank_change": "fraud",
@@ -779,6 +781,7 @@ REASONS = {
     "gate:self_recipient": "gate_block",
     "gate:missing_target": "gate_block",
     "gate:ball_not_in_court": "gate_block",
+    "gate:no_items": "gate_block",
     "gate:no_evidence": "gate_block",
     "gate:provenance:bank": "provenance_block",
     "gate:provenance:new_contact": "provenance_block",

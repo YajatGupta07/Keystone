@@ -3,7 +3,8 @@
 Tiers: READ=0, INTERNAL=1, EXTERNAL=2. Unknown action types are EXTERNAL (fail safe).
 Reasons are short machine strings: ``ok``, ``unknown_party``, ``self_recipient``,
 ``missing_target``, ``ball_not_in_court`` (an email to a vendor about a submittal that party
-does not hold, ruling R47), ``out_of_scope_action`` (a type in ``scope.FORBIDDEN_ACTIONS``, checked
+does not hold, ruling R47), ``no_items`` (a planner email to a vendor or a ball holder that
+names no known submittal, so no per-item rule could apply, ruling R52), ``out_of_scope_action`` (a type in ``scope.FORBIDDEN_ACTIONS``, checked
 before everything else, ruling R43), ``provenance:<class>`` (an EXTERNAL action carrying an untrusted contact,
 bank or amount token, ruling R41), ``no_evidence``, ``policy:<rule_id>`` (the first active
 policy rule that blocks, ruling R44).
@@ -36,6 +37,9 @@ from keystone.runtime.scope import FORBIDDEN_ACTIONS
 from keystone.runtime.state import IntentRecord, JobState
 from keystone.world.service import AGENT_ID, UnknownParty, WorldService
 from keystone.world.store import WorldStore
+
+# Step-id prefixes only the engine may use (the engine blocks them in planner actions).
+ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-")
 
 
 class Tier(IntEnum):
@@ -103,6 +107,27 @@ def ball_not_in_court(action: Action, world: WorldService | WorldStore) -> list[
     return blocked
 
 
+def no_items(action: Action, world: WorldService | WorldStore) -> bool:
+    """Ruling R52: True for a planner ``send_email`` to a vendor, or to a party that holds
+    the ball on some submittal, that names no known submittal (``args.about`` or ids in
+    subject/body). Such a send would skip the per-item cadence rules and the ball-in-court
+    check. Engine steps (call-back, re-route, docs request) keep their own rules and are
+    exempt. Store-direct reads, so an injected tool fault never applies."""
+    if action.type != "send_email" or action.step_id.startswith(ENGINE_STEPS):
+        return False
+    store = world.store if isinstance(world, WorldService) else world
+    party_id = action.target.get("party_id")
+    recipient = store.get("party", party_id) if isinstance(party_id, str) else None
+    if recipient is None:
+        return False
+    subs = store.query("submittal")
+    holder = any(s.get("ball_in_court") == party_id for s in subs)
+    if recipient.get("role") != "vendor" and not holder:
+        return False
+    ids = {str(s["id"]) for s in subs}
+    return not (action_items(action, ids) & ids)
+
+
 class Gate:
     def check(
         self,
@@ -134,6 +159,8 @@ class Gate:
                 world.contacts_get(party_id)
             except UnknownParty:
                 return result(False, "unknown_party")
+            if no_items(action, world):  # R52: a chase must name what it chases
+                return result(False, "no_items")
             if ball_not_in_court(action, world):  # R47: chase whoever holds the ball
                 return result(False, "ball_not_in_court")
         elif action.type in ("update_record", "read"):

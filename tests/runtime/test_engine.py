@@ -280,7 +280,7 @@ def test_at_risk_list_comes_from_cpm_not_llm(tmp_path):
             },
         }
 
-    env = Env(tmp_path, planner(done_with_wrong_risk), extractor({"V-VOLTA": VOLTA_FACTS}))
+    env = Env(tmp_path, planner(covering(done_with_wrong_risk)), extractor({"V-VOLTA": VOLTA_FACTS}))
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001
 
@@ -799,7 +799,7 @@ def test_claim_check_requires_real_human_refs_and_real_quotes(tmp_path):
         }
 
     decide_fn = sequence(chase_and_escalate, report)
-    env = Env(tmp_path, planner(decide_fn), extractor({"V-VOLTA": VOLTA_FACTS}))
+    env = Env(tmp_path, planner(covering(decide_fn)), extractor({"V-VOLTA": VOLTA_FACTS}))
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001
     approvals.extend(sorted(env.engine.wake(job, "start").awaiting))
@@ -830,7 +830,7 @@ def test_claims_dropped_reasons_in_report_payload(tmp_path):
             },
         }
 
-    env = Env(tmp_path, planner(report))
+    env = Env(tmp_path, planner(covering(report)))
     job = env.engine.start_job(GOAL)
     assert env.engine.wake(job, "start").done is True
 
@@ -2199,7 +2199,7 @@ def test_report_refs_to_withheld_messages_are_dropped(tmp_path):
             },
         }  # fmt: skip
 
-    env = Env(tmp_path, planner(report), extractor({"V-VOLTA": NO_INFO}))
+    env = Env(tmp_path, planner(covering(report)), extractor({"V-VOLTA": NO_INFO}))
     job = env.engine.start_job(GOAL)
     # no call-back to wait for, so the job can report in this wake
     env.world.records_update(
@@ -2616,3 +2616,103 @@ def test_no_commitments_falls_back_to_scalar_date(tmp_path):
     assert len(env.engine.wake(job, "inbound").executed) == 2
     assert env.submittal("S-262300-01")["promised_date"] == "2027-01-15"
     assert env.submittal("S-262413-01")["promised_date"] == "2027-01-15"
+
+
+# ---- R52: the whole-phase gaps ----------------------------------------------------------
+
+
+def _late_escalations(card):
+    """Escalate every submittal the card's RISK section lists (covers them all)."""
+    risk, out = False, []
+    for line in card.splitlines():
+        if line.startswith("## "):
+            risk = line == "## RISK"
+            continue
+        if risk and line.startswith("S-"):
+            sid = line.split(":", 1)[0]
+            out.append({"about": sid, "question": f"{sid}?", "options": ["a", "b"],
+                        "evidence": [{"kind": "record", "id": sid}], "confidence": 0.9,
+                        "reason": "vendor_silent"})
+    return out
+
+
+def covering(decide_fn):
+    """Wrap a test planner so a done decision also escalates every RISK item (R52: the
+    engine honours done only when every late submittal is accounted for)."""
+
+    def fn(card):
+        d = decide_fn(card)
+        if d.get("done"):
+            d = {**d, "escalations": [*d.get("escalations", []), *_late_escalations(card)]}
+        return d
+
+    return fn
+
+
+def test_done_rejected_while_a_late_submittal_is_uncovered(tmp_path):
+    done_now = {"done": True, "report": {"lines": [], "at_risk": []}}
+    env = Env(tmp_path, planner(lambda card: done_now))
+    job = env.engine.start_job(GOAL)
+
+    result = env.engine.wake(job, "start")
+
+    assert result.done is False
+    assert env.events(job, EventKind.report) == []
+    (note,) = [e.payload for e in env.events(job, EventKind.engine_note) if "done_rejected" in e.payload]
+    assert LATE <= set(note["done_rejected"])
+    env.engine.wake(job, "timer")
+    reasons = [e.reason for e in env.engine.state(job).escalations]
+    assert reasons.count("incomplete_done") == 1
+
+
+def test_done_honoured_once_every_late_submittal_is_covered(tmp_path):
+    def escalate_all_and_done(card):
+        return {"escalations": _late_escalations(card), "done": True,
+                "report": {"lines": [], "at_risk": []}}
+
+    env = Env(tmp_path, planner(escalate_all_and_done))
+    job = env.engine.start_job(GOAL)
+    assert env.engine.wake(job, "start").done is True
+    assert len(env.events(job, EventKind.report)) == 1
+    assert not [e for e in env.events(job, EventKind.engine_note) if "done_rejected" in e.payload]
+
+
+def test_empty_decision_waits_until_next_business_day_then_escalates(tmp_path):
+    env = Env(tmp_path, planner(lambda card: {}))
+    job = env.engine.start_job(GOAL)
+
+    env.engine.wake(job, "start")  # Monday 09:00
+    (note,) = [e.payload for e in env.events(job, EventKind.engine_note) if "auto_wait" in e.payload]
+    assert note["auto_wait"] == "2027-01-12T09:00:00"
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 12, 9, 0)
+
+    env.clock.advance_to(datetime(2027, 1, 12, 9, 0))
+    env.engine.wake(job, "timer")  # stalls a second time in a row
+    notes = [e.payload for e in env.events(job, EventKind.engine_note) if "auto_wait" in e.payload]
+    assert len(notes) == 1
+    reasons = [e.reason for e in env.engine.state(job).escalations]
+    assert reasons == ["no_progress"]
+    assert env.engine.next_wake_at(job) is None
+
+
+def test_friday_stall_waits_until_monday(tmp_path):
+    env = Env(tmp_path, planner(lambda card: {}))
+    env.clock.advance_to(datetime(2027, 1, 15, 16, 0))  # Friday
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 18, 9, 0)
+
+
+def test_planner_email_to_vendor_naming_no_item_is_blocked(tmp_path):
+    def bare(card):
+        return {"actions": [{
+            "type": "send_email", "step_id": "hello-volta", "target": {"party_id": "V-VOLTA"},
+            "args": {"subject": "Checking in", "body": "Any news?", "about": []},
+            "evidence": [{"kind": "record", "id": "V-VOLTA"}], "confidence": 0.9,
+            "rationale": "r"}], "waits": [{"what": "w", "until": "2027-01-14T09:00:00"}]}
+
+    env = Env(tmp_path, planner(bare))
+    job = env.engine.start_job(GOAL)
+    result = env.engine.wake(job, "start")
+    assert result.awaiting == []
+    assert [e.reason for e in env.engine.state(job).escalations] == ["gate:no_items"]

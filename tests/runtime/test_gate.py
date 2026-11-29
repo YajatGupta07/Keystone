@@ -31,7 +31,7 @@ def act(type_, target=None, args=None, evidence=EV, step="s1"):
 
 
 def email(party="V-VOLTA", **kw):
-    return act("send_email", {"party_id": party}, {"subject": "S", "body": "B", "about": ["a"]}, **kw)
+    return act("send_email", {"party_id": party}, {"subject": "S", "body": "B", "about": ["S-262300-01"]}, **kw)
 
 
 STATE = JobState(job_id="J1")
@@ -102,7 +102,7 @@ def test_unknown_external_action_contact_arg_blocked(world):
 
 def test_provenance_runs_before_no_evidence(world):
     a = act("send_email", {"party_id": "V-VOLTA"},
-            {"subject": "S", "body": "B", "about": [], "cc": "x@example.test"}, evidence=[])
+            {"subject": "S", "body": "B", "about": ["S-262300-01"], "cc": "x@example.test"}, evidence=[])
     assert Gate().check(a, STATE, world).reason == "provenance:new_contact"
 
 
@@ -183,3 +183,31 @@ def test_colleague_of_the_holders_own_firm_is_not_blocked(world):
     )
     r = Gate().check(chase("V-DYNAGEN-2", "S-263213-01"), STATE, world)
     assert r.allowed and r.reason == "ok"
+
+
+# ---- R52: a planner email to a vendor or holder must name a known submittal ----------
+
+
+def test_planner_email_to_vendor_with_no_items_is_blocked(world):
+    bare = act("send_email", {"party_id": "V-VOLTA"}, {"subject": "Hello", "body": "Any news?", "about": []})
+    assert Gate().check(bare, STATE, world).reason == "no_items"
+    unknown = act("send_email", {"party_id": "V-VOLTA"}, {"subject": "Hi", "body": "B", "about": ["x"]})
+    assert Gate().check(unknown, STATE, world).reason == "no_items"
+    named = act("send_email", {"party_id": "V-VOLTA"}, {"subject": "S-262300-01", "body": "B", "about": []})
+    assert Gate().check(named, STATE, world).allowed
+
+
+def test_engine_step_email_with_no_items_is_not_blocked(world):
+    for step in ("callback-V-VOLTA", "reroute-V-VOLTA", "docs-M-0001-S-262300-01"):
+        a = act("send_email", {"party_id": "V-VOLTA"}, {"subject": "Hi", "body": "B", "about": []}, step=step)
+        assert Gate().check(a, STATE, world).allowed, step
+
+
+def test_email_to_holder_with_no_items_is_blocked_but_pm_is_not(world):
+    hand_to_architect(world)
+    bare = act("send_email", {"party_id": "ARCH"}, {"subject": "Hello", "body": "B", "about": []})
+    assert Gate().check(bare, STATE, world).reason == "no_items"
+    pms = [p["id"] for p in world.records_query("party") if p.get("role") not in ("vendor", "architect")]
+    if pms:
+        pm = act("send_email", {"party_id": pms[0]}, {"subject": "Hello", "body": "B", "about": []})
+        assert Gate().check(pm, STATE, world).reason != "no_items"

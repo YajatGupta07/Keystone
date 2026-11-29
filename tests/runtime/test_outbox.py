@@ -37,7 +37,7 @@ def make(env, faults=None, hook=None):
 
 def act(type_="send_email", step="s1", target=None, args=None):
     defaults = {
-        "send_email": ({"party_id": "V-VOLTA"}, {"subject": "S", "body": "B", "about": ["a"]}),
+        "send_email": ({"party_id": "V-VOLTA"}, {"subject": "S", "body": "B", "about": ["S-262300-01"]}),
         "update_record": ({"entity": "submittal", "id": SUB}, {"patch": {"status": "x"}}),
         "note": ({}, {"text": "hello"}),
         "read": ({"entity": "submittal", "id": SUB}, {}),
@@ -155,7 +155,7 @@ def test_reworded_body_collapses_to_duplicate(env):
     out = ob.submit(JOB, a, gate(a, world), T0)
     ledger.append(JOB, EventKind.approval_granted, {"approval_id": out.approval_id, "by": "pm"}, T0)
     ob.execute_approved(JOB, out.key, T0)
-    b = act(args={"subject": "S", "body": "different words", "about": ["a"]})
+    b = act(args={"subject": "S", "body": "different words", "about": ["S-262300-01"]})
     assert ob.submit(JOB, b, gate(b, world), T0).status == "duplicate"
     assert len(world.store.query("message")) == 1
 
@@ -289,10 +289,10 @@ def test_reconcile_leaves_waiting_and_note_intents(env):
 
 def test_resubmit_after_approval_sends_recorded_action(env):
     ob, ledger, world = make(env)
-    a = act(args={"subject": "S", "body": "APPROVED BODY", "about": ["a"]})
+    a = act(args={"subject": "S", "body": "APPROVED BODY", "about": ["S-262300-01"]})
     out = ob.submit(JOB, a, gate(a, world), T0)
     ledger.append(JOB, EventKind.approval_granted, {"approval_id": out.approval_id, "by": "pm"}, T0)
-    b = act(args={"subject": "S", "body": "UNAPPROVED DIFFERENT BODY", "about": ["a"]})
+    b = act(args={"subject": "S", "body": "UNAPPROVED DIFFERENT BODY", "about": ["S-262300-01"]})
     assert key_of(b) == out.key
     assert ob.submit(JOB, b, gate(b, world), T0).status == "executed"
     msgs = world.store.query("message")
