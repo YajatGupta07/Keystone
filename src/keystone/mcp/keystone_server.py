@@ -305,6 +305,12 @@ def build_keystone_server(host: Host) -> MCPServer:
         return PolicyRecord(**tool_call(lambda: host.confirm_policy(policy_id)))
 
     @mcp.tool()
+    async def reject_policy(policy_id: str, note: str) -> PolicyRecord:
+        """Human-only: reject a draft policy (from set_policy) with a note. It stays on
+        record as "rejected" and is never enforced."""
+        return PolicyRecord(**tool_call(lambda: host.reject_policy(policy_id, note)))
+
+    @mcp.tool()
     async def sim_inject(
         kind: str,
         party_id: str | None = None,

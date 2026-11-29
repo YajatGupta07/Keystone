@@ -473,3 +473,18 @@ def test_block_detail_names_the_blocking_message_and_intent(store):
     v = evaluate(chase(step="chase-2"), "k2", state, service(store, MON), MON)
     detail = verdict(v, "POL-CADENCE-2").detail
     assert "chase-1" in detail and k1[:12] in detail
+
+
+def test_invariant_skips_sends_before_a_rule_was_activated(store):
+    # R49 review: a human rule confirmed mid-run does not judge mail sent before it existed
+    sent(store, "M-0001", MON, sid=None)
+    sent(store, "M-0002", MON + timedelta(hours=1), sid=None)
+    rule = {"kind": "rate_limit", "id": "POL-H-001", "text": "One per vendor.",
+            "count_by": "party", "n": 1, "window_days": 30}
+    add_policy(store, rule, source="human")
+    store.append("entity_patch", {"entity": "policy", "id": "POL-H-001",
+                                  "patch": {"activated_at": (MON + timedelta(hours=2)).isoformat()}},
+                 MON + timedelta(hours=2))
+    assert check_policy_history(store) == []
+    sent(store, "M-0003", MON + timedelta(hours=3), sid=None)  # after activation: counts the earlier two
+    assert check_policy_history(store) == ["policy_violation:POL-H-001:V-STEADY"]

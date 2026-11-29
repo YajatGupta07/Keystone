@@ -22,6 +22,8 @@ Everything here is deterministic: no model is consulted.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Collection, Iterable
 
@@ -40,6 +42,7 @@ __all__ = [
     "EvidenceResolver",
     "card_quote_matches",
     "check_report",
+    "cited_content_sha256",
     "flatten_record",
     "grounding_tokens",
 ]
@@ -78,6 +81,31 @@ def flatten_record(data: dict, include_history: bool = False) -> str:
 
     walk(data)
     return normalize_text(" ".join(parts))
+
+
+def cited_content_sha256(store, refs: Iterable[EvidenceRef]) -> dict[str, str | None]:
+    """``{"<kind>:<id>": sha256}`` of the world object each record/activity ref points at,
+    read store-direct (``WorldStore``; faults never apply), canonical JSON. None when it
+    points at nothing. Messages never change and computations are derived, so neither is
+    hashed. Logged with a decision so ``explain`` can tell whether a cited record has
+    changed since the model saw it (R49 review)."""
+    out: dict[str, str | None] = {}
+    for ref in refs:
+        if ref.kind == "record":
+            entities: tuple[str, ...] = tuple(e for e in RECORD_ENTITIES if e != "message")
+        elif ref.kind == "activity":
+            entities = ("activity",)
+        else:
+            continue
+        data = next((d for e in entities if (d := store.get(e, ref.id)) is not None), None)
+        out[f"{ref.kind}:{ref.id}"] = (
+            None
+            if data is None
+            else hashlib.sha256(
+                json.dumps(data, sort_keys=True, default=str).encode("utf-8")
+            ).hexdigest()
+        )
+    return out
 
 
 def grounding_tokens(text: str, entity_ids: Iterable[str]) -> list[str]:

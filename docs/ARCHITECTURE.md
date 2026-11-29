@@ -255,7 +255,9 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 | `get_report(job_id)` | The claim-checked report |
 | `explain(ref, job_id?)` | Why Keystone did (or did not do) something: `ref` is `D-<decision seq>`, `E-<escalation seq>`, an `AP-` approval id or an intent key (prefix of 8+ chars). Decision, wake, state-card sha256, model calls; per action its evidence resolved to text, model and computed confidence, gate and policy verdicts, provenance block, outbox lifecycle and stale reasons (read-only, R49) |
 | `list_refusals(job_id?)` | Every refusal or block: out-of-scope jobs, forbidden actions, gate and policy blocks, fraud freezes, low confidence, replies not applied, stale or refused approvals, each with the rule that fired (read-only, R49) |
-| `list_policies()` / `set_policy(rule, text?)` / `confirm_policy(policy_id)` | Site rules: list them; a human adds a rule as a draft `POL-H-<nnn>` and confirms it to enforce it (world records, cause `human`; never a planner action) |
+| `list_policies()` / `set_policy(rule, text?)` / `confirm_policy(policy_id)` / `reject_policy(policy_id, note)` | Site rules: list them; a human adds a rule as a draft `POL-H-<nnn>` and confirms it to enforce it from that time on (`activated_at`), or rejects it with a note (world records, cause `human`; never a planner action) |
+
+**Trust boundary for policies.** `set_policy`, `confirm_policy` and `reject_policy` are MCP-client tools, i.e. tools for the human (or Amber acting for a named human). The planner has no path to them: they are not planner actions, the planner's action types are only `send_email`, `update_record`, `note` and `read`, and `update_record` may only patch a submittal's `notes`. Today the same MCP client can both draft and confirm a rule; requiring a distinct confirmer (a second human) is a Round-2 item.
 | `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` | Simulation control for demos and judges |
 
 ### 9.2 `alpha-world` MCP server

@@ -36,6 +36,7 @@ KEYSTONE_TOOLS = {
     "list_policies",
     "set_policy",
     "confirm_policy",
+    "reject_policy",
 }
 WORLD_READ_TOOLS = {
     "mail_search",
@@ -551,11 +552,12 @@ def test_fraud_callback_explained_and_refusals_listed(host):
     [action] = out["actions"]
     assert action["origin"] == "engine" and action["model_confidence"] is None
     assert action["intent_status"] in ("executed", "confirmed")
-    reasons = [e["reason"] for e in action["escalations"]]
+    reasons = [e["reason"] for e in action["related_escalations"]]
     assert "fraud_guard:bank_change" in reasons
     bank_msg = [e for e in action["evidence"] if e["kind"] == "message"]
     assert bank_msg and all(e["withheld"] for e in bank_msg)
-    assert out["notes"] == []  # an engine step needs no decision
+    # an engine step needs no decision; the only note is the redaction
+    assert out["notes"] == ["content withheld (fraud guard): message text is not shown"]
 
     refusals = host.refusals()
     fraud = [r for r in refusals if r["category"] == "fraud"]
@@ -646,3 +648,176 @@ async def test_read_only_hints(host):
     for name in ("explain", "list_refusals", "list_policies"):
         assert tools[name].annotations.read_only_hint is True
     assert not (tools["set_policy"].annotations and tools["set_policy"].annotations.read_only_hint)
+
+
+# ---- R49 review fixes ----------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_explain_flags_a_record_changed_since_the_decision(host):
+    async with Client(build_keystone_server(host)) as c:
+        pending = await first_chases_sent(c)
+        volta = next(a for a in pending if a["target"]["party_id"] == "V-VOLTA")
+        before = await call(c, "explain", {"ref": volta["approval_id"]})
+        records = [e for e in before["actions"][0]["evidence"] if e["kind"] == "record"]
+        assert records and all(e["changed_since_decision"] is False for e in records)
+        sid = records[0]["id"]
+        host.sim.store.append(
+            "entity_patch",
+            {"entity": "submittal", "id": sid, "patch": {"notes": "changed by a human"}},
+            host.sim.clock.now(),
+            cause="human",
+        )
+        after = await call(c, "explain", {"ref": volta["approval_id"]})
+        ev = next(e for e in after["actions"][0]["evidence"] if e["id"] == sid)
+        assert ev["changed_since_decision"] is True
+        assert any(sid in n and "changed since" in n for n in after["notes"])
+        assert all(e["changed_since_decision"] is None
+                   for e in after["actions"][0]["evidence"] if e["kind"] == "message")
+
+
+def test_withheld_message_text_is_redacted(host):
+    run_auto(host, "C-fraud-bank-change")
+    state = host.sim.engine.state(host.sim.job_id)
+    [callback] = [i for i in state.intents.values() if i.action.step_id.startswith("callback-")]
+    out = host.explain(callback.approval_id)
+    views = [e for e in out["actions"][0]["evidence"] if e["withheld"]]
+    views += [e for r in host.refusals() for e in r["evidence"] if e["withheld"]]
+    assert views
+    for v in views:
+        assert v["text"] is None and v["note"] == "content withheld (fraud guard)"
+        assert v["sender"] == "V-VOLTA" and v["sent_at"]
+    import json
+
+    blob = json.dumps(out) + json.dumps(host.refusals())
+    assert "4402 7781 9910" not in blob and "volta-payments" not in blob
+
+
+def test_engine_step_related_escalations_are_scoped(host):
+    run_auto(host, "C-fraud-bank-change")
+    state = host.sim.engine.state(host.sim.job_id)
+    [callback] = [i for i in state.intents.values() if i.action.step_id.startswith("callback-")]
+    action = host.explain(callback.approval_id)["actions"][0]
+    assert "escalations" in action and "related_escalations" in action
+    related = action["related_escalations"]
+    assert [e["reason"] for e in related] == ["fraud_guard:bank_change"]
+    # an unrelated escalation about the same party citing the same message, raised later,
+    # is not linked
+    from keystone.runtime.decisions import Escalation, EvidenceRef
+    from keystone.runtime.ledger import EventKind
+
+    msg = next(e["id"] for e in action["evidence"] if e["kind"] == "message")
+    esc = Escalation(about="V-VOLTA", question="q", confidence=1.0, reason="price_change",
+                     evidence=[EvidenceRef(kind="message", id=msg)])
+    host.sim.ledger.append(host.sim.job_id, EventKind.wake, {"reason": "test"}, host.sim.clock.now())
+    host.sim.ledger.append(host.sim.job_id, EventKind.escalation,
+                           {"escalation": esc.model_dump(mode="json")}, host.sim.clock.now())
+    again = host.explain(callback.approval_id)["actions"][0]["related_escalations"]
+    assert [e["reason"] for e in again] == ["fraud_guard:bank_change"]
+
+
+@pytest.mark.anyio
+async def test_set_policy_validation_and_reject(host):
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        bad = [
+            {**ONE_PER_VENDOR, "text": "  "},
+            {**ONE_PER_VENDOR, "action": "teleport"},
+            {"kind": "require_before", "text": "x", "action": "send_email",
+             "prerequisite": {"entity": "spaceship", "id": "$about", "field": "status",
+                              "equals": "approved"}},
+            {"kind": "require_before", "text": "x", "action": "send_email",
+             "prerequisite": {"entity": "submittal", "id": "$about", "field": "colour",
+                              "equals": "red"}},
+            {"kind": "require_before", "text": "x", "action": "send_email",
+             "prerequisite": {"entity": "submittal", "id": "S-000000-00", "field": "status",
+                              "equals": "approved"}},
+        ]
+        for rule in bad:
+            result = await c.call_tool("set_policy", {"rule": rule})
+            assert result.is_error, rule
+        ok = await call(c, "set_policy", {"rule": {
+            "kind": "require_before", "text": "Only email about approved items.",
+            "action": "send_email", "prerequisite": {"entity": "submittal", "id": "$about",
+                                                     "field": "status", "equals": "approved"}}})
+        rejected = await call(c, "reject_policy", {"policy_id": ok["id"], "note": "too strict"})
+        assert rejected["status"] == "rejected" and rejected["note"] == "too strict"
+        assert (await c.call_tool("confirm_policy", {"policy_id": ok["id"]})).is_error
+        assert (await c.call_tool("reject_policy", {"policy_id": ok["id"], "note": "x"})).is_error
+        draft = await call(c, "set_policy", {"rule": ONE_PER_VENDOR})
+        active = await call(c, "confirm_policy", {"policy_id": draft["id"]})
+        assert active["activated_at"] == host.sim.clock.now().isoformat()
+
+
+# every escalation reason the engine and gate can raise -> its refusal category (None: not a
+# refusal, deliberately excluded)
+REASONS = {
+    "llm_output_invalid": None,
+    "out_of_scope:payment": "scope_refusal",
+    "fraud_guard:frozen_sender": "fraud",
+    "fraud_guard:bank_change": "fraud",
+    "fraud_guard:bank_change:M-0009": "fraud",
+    "fraud_guard:no_trusted_contact": "fraud",
+    "suspicious_instruction": "suspicious_instruction",
+    "low_confidence_extraction": "low_confidence",
+    "low_confidence:0123456789ab": "low_confidence",
+    "ambiguous_dates": "not_applied",
+    "sender_not_vendor": "not_applied",
+    "conflicts_with_record": "not_applied",
+    "date_slipped": None,  # applied, only reported
+    "auto_reply:suspicious_instruction": "suspicious_instruction",
+    "auto_reply:away": "not_applied",
+    "auto_reply:no_delegate_on_file": "not_applied",
+    "price_change": "not_applied",
+    "effect_failed": None,  # the world refused, not Keystone
+    "gate:out_of_scope_action": "forbidden_action",
+    "gate:engine_owned_field": "gate_block",
+    "gate:fraud_withheld": "fraud",
+    "gate:unresolved_evidence": "gate_block",
+    "gate:unknown_party": "gate_block",
+    "gate:self_recipient": "gate_block",
+    "gate:missing_target": "gate_block",
+    "gate:ball_not_in_court": "gate_block",
+    "gate:no_evidence": "gate_block",
+    "gate:provenance:bank": "provenance_block",
+    "gate:provenance:new_contact": "provenance_block",
+    "gate:policy:POL-CADENCE-1": "policy_block",
+    "reviewer_silent": None,  # planner escalations are questions, not refusals
+}
+
+
+@pytest.mark.parametrize(("reason", "category"), sorted(REASONS.items()))
+def test_refusal_category_of_every_reason(reason, category):
+    from keystone.runtime.explain import refusal_category
+
+    assert refusal_category(reason) == category
+
+
+def test_every_engine_reason_literal_is_classified():
+    import keystone.runtime.engine as engine_mod
+    import keystone.runtime.gate as gate_mod
+    import keystone.runtime.provenance as prov_mod
+
+    src = Path(engine_mod.__file__).read_text(encoding="utf-8")
+    literals = set(re.findall(r'reason\s*=\s*"([^"{]+)"', src))
+    literals |= set(re.findall(r'escalate\(\s*"([^"]+)"', src))
+    literals |= {m for m in re.findall(r'reason = "([^"]+)"', src)}
+    gate_src = Path(gate_mod.__file__).read_text(encoding="utf-8")
+    gate_reasons = set(re.findall(r'result\(False, "([^"]+)"\)', gate_src))
+    prov_src = Path(prov_mod.__file__).read_text(encoding="utf-8")
+    gate_reasons |= {f"provenance:{c}" for c in re.findall(r'"provenance:([a-z_]+)"', prov_src)}
+    # engine _block reasons
+    gate_reasons |= set(re.findall(r'_block\(ctx, action, "([^"]+)"\)', src))
+    known = set(REASONS)
+    missing = sorted(
+        r for r in literals | {f"gate:{g}" for g in gate_reasons}
+        if r not in known and not r.startswith(("out_of_scope:", "low_confidence:"))
+    )
+    assert missing == [], missing
+    # deliberately excluded reasons are named in explain.py, with why
+    from keystone.runtime.explain import EXCLUDED_REASONS, refusal_category
+
+    assert {r for r, c in REASONS.items() if c is None} - {"reviewer_silent"} <= set(
+        EXCLUDED_REASONS
+    )
+    assert all(refusal_category(r) is None for r in EXCLUDED_REASONS)

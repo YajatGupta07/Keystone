@@ -77,7 +77,7 @@ Keystone is two MCP servers:
 
 | Server | Command | What it offers |
 |---|---|---|
-| `keystone` | `uv run keystone serve` | The job API Amber would call: `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`, `explain` (why: `D-<seq>`, `E-<seq>`, approval id or intent key), `list_refusals`, `list_policies`, `set_policy`, `confirm_policy` (human-only draft then confirm), plus simulation control: `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` |
+| `keystone` | `uv run keystone serve` | The job API Amber would call: `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`, `explain` (why: `D-<seq>`, `E-<seq>`, approval id or intent key), `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`, `reject_policy` (human-only: draft, then confirm or reject), plus simulation control: `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` |
 | `alpha-world` | `uv run keystone serve-world` | The simulated project's systems of record (mail, submittals, schedule, contacts). Read-only unless `--world-writes` |
 
 Both speak stdio by default, or streamable HTTP on localhost with `--http`. For Claude

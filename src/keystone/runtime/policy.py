@@ -107,6 +107,10 @@ class PolicyRecord(BaseModel):
     source: Literal["seed", "scenario", "human"]
     text: str
     rule: Rule
+    # R49 review: when a human confirmed it (None: in force from the start, e.g. seed), and
+    # a human's note on rejecting it
+    activated_at: datetime | None = None
+    note: str | None = None
 
     @model_validator(mode="after")
     def _ids_agree(self) -> PolicyRecord:
@@ -312,14 +316,17 @@ def evaluate(
 
 def check_policy_history(world: WorldStore) -> list[str]:
     """Re-check every active ``send_email`` rate_limit over the world's Keystone messages in
-    send order: ``policy_violation:<rule_id>:<party>[:<item>]``, each reported once."""
+    send order: ``policy_violation:<rule_id>:<party>[:<item>]``, each reported once. A send
+    before the rule's ``activated_at`` (a human confirmed it mid-run) is never judged by it,
+    though it still counts toward later sends' windows, as it does in the gate."""
     known = _known_ids(world)
     sent = sorted(
         (m for m in world.query("message") if m["from_party"] == AGENT_ID),
         key=lambda m: (m["sent_at"], m["id"]),
     )
     out: list[str] = []
-    for rule in active_rules(world):
+    for record in active_policies(world):
+        rule, since = record.rule, record.activated_at
         if not isinstance(rule, RateLimit) or rule.action != "send_email":
             continue
         history: dict[str, list[tuple[datetime, set[str]]]] = {}
@@ -330,6 +337,9 @@ def check_policy_history(world: WorldStore) -> list[str]:
             at = datetime.fromisoformat(m["sent_at"])
             items = _message_items(m, known)
             prior = [p for t, p in history.get(party, []) if _in_window(t, at, rule)]
+            if since is not None and at < since:  # sim times are naive throughout
+                history.setdefault(party, []).append((at, items))
+                continue
             if rule.count_by == "party":
                 if len(prior) >= rule.n:
                     out.append(f"policy_violation:{rule.id}:{party}")

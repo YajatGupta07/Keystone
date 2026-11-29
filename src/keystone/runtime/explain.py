@@ -28,7 +28,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from keystone.runtime.claims import EvidenceResolver
+from keystone.runtime.claims import EvidenceResolver, cited_content_sha256
 from keystone.runtime.decisions import Action, Escalation, EvidenceRef
 from keystone.runtime.gate import idempotency_key
 from keystone.runtime.ledger import EventKind, Ledger, LedgerEvent
@@ -69,8 +69,16 @@ class EvidenceView(BaseModel):
     id: str
     quote: str | None = None
     resolves: bool  # the ref points at something real and its quote is in it
-    text: str | None = None  # what it points at now (normalised, truncated); None: nothing
-    withheld: bool = False  # a bank-change request / frozen sender: the planner never saw it
+    # what it points at NOW (normalised, truncated); None: nothing, or withheld
+    text: str | None = None
+    # a bank-change request / frozen sender: the planner never saw it, so its text is redacted
+    withheld: bool = False
+    note: str | None = None
+    # a record/activity changed since the decision cited it (True), unchanged (False), or no
+    # hash was logged (None: an old decision, an engine step, a message or a computation)
+    changed_since_decision: bool | None = None
+    sender: str | None = None  # messages: who sent it and when
+    sent_at: str | None = None
 
 
 class ConfidenceView(BaseModel):
@@ -124,7 +132,10 @@ class ActionExplanation(BaseModel):
     approval_id: str | None = None
     lifecycle: list[LifecycleStep] = Field(default_factory=list)
     stale_reasons: list[str] = Field(default_factory=list)  # why its approval was voided
-    escalations: list[EscalationView] = Field(default_factory=list)
+    escalations: list[EscalationView] = Field(default_factory=list)  # tied to its key
+    # engine steps only: the guard escalation raised in the same wake about the same party
+    # and message (freeze-/callback- -> fraud_guard:*, reroute- -> auto_reply:*)
+    related_escalations: list[EscalationView] = Field(default_factory=list)
 
 
 class WakeView(BaseModel):
@@ -213,8 +224,18 @@ _REFUSAL_EXACT = {
     "conflicts_with_record": "not_applied",
     "price_change": "not_applied",
     "ambiguous_dates": "not_applied",
-    "auto_reply:no_delegate_on_file": "not_applied",
 }
+
+# Escalation reasons the engine raises that are NOT refusals, and why (R49 review). Planner
+# escalations (free-form reasons such as reviewer_silent) are questions and also excluded.
+EXCLUDED_REASONS: dict[str, str] = {
+    "llm_output_invalid": "a model failure; the job retries or waits for a human",
+    "date_slipped": "the later date was applied; the slip is only reported",
+    "effect_failed": "the world refused the effect, not Keystone",
+}
+# Not escalations at all: listed by list_refusals from their own events. The B6 close-out
+# outcome blocked_on_resubmit is not listed: its gate block is already an escalation.
+NON_ESCALATION_REFUSALS = frozenset({"approval_stale", "digest_mismatch"})
 
 
 def refusal_category(reason: str) -> str | None:
@@ -233,7 +254,11 @@ def refusal_category(reason: str) -> str | None:
         return "gate_block"
     if reason.startswith("low_confidence"):
         return "low_confidence"
-    return _REFUSAL_EXACT.get(reason)
+    if reason in _REFUSAL_EXACT:
+        return _REFUSAL_EXACT[reason]
+    if reason.startswith("auto_reply:"):  # nothing from an auto-reply is ever applied
+        return "not_applied"
+    return None
 
 
 # ---- the explainer ---------------------------------------------------------------------------
@@ -272,26 +297,44 @@ class Explainer:
             self._resolvers[job_id] = EvidenceResolver(self.world, self.ledger, job_id, cpm)
         return self._resolvers[job_id]
 
-    def _evidence(self, job_id: str, refs: list[EvidenceRef]) -> list[EvidenceView]:
+    def _evidence(
+        self, job_id: str, refs: list[EvidenceRef], hashes: dict | None = None
+    ) -> list[EvidenceView]:
+        """``hashes``: the decision's ``cited_sha256`` (None: not logged)."""
         resolver, hidden = self._resolver(job_id), set(self.withheld(job_id))
+        now = cited_content_sha256(self.world.store, refs)
         out = []
         for ref in refs:
-            text = resolver.text_of(ref)
+            withheld = ref.kind == "message" and ref.id in hidden
+            text = None if withheld else resolver.text_of(ref)
             if text is not None and len(text) > TEXT_LIMIT:
                 text = text[: TEXT_LIMIT - 3] + "..."
-            out.append(
-                EvidenceView(
-                    kind=ref.kind,
-                    id=ref.id,
-                    quote=ref.quote,
-                    resolves=resolver.resolves(ref),
-                    text=text,
-                    withheld=ref.kind == "message" and ref.id in hidden,
-                )
+            view = EvidenceView(
+                kind=ref.kind,
+                id=ref.id,
+                quote=None if withheld else ref.quote,
+                resolves=resolver.resolves(ref),
+                text=text,
+                withheld=withheld,
+                note="content withheld (fraud guard)" if withheld else None,
             )
+            name = f"{ref.kind}:{ref.id}"
+            if hashes is not None and name in hashes and name in now:
+                view.changed_since_decision = hashes[name] != now[name]
+            if ref.kind == "message":
+                msg = self.world.store.get("message", ref.id)
+                if msg is not None:
+                    view.sender, view.sent_at = msg.get("from_party"), str(msg.get("sent_at"))
+            out.append(view)
         return out
 
-    def _escalation_view(self, ev: LedgerEvent) -> EscalationView:
+    def _hashes(self, job_id: str, decision_seq: int | None) -> dict | None:
+        if decision_seq is None:
+            return None
+        ev = next((e for e in self.ledger.events(job_id) if e.seq == decision_seq), None)
+        return None if ev is None else ev.payload.get("cited_sha256")
+
+    def _escalation_view(self, ev: LedgerEvent, hashes: dict | None = None) -> EscalationView:
         esc = Escalation.model_validate(ev.payload["escalation"])
         return EscalationView(
             escalation_id=f"E-{ev.seq}",
@@ -303,7 +346,7 @@ class Explainer:
             options=esc.options,
             confidence=esc.confidence,
             confidence_signals=ev.payload.get("confidence_signals") or {},
-            evidence=self._evidence(ev.job_id, esc.evidence),
+            evidence=self._evidence(ev.job_id, esc.evidence, hashes),
         )
 
     @staticmethod
@@ -385,8 +428,8 @@ class Explainer:
             "question"
         ]:
             escalations.append(failed)
-        if origin == "engine":
-            escalations += self._engine_escalations(events, live)
+        related = self._engine_escalations(events, live, key) if origin == "engine" else []
+        hashes = self._hashes(job_id, decision_seq)
 
         reason = gate.reason or ""
         return ActionExplanation(
@@ -397,7 +440,7 @@ class Explainer:
             rationale=live.rationale,
             origin=origin,
             key=key,
-            evidence=self._evidence(job_id, live.evidence),
+            evidence=self._evidence(job_id, live.evidence, hashes),
             model_confidence=action.confidence if origin == "planner" else None,
             confidence=confidence,
             gate=gate,
@@ -408,9 +451,10 @@ class Explainer:
             lifecycle=lifecycle,
             stale_reasons=stale,
             escalations=[
-                self._escalation_view(e)
+                self._escalation_view(e, hashes)
                 for e in sorted({e.seq: e for e in escalations}.values(), key=lambda e: e.seq)
             ],
+            related_escalations=[self._escalation_view(e) for e in related],
         )
 
     def _rekeyed(
@@ -470,23 +514,62 @@ class Explainer:
             steps.append(LifecycleStep(seq=e.seq, sim_time=_iso(e), kind=kind, detail=detail))
         return steps, stale
 
-    def _engine_escalations(self, events: list[LedgerEvent], action: Action) -> list[LedgerEvent]:
-        """The escalations an engine step answers: same ``about`` and a shared evidence id
-        (the fraud guard's freeze and call-back cite the bank-change message it escalated)."""
-        ids = {e.id for e in action.evidence}
+    def _engine_escalations(
+        self, events: list[LedgerEvent], action: Action, key: str
+    ) -> list[LedgerEvent]:
+        """The guard escalation an engine step belongs to (R49 review: scoped, not any
+        escalation that shares an id). Only freeze-/callback- (reasons ``fraud_guard:*``)
+        and reroute- (``auto_reply:*``) steps have one; it must cite a message the step
+        cites, be in the same wake as the step's first intent, and (fraud guard) be about
+        the same party. Other engine steps link nothing here."""
+        step = action.step_id
+        if step.startswith(("freeze-", "callback-")):
+            prefix, same_about = "fraud_guard:", True
+        elif step.startswith("reroute-"):
+            prefix, same_about = "auto_reply:", False  # escalated about the away sender
+        else:
+            return []
+        first = next(
+            (e.seq for e in events if e.kind is EventKind.intent and e.payload["key"] == key),
+            None,
+        )
+        if first is None:
+            return []
+        start = max((e.seq for e in events if e.kind is EventKind.wake and e.seq <= first), default=0)
+        end = min((e.seq for e in events if e.kind is EventKind.wake and e.seq > first), default=None)
+        ids = {e.id for e in action.evidence if e.kind == "message"}
         about = _about(action)
         out = []
         for e in events:
-            if e.kind is not EventKind.escalation:
+            if e.kind is not EventKind.escalation or e.seq < start or (end and e.seq >= end):
                 continue
             esc = e.payload["escalation"]
-            if esc["about"] == about and ids & {r["id"] for r in esc.get("evidence", [])}:
+            if not esc["reason"].startswith(prefix) or (same_about and esc["about"] != about):
+                continue
+            if ids & {r["id"] for r in esc.get("evidence", []) if r.get("kind") == "message"}:
                 out.append(e)
         return out
 
     # ---- explain -----------------------------------------------------------------------
 
     def explain(self, ref: str, job_id: str | None = None) -> Explanation:
+        out = self._explain(ref, job_id)
+        views = [
+            *(v for a in out.actions for v in a.evidence),
+            *(v for a in out.actions for x in a.escalations for v in x.evidence),
+            *(v for x in out.escalations for v in x.evidence),
+        ]
+        changed = sorted({v.id for v in views if v.changed_since_decision})
+        for id_ in changed:
+            out.notes.append(
+                f"{id_} changed since the decision cited it: its text shows the current "
+                "values, not what the model saw"
+            )
+        if any(v.withheld for v in views):
+            out.notes.append("content withheld (fraud guard): message text is not shown")
+        return out
+
+    def _explain(self, ref: str, job_id: str | None = None) -> Explanation:
         ref = ref.strip()
         if not ref:
             raise ValueError("ref is empty: pass D-<seq>, E-<seq>, an approval id or an intent key")
@@ -564,7 +647,7 @@ class Explainer:
         after = [e for e in events if e.seq > ev.seq]
         end = next((e.seq for e in after if e.kind in (EventKind.wake, EventKind.decision)), None)
         out.escalations = [
-            self._escalation_view(e)
+            self._escalation_view(e, ev.payload.get("cited_sha256"))
             for e in after
             if e.kind is EventKind.escalation and (end is None or e.seq < end)
         ]

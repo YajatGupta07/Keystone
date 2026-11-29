@@ -112,6 +112,7 @@ from keystone.runtime.claims import (
     ClaimCheckResult,
     EvidenceResolver,
     check_report,
+    cited_content_sha256,
     grounding_tokens,
 )
 from keystone.runtime.confidence import (
@@ -586,6 +587,15 @@ class Engine:
                 # R49: which state card the decision was made from (explain); the decision
                 # id is "D-<seq>" of this event
                 "card_sha256": hashlib.sha256(card.encode("utf-8")).hexdigest(),
+                # R49 review: the content hash of every record/activity it cites, as the
+                # model saw it (explain flags one that changed since)
+                "cited_sha256": cited_content_sha256(
+                    self.world.store,
+                    [
+                        *(e for a in decision.actions for e in a.evidence),
+                        *(e for x in decision.escalations for e in x.evidence),
+                    ],
+                ),
             },
         )
 

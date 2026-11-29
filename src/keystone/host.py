@@ -32,9 +32,11 @@ from keystone.harness.simulation import REPO_ROOT, Simulation
 from keystone.llm.cassette import Cassette
 from keystone.llm.gateway import Gateway, make_provider
 from keystone.runtime.explain import Explainer, policy_records
+from keystone.runtime.gate import TIER_BY_ACTION
 from keystone.runtime.policy import PolicyRecord, RateLimit, RequireBefore
 from keystone.runtime.state import IntentRecord
 from keystone.world.service import WorldService
+from keystone.world.store import ENTITIES
 
 __all__ = ["Host", "build_gateways", "find_scenario"]
 
@@ -346,8 +348,16 @@ class Host:
         if model is None:
             raise ValueError(f"rule kind must be rate_limit or require_before, not {kind!r}")
         parsed = model.model_validate(data)
+        if not parsed.text.strip():
+            raise ValueError("rule text is required: the rule's plain-English wording")
+        if parsed.action not in TIER_BY_ACTION:
+            raise ValueError(
+                f"unknown action type {parsed.action!r}; known: {', '.join(sorted(TIER_BY_ACTION))}"
+            )
         if parsed.party is not None and sim.store.get("party", parsed.party) is None:
             raise ValueError(f"unknown party {parsed.party!r}: a rule may only name a party on file")
+        if isinstance(parsed, RequireBefore):
+            self._check_prerequisite(parsed)
         record = PolicyRecord(
             id=pid, status="draft", source="human", text=parsed.text, rule=parsed
         )
@@ -359,19 +369,58 @@ class Host:
         )
         return record.model_dump(mode="json")
 
-    def confirm_policy(self, policy_id: str) -> dict:
-        """A human confirms a draft policy: it becomes active and the gate enforces it on
-        every action admitted from now on (intents already admitted are not re-checked)."""
-        sim = self.sim
-        data = sim.store.get("policy", policy_id)
+    def _check_prerequisite(self, rule: RequireBefore) -> None:
+        """A require_before rule must name a world entity, a field its records carry, and
+        (for a literal id) a record that exists, else it could never pass or fail sensibly."""
+        pre, store = rule.prerequisite, self.sim.store
+        if pre.entity not in ENTITIES or pre.entity == "policy":
+            known = ", ".join(sorted(ENTITIES - {"policy"}))
+            raise ValueError(f"unknown entity {pre.entity!r}; known: {known}")
+        records = store.query(pre.entity)
+        if not any(pre.field in r for r in records):
+            raise ValueError(f"no {pre.entity} record has a field {pre.field!r}")
+        if not pre.id.startswith("$") and store.get(pre.entity, pre.id) is None:
+            raise ValueError(f"unknown {pre.entity} {pre.id!r}")
+        if pre.id.startswith("$") and pre.id not in ("$about", "$target.id"):
+            raise ValueError(f"prerequisite id {pre.id!r}: use an id, $about or $target.id")
+
+    def _draft(self, policy_id: str) -> dict:
+        data = self.sim.store.get("policy", policy_id)
         if data is None:
             raise ValueError(f"unknown policy {policy_id!r}")
         if data.get("status") != "draft":
             raise ValueError(f"policy {policy_id} is {data.get('status')}, not a draft")
+        return data
+
+    def reject_policy(self, policy_id: str, note: str) -> dict:
+        """A human rejects a draft policy: it is kept, with the note, and never enforced."""
+        sim = self.sim
+        self._draft(policy_id)
         sim.store.append(
             "entity_patch",
-            {"entity": "policy", "id": policy_id, "patch": {"status": "active"}},
+            {"entity": "policy", "id": policy_id, "patch": {"status": "rejected", "note": note}},
             sim.clock.now(),
+            cause="human",
+        )
+        return PolicyRecord.model_validate(sim.store.get("policy", policy_id)).model_dump(
+            mode="json"
+        )
+
+    def confirm_policy(self, policy_id: str) -> dict:
+        """A human confirms a draft policy: it becomes active and the gate enforces it on
+        every action admitted from now on (intents already admitted are not re-checked)."""
+        sim = self.sim
+        self._draft(policy_id)
+        now = sim.clock.now()
+        sim.store.append(
+            "entity_patch",
+            {
+                "entity": "policy",
+                "id": policy_id,
+                # R49 review: the invariant never judges sends made before this
+                "patch": {"status": "active", "activated_at": now.isoformat()},
+            },
+            now,
             cause="human",
         )
         return PolicyRecord.model_validate(sim.store.get("policy", policy_id)).model_dump(
