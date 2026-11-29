@@ -1819,7 +1819,9 @@ class Engine:
         failures = sum(
             1
             for e in self.ledger.events(ctx.job_id)
-            if e.kind is EventKind.effect_failed and e.payload.get("key") == intent.key
+            if e.kind is EventKind.effect_failed
+            and e.payload.get("key") == intent.key
+            and e.payload.get("error") != "tool_unavailable"  # an outage is retried, not counted
         )
         if failures < MAX_ATTEMPTS:
             return False
@@ -1833,7 +1835,7 @@ class Engine:
                 options=["retry now", "apply manually"],
                 evidence=intent.action.evidence,
                 confidence=deterministic("retry_cap_reached").value,
-                reason="retry_cap_reached",
+                reason=f"retry_cap_reached:{intent.key[:12]}",  # one per update
             ),
             score=deterministic("retry_cap_reached"),
         )

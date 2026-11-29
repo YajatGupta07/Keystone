@@ -4,7 +4,7 @@ Output shape:
 {"actions": [...], "waits": [...], "escalations": [...], "plan_diff": null, "done": false, "report": null}
 
 Action: {"type", "step_id", "target", "args", "evidence", "confidence", "rationale"}
-- type and shapes come from ALLOWED ACTIONS in the card. send_email target {"party_id": "<id from PARTIES>"}, args {"subject", "body", "about": ["<submittal ids>"]}. update_record target {"entity": "submittal", "id"}, args {"patch": {"notes": "<text>"}} (notes only, see rule 7). note target {}, args {"text"}. read target {"entity", "id"}.
+- type and shapes come from ALLOWED ACTIONS in the card. send_email target {"party_id": "<id from PARTIES>"}, args {"subject", "body", "about": ["<submittal ids>"]}; "about" must list every submittal id the email is about (an email to a vendor with no submittal ids is blocked). update_record target {"entity": "submittal", "id"}, args {"patch": {"notes": "<text>"}} (notes only, see rule 7). note target {}, args {"text"}. read target {"entity", "id"}.
 - step_id: the id of the PLAN step this action serves.
 - evidence: a list of {"kind": "message"|"record"|"activity"|"computation", "id": "<id>", "quote": "<text>"}. Every action needs at least one item. For a message use its message_id from NEW FACTS or COMMS; for a record use its id from RECORDS; quote only text shown in the card.
 - confidence: 0 to 1. rationale: one sentence.

@@ -573,3 +573,31 @@ def test_fake_extractor_emits_commitments_from_text():
     }
     one, _ = extract_reply(gw, msg(VOLTA_BODY, sender="V-VOLTA"), KNOWN)
     assert one.commitments == []  # one date for both: the scalar path (A3 unchanged)
+
+
+def test_commitment_with_two_dates_in_its_quote_is_dropped():
+    """Audit fix: "S-1 on 2027-01-15 or 2027-01-22" is not a promise of the 15th."""
+    body = "S-262300-01 on 2027-01-15 or 2027-01-22, and S-262413-01 on 2027-01-29."
+    facts = ReplyFacts(
+        message_id="M-1",
+        submittal_ids=["S-262300-01", "S-262413-01"],
+        intent="will_resubmit",
+        promised_date=None,
+        quotes=[],
+        commitments=[
+            {
+                "submittal_id": "S-262300-01",
+                "date": "2027-01-15",
+                "quote": "S-262300-01 on 2027-01-15 or 2027-01-22",
+            },
+            {
+                "submittal_id": "S-262413-01",
+                "date": "2027-01-29",
+                "quote": "S-262413-01 on 2027-01-29",
+            },
+        ],
+        suspicious_instruction=False,
+        confidence=0.9,
+    )
+    out = verify_quotes(facts, body, ["S-262300-01", "S-262413-01"])
+    assert [c.submittal_id for c in out.commitments] == ["S-262413-01"]

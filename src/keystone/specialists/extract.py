@@ -352,6 +352,7 @@ def _verify_commitments(
             and quote
             and quote in norm_body
             and quote_contains_date(quote, c.date)
+            and len(quote_dates(quote)) < 2  # "Jan 15 or Jan 22" is not a promise
             and (normalize_text(c.submittal_id) in quote or named == {c.submittal_id})
             and (not years or c.date.year in years)
         ):

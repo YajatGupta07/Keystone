@@ -2579,9 +2579,18 @@ def test_two_different_actions_blocked_by_same_gate_reason_both_escalate(tmp_pat
 # ---- Task 9 (R50): capped retries -------------------------------------------
 
 
+def _world_rejects_updates(env):
+    """A permanent failure (the world refuses the patch), not an outage."""
+
+    def refuse(*args, **kwargs):
+        raise ValueError("patch rejected")
+
+    env.world.records_update = refuse
+
+
 def test_failing_apply_escalates_after_three_attempts(tmp_path):
-    faults = FaultInjector([FaultRule("records_update", T0, None, 10)])
-    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}), faults)
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}))
+    _world_rejects_updates(env)
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY)
 
@@ -2591,24 +2600,55 @@ def test_failing_apply_escalates_after_three_attempts(tmp_path):
 
     failed = env.events(job, EventKind.effect_failed)
     assert len(failed) == 6  # 3 attempts for each of the two applies, then no more
-    capped = [e for e in env.engine.state(job).escalations if e.reason == "retry_cap_reached"]
+    capped = [
+        e for e in env.engine.state(job).escalations if e.reason.startswith("retry_cap_reached:")
+    ]
     assert sorted(e.about for e in capped) == ["S-262300-01", "S-262413-01"]
     assert capped[0].options == ["retry now", "apply manually"]
     notes = [e.payload for e in env.events(job, EventKind.engine_note)]
     assert sum(1 for n in notes if n.get("outcome") == "retry_cap") == 2
 
 
-def test_next_wake_stops_retrying_capped_apply(tmp_path):
-    faults = FaultInjector([FaultRule("records_update", T0, None, 10)])
+def test_outage_does_not_use_up_the_retry_cap(tmp_path):
+    """Audit fix: a 4-hour records outage is retried hourly and then applied, never capped."""
+    faults = FaultInjector([FaultRule("records_update", T0, T0 + timedelta(hours=4), 100)])
     env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}), faults)
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY)
-    for _ in range(3):
+    for _ in range(6):
         env.engine.wake(job, "retry")
-        assert env.engine.next_wake_at(job) == env.clock.now() + timedelta(hours=1)
         env.clock.advance_to(env.clock.now() + timedelta(hours=1))
-    env.engine.wake(job, "retry")  # capped here
-    assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 9, 0)  # only the wait
+    assert env.submittal("S-262300-01")["promised_date"] == "2027-01-15"
+    reasons = [e.reason for e in env.engine.state(job).escalations]
+    assert not any(r.startswith("retry_cap_reached") for r in reasons)
+
+
+def test_two_capped_updates_on_one_submittal_each_escalate(tmp_path):
+    """Audit fix: a later message's update that also gives up must reach the human."""
+    later = {
+        **VOLTA_FACTS,
+        "promised_date": "2027-01-29",
+        "quotes": [{"field": "promised_date", "text": "S-262413-01 on 2027-01-29"}],
+    }
+    env = Env(tmp_path, planner(wait_only), extractor({"M-0001": VOLTA_FACTS, "M-0002": later}))
+    _world_rejects_updates(env)
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY, msg_id="M-0001")
+    for i in range(3):
+        env.clock.advance_to(T0 + timedelta(hours=i))
+        env.engine.wake(job, "retry")
+    env.deliver(
+        "V-VOLTA", "We will resubmit S-262300-01 and S-262413-01 on 2027-01-29.", msg_id="M-0002"
+    )
+    for i in range(3, 7):  # 3 failures, then the wake that gives up
+        env.clock.advance_to(T0 + timedelta(hours=i))
+        env.engine.wake(job, "retry")
+    capped = [
+        e
+        for e in env.engine.state(job).escalations
+        if e.reason.startswith("retry_cap_reached:") and e.about == "S-262413-01"
+    ]
+    assert len(capped) == 2
 
 
 def test_poison_message_extraction_capped_then_marked_seen(tmp_path):
