@@ -1,6 +1,6 @@
 # Keystone: architecture and use cases
 
-*Branch `rishit`, 2026-11-29. Companion to `docs/PROJECT-OVERVIEW.md`. Every diagram matches the code as committed; module and function names are real.*
+*Branch `rishit`, 2026-11-29, at `e23e068` (Phase 2 Tasks 1–7, 11, 14–17 done). Companion to `docs/PROJECT-OVERVIEW.md`. Every diagram matches the code as committed; module and function names are real.*
 
 ---
 
@@ -30,10 +30,12 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 | End | Report: each line cites a record or message; lines that claim something their evidence doesn't contain are dropped; the at-risk list comes from CPM, never the model | `claims.py` |
 | Any time | Kill the process mid-send and restart: **0 duplicate emails**, same final state | ledger + outbox + reconcile |
 
-### 1.3 The other use cases (12 scenarios, every situation in the 1.3 brief)
+### 1.3 The other use cases (14 scenarios, every situation in the 1.3 brief)
 | Situation | Scenario | What Keystone does |
 |---|---|---|
 | Late reply | `A3-late-submittals` | Chases, waits, chases again within site rules, escalates the silent one |
+| Item sits with the architect | `A3b-ball-in-court` | Never chases the vendor for it (`gate:ball_not_in_court`); nudges the architect, then escalates `reviewer_silent` |
+| Vendor takes the item back | `A3c-ball-returns` | An injected "will resubmit revision 2" reply returns the ball to the vendor with `revision` 2 |
 | Date slips after a promise | `B-date-slip` | Applies the new verified date, re-computes risk, flags the slip |
 | Missing documents | `B-missing-docs` | Applies what arrived, asks only for what is still missing |
 | Approver on leave | `B-approver-away` | Never treats an out-of-office reply as a fact; re-routes only to a delegate on file, else escalates |
@@ -92,7 +94,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 │ engine.py: the wake loop                                                 │
 │ ledger.py  state.py(fold)  planner.py+prompts/                           │
 │ TRUST: gate.py outbox.py claims.py confidence.py provenance.py           │
-│        scope.py policy.py freshness.py  (+ fraud guard in engine.py)     │
+│        scope.py policy.py freshness.py explain.py (+ guards in engine.py)│
 ├─ Specialists (deterministic) ────────────────────────────────────────────┤
 │ cpm.py (critical path risk)   extract.py (quote-verified reply reading)  │
 ├─ LLM layer ──────────────────────────────────────────────────────────────┤
@@ -104,7 +106,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-~8,800 lines of Python, 623 tests (`pytest -q -W error`), 12 scenarios.
+~10,600 lines of Python, 754 tests (`pytest -q -W error`), 14 scenarios.
 
 ---
 
@@ -148,8 +150,14 @@ There is no other mutable job state. Restart = read the ledger and fold again. T
   │     _resubmit_latest_decision  finish the last decision a crash interrupted
   ├─ 3  _observe_inbound      new vendor mail → extractor (LLM) → verify quotes
   │                           confidence scored once; injection & bank-change signals
-  ├─ 4  _fraud_guard          bank-change request → freeze + templated call-back
-  ├─ 5  _apply_facts          verified dates/statuses → engine Tier-1 updates
+  ├─ 4  _apply_facts, per observation:
+  │     _fraud_guard          bank-change request → freeze + templated call-back
+  │     _away_guard           out-of-office reply → re-route to a delegate on file, or escalate
+  │     _price_guard          price change → apply nothing, escalate
+  │     _apply_one            verified dates/statuses → engine Tier-1 updates
+  │                           (date_slipped, ball back, firm/tentative)
+  │     _request_missing_docs partial submittal → ask only for the missing docs
+  ├─ 5  _schedule_reconfirms  hedged date → re-confirm wake 2 business days before
   ├─ 6  _risk                 CPM schedule risk (deterministic)
   ├─ 7  decide (LLM)          planner reads the state card → JSON decision
   │     escalations first, then every action → guard → confidence → gate → outbox
@@ -169,14 +177,17 @@ Every action the planner proposes passes these filters in order. Any failure blo
 planner action
    │
    ▼ Engine._submit_proposed
-   ├─ reserved step prefix (apply-/freeze-/callback-)?  → block   (rule 7)
-   ├─ LLM tries to write an engine-owned field?        → block   (only notes allowed)
+   ├─ forbidden action type (pay_invoice, wire_transfer…)? → block   out_of_scope_action
+   ├─ reserved step prefix (apply-/freeze-/callback-/docs-/reroute-)? → block engine_owned_field
+   ├─ re-key a stale step (<step>~r1)                  (R45)
    ├─ cites a withheld fraud email?                    → block   gate:fraud_withheld
-   ├─ forbidden action type (pay_invoice, wire_transfer…)? → block
-   ├─ computed confidence < tier threshold (0.6 / 0.75)?  → escalate low_confidence
+   ├─ LLM tries to write an engine-owned field?        → block   (only notes allowed)
+   ├─ update with evidence that doesn't resolve?       → block   unresolved_evidence
+   ├─ computed confidence < tier threshold (0.6 / 0.75)?  → escalate low_confidence:<key12>
    ▼ Gate.check (runtime/gate.py), in this order
    ├─ forbidden type                → out_of_scope_action
    ├─ recipient: self / unknown     → self_recipient / unknown_party
+   ├─ vendor chased for an item someone else holds → ball_not_in_court (R47)
    ├─ target record exists          → missing_target
    ├─ Tier 2: provenance            → provenance:bank|contact|amount|new_contact
    ├─ evidence present              → no_evidence
@@ -261,7 +272,7 @@ The simulated project's systems of record (mail, submittals, schedule, contacts)
 | live | Groq or Ollama | yes (Groq) / local (Ollama) | development, real-model scoring |
 | record | live + saves every call | yes | making the demo cassette |
 | replay | cassette | **none** | `keystone demo` for judges without a key |
-| tests | FakeProvider (test-only scripted model) | none | 623 tests |
+| tests | FakeProvider (test-only scripted model) | none | 754 tests |
 
 Runs on Windows/macOS/Linux with `uv` (Python 3.12 pinned). Each run gets `runs/<scenario>/{world.db, ledger.db}`. Keep demo runs outside OneDrive (SQLite WAL files and sync don't mix).
 
@@ -279,8 +290,8 @@ Because all state lives in Keystone's Host and every tool is typed, these sit on
 ## 12. Where each hard rule lives
 | Rule | Where |
 |---|---|
-| Never fabricate | `extract.verify_quotes`, `claims.check_report`, invariants |
-| Escalate when unsure, with confidence | `confidence.py`, escalations |
+| Never fabricate | `extract.verify_quotes`, `claims.check_report`, invariants, `inject.validate_against_world` |
+| Escalate when unsure, with confidence | `confidence.py`, escalations; `explain` / `list_refusals` show why |
 | Cite sources | `EvidenceRef` on every action, escalation and report line |
 | JSON in/out | `llm/gateway.py`, Pydantic models |
 | Callable over MCP | `mcp/keystone_server.py`, `mcp/world_server.py` |
@@ -288,3 +299,5 @@ Because all state lives in Keystone's Host and every tool is typed, these sit on
 | LLM never writes engine-owned fields | `_LLM_PATCHABLE = {"notes"}`, reserved step prefixes |
 | Synthetic data, no hard-coded prices | `data/alpha/base.json` (`@example.test`), `[pricing]` config |
 | Tests never use network or a real model | FakeProvider, cassettes, MockTransport |
+
+For a feature-by-feature explanation of the trust layer, with one fraud email traced through the code, see `docs/walkthroughs/phase-2-trust.md`.

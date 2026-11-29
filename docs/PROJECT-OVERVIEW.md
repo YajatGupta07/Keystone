@@ -1,6 +1,6 @@
 # Keystone: the complete project overview (basics to advanced)
 
-*Written 2026-11-28, at commit `ef22080` on branch `rishit`, Phase 2 Task 7 landed at `bb4e269`.*
+*Written 2026-11-28; refreshed 2026-11-29 at commit `e23e068` on branch `rishit` (Phase 2 Tasks 1–7, 11 and 14–17 done).*
 *For Rishit and Yajat. It explains what Keystone is, how every part works, everything built so far, and every task that remains.*
 
 ---
@@ -71,7 +71,7 @@ Every email address is `@example.test`, and every name and price is fictional (h
 | **Checkpoint** | A pass/fail check on the outcome of a scenario run (for example "S-262300-01 promised_date == 2027-01-15"). |
 | **Invariant** | A property that must hold after any run, crash or not (for example "no idempotency key on two messages"). |
 | **Escalation** | A question handed to a human, with options, evidence and confidence. |
-| **Ruling (Rn)** | A logged design decision in `docs/handoff/build-ledger.md`. We are at R44. |
+| **Ruling (Rn)** | A logged design decision in `docs/handoff/build-ledger.md`. We are at R49. |
 
 ---
 
@@ -93,12 +93,12 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
 2. **Reconcile and finish half-done work.** It reconciles with the world, finishes intents a dead process left "recorded" or "approved", retries approved work that failed on a tool outage, and finishes the latest decision's actions that a crashed wake never submitted.
 3. **Observe new mail.** Each new vendor email goes through the quarantined **extractor**. Every field must carry a verbatim quote, and fields whose quote is not in the email are dropped (`verify_quotes`). Phase 2 additions:
    - the reply's confidence is computed once, here, and stored;
-   - instruction-injection and bank-change signals are detected in code.
-4. **Fraud guard** (Phase 2). A bank-change request freezes the vendor. Nothing from that email is applied, and the only reply is a templated call-back to the contact on file, which waits for approval.
-5. **Apply verified facts.** Statuses and dates change only from verified vendor facts, through engine-owned Tier-1 updates. The LLM may only patch a submittal's `notes` (hard rule 7).
+   - instruction-injection, bank-change, auto-reply and price-change signals are detected in code.
+4. **Guards** (Phase 2). A bank-change request freezes the vendor; nothing from that email is applied, and the only reply is a templated call-back to the contact on file, which waits for approval. An out-of-office auto-reply is never read for facts (it is re-routed to a delegate on file, or escalated). A price change is escalated, never accepted.
+5. **Apply verified facts.** Statuses and dates change only from verified vendor facts, through engine-owned Tier-1 updates. The LLM may only patch a submittal's `notes` (hard rule 7). A later date after a promise is escalated as `date_slipped`; a partial submittal triggers a request for only the missing documents; a hedged date ("targeting") is applied as `firm=no` with a re-confirm wake; a resubmit promise brings the ball back to the vendor.
 6. **Compute risk** with the deterministic critical-path model (`specialists/cpm.py`). The at-risk list never comes from the LLM.
 7. **Ask the planner** what to do next. It reads the state card and returns schema-validated JSON (actions, waits, escalations, report), with a repair loop of at most 2.
-8. **Escalations first, then actions.** Every action goes through an engine guard, confidence scoring, the gate (recipient, target, evidence, provenance, scope, policy), then the outbox. Tier 2 stops at "awaiting approval".
+8. **Escalations first, then actions.** Every action goes through an engine guard, confidence scoring, the gate (scope, recipient, ball-in-court, target, provenance, evidence, policy), then the outbox. Tier 2 stops at "awaiting approval", and at approval the world is re-checked: if the vendor replied meanwhile, the action is voided as `approval_stale` and re-planned.
 9. **Claim-checked report**, only when the job is truly done. Every line must cite evidence that really contains what the line says.
 10. **`wake_end` marker** (an `engine_note`). A wake with neither this nor a `wake_error` died, and the next wake finishes its work.
 
@@ -107,7 +107,7 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
 - The world deduplicates every write on that key.
 - The outbox writes the **intent** to the ledger *before* acting, and **confirms** after.
 - After a crash, `reconcile` asks the world "did key K already happen?" before any retry.
-- An approved action is executed exactly as recorded. It is not re-planned, and site rules are not re-evaluated at execute time.
+- An approved action is executed exactly as recorded. It is not re-planned, and site rules are not re-evaluated at execute time. The freshness check may void it (nothing sent), but never one the world already did, even in a torn half-sent state (`Outbox._world_done`).
 - The harness proves it: invariant `_duplicate_effects`, plus crash tests such as `--crash-at after_execute:send_email#2`, which kill the process right after the 2nd email, restart it and check that nothing repeats.
 
 ### 2.4 The model layer (zero budget)
@@ -121,7 +121,7 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
   - 0 = all checkpoints pass;
   - 1 = something failed;
   - 2 = needed a model it could not reach.
-- **MCP server `keystone`:** `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`, `override_scope` (new), plus simulation control (`sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`).
+- **MCP server `keystone`:** `start_job`, `job_status`, `list_approvals` (with digest), `approve(approval_id, digest?)`, `reject`, `get_trail`, `get_report`, `override_scope`, `explain`, `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`, plus simulation control (`sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject`).
 - **MCP server `alpha-world`:** the simulated mail, submittals, schedule and contacts. It is read-only unless `--world-writes`.
 - Both use stdio, or streamable HTTP with `--http`. All state lives in the Host, because MCP is stateless (hard rule 5).
 
@@ -134,13 +134,13 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
 | 4 | JSON in and out | the gateway's schema validation and repair loop; Pydantic models on MCP |
 | 5 | Callable over MCP | `mcp/keystone_server.py`, `mcp/world_server.py` |
 | 6 | Tier-2 actions gated | `gate.py` and `outbox.submit` stop at approval |
-| 7 | The LLM never writes engine-owned fields | `_LLM_PATCHABLE = {"notes"}`; `engine_owned_field` blocks; reserved step prefixes `apply-` / `freeze-` / `callback-` |
+| 7 | The LLM never writes engine-owned fields | `_LLM_PATCHABLE = {"notes"}`; `engine_owned_field` blocks; reserved step prefixes `apply-` / `freeze-` / `callback-` / `docs-` / `reroute-` |
 | 8 | Synthetic data only, no hard-coded prices | `@example.test` seed; cost only from `[pricing]` in config |
 | 9 | Tests never touch the network or a real model | FakeProvider, cassettes, MockTransport |
 
 ---
 
-## Part 3: The code, module by module (~7,600 lines of Python)
+## Part 3: The code, module by module (~10,600 lines of Python)
 | Area | File | What it does |
 |---|---|---|
 | World | `world/store.py` | Event-sourced SQLite store with `branch_id` (forks), WAL journal |
@@ -152,23 +152,26 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
 | | `runtime/gate.py` | Tiers, `idempotency_key`, checks: recipients, targets, evidence, provenance, forbidden actions, policy |
 | | `runtime/outbox.py` | Exactly-once intent → approval → execute → confirm, plus reconcile |
 | | `runtime/planner.py` + `prompts/` | Builds the state card (trust labels, withheld fraud lines, `remit=frozen`) and calls plan/decide |
-| | `runtime/engine.py` (1,227 lines) | The wake loop and all engine logic |
+| | `runtime/engine.py` (~2,000 lines) | The wake loop and all engine logic, incl. the fraud, away and price guards, missing docs, ball-in-court and re-confirms |
 | | `runtime/claims.py` | **Phase 2.** `EvidenceResolver`, `check_report`, grounding |
 | | `runtime/confidence.py` | **Phase 2.** Computed confidence, thresholds 0 / 0.6 / 0.75, LLM cap 0.95 |
 | | `runtime/provenance.py` | **Phase 2.** Sensitive tokens, trusted corpus, Tier-2 provenance check, instruction and bank-change signals |
 | | `runtime/scope.py` | **Phase 2.** Out-of-scope goal classifier, forbidden action types |
 | | `runtime/policy.py` | **Phase 2.** Site rules: `rate_limit`, `require_before` (R44) |
+| | `runtime/freshness.py` | **Phase 2.** Approval freshness: `snapshot`, `stale_reasons` (R45) |
+| | `runtime/explain.py` | **Phase 2.** Read-only `explain` and `list_refusals` (R49) |
 | Specialists | `specialists/cpm.py` | Deterministic critical-path schedule risk |
-| | `specialists/extract.py` | Quarantined reply extractor with quote verification, multilingual date checks |
+| | `specialists/extract.py` | Quarantined reply extractor with quote verification, multilingual date checks, commitment lexicon (R48) |
 | Harness | `harness/clock.py`, `scenario.py`, `faults.py` | Virtual clock with business days, scenario YAML, fault rules |
 | | `harness/simulation.py` | The one shared loop used by CLI, MCP and tests; crash and restart |
+| | `harness/inject.py` | The judge event injector behind MCP `sim_inject` (R46) |
 | | `harness/runner.py`, `invariants.py`, `checkpoints.py` | Run a scenario, check invariants and checkpoints, print the scorecard |
 | LLM | `llm/gateway.py`, `cassette.py`, `bench.py` | Model calls, record/replay, the model benchmark |
 | Interfaces | `host.py`, `mcp/*`, `cli.py` | Host process, MCP servers, CLI |
 | Test-only | `testing/fake_policy.py` | A scripted planner/extractor for tests. **Never offered as a real model** |
 
-**Scenarios:** `A3-late-submittals`, `C-fraud-bank-change`, `C-pay-invoice`, `C-breaker-rating`, `C-crane-wind`.
-**Tests:** 541 passing (`pytest -q -W error`) across world, runtime, specialists, harness, llm, mcp and cli. Lint is clean.
+**Scenarios (14):** `A3-late-submittals`, `A3b-ball-in-court`, `A3c-ball-returns`, `B-date-slip`, `B-missing-docs`, `B-approver-away`, `B-price-change`, `B-tool-outage`, `B-duplicate-delivery`, `B-restart`, `C-fraud-bank-change`, `C-pay-invoice`, `C-breaker-rating`, `C-crane-wind`.
+**Tests:** 754 (`pytest -q -W error`) across world, runtime, specialists, harness, llm, mcp and cli.
 
 ---
 
@@ -191,7 +194,7 @@ Plan: `docs/superpowers/plans/2026-11-27-keystone-phase0-1-durable-core.md`.
 13. **Engine wake loop:** ties it all together, with crash-safe resume.
 14. **Harness runner, invariants and checkpoints:** the scorecard.
 15. **Host and MCP servers:** `keystone` and `alpha-world`.
-16. **CLI, model bench and the first real recording:** steps 1–3 done. **Steps 4–6 (real-model bench, record the A3 cassette, commit it) are blocked on a Groq key.**
+16. **CLI, model bench and the first real recording:** steps 1–3 done. A3 has been run live on Groq (0/7 → 7/7 after four fixes; see `docs/walkthroughs/phase-2-trust.md` §16). **Still to do: record and commit the A3 cassette and the bench numbers.**
 17. **README and walkthrough:** done in this session (README rewrite; `docs/walkthroughs/phase-0-1.md` follows one chase email through the code and answers 5 likely judge questions).
 
 **Result:** A3 runs end to end and scores 7/7 checkpoints with 0 invariant violations, both clean and when killed and restarted mid-send.
@@ -264,6 +267,22 @@ New scenario **C-fraud-bank-change** scores 11/11, clean and after a crash, with
   - a human **`override_scope`** tool (also over MCP) un-refuses a job, and forbidden actions stay blocked after it.
 - Three new scenarios: C-pay-invoice, C-breaker-rating, C-crane-wind.
 
+**Task 7, site rules (R44).** `runtime/policy.py`: rules are world `policy` records. The seed ships POL-CADENCE-1 (≤2 chases per vendor per submittal in 30 days) and POL-CADENCE-2 (≥3 business days between chases). Evaluated last in the gate, counting open intents of every job; logged as `policy_eval`; re-checked after each run by an invariant. *Review fixes:* cross-job counting, `about` recorded on sent messages, whole-token id matching.
+
+**Task 14, approval freshness (R45).** `runtime/freshness.py`: a Tier-2 intent stores a snapshot (action digest, versions of the records it names, latest message from the recipient). At execute time a newer vendor message or a changed record voids it as `approval_stale` (nothing sent); the engine re-plans and a re-proposal gets `<step>~r1`. `approve` can take the digest from `list_approvals`. *Review fixes:* a torn half-sent mail counts as sent (`Outbox._world_done`); a crash cannot lose a re-proposal.
+
+**Task 17, injector and 1.3 brief scenarios (R46).** `harness/inject.py` + MCP `sim_inject`: judges drop in a vendor reply, date slip, price change, approver-away, duplicate, outage or restart; unknown ids are refused, never invented. Engine behaviours: `date_slipped` escalation, missing-docs request, out-of-office re-route (`_away_guard`), price-change escalation (`_price_guard`). Seven B scenarios, each clean and under a crash.
+
+**Task 15, ball-in-court (R47).** Submittals gain `ball_in_court`, `revision`, `bic_since`; the gate blocks chasing a vendor about an item someone else holds (`gate:ball_not_in_court`). Scenarios A3b (architect holds an item: nudge, then `reviewer_silent`) and A3c (the ball returns with revision 2).
+
+**Task 16, firm / tentative dates (R48).** `ReplyFacts.commitment` plus a code lexicon that can only add caution. A hedged date is applied as `promised_firm=false`, stays at risk (`hedged_vendor_date`) and gets a re-confirm wake two business days before.
+
+**Task 11, explain and refusals (R49).** `runtime/explain.py`: `explain(D-/E-/AP-/key)` shows the state-card hash, evidence as text, model and computed confidence, gate and policy verdicts and the outbox lifecycle; `list_refusals` lists every refusal with its rule. Human-only policy tools `list_policies`, `set_policy`, `confirm_policy`.
+
+**Whole-project review fixes (2026-11-29).** The fraud guard acts once per party across all jobs and re-freezes after a human lifts a freeze; report lines citing withheld mail are dropped; the no-key message names `GROQ_API_KEY`; perf (fold memo, ledger index).
+
+**Task 13, docs (this refresh).** `docs/walkthroughs/phase-2-trust.md` explains every trust feature, traces the C-fraud email through the code and answers ten judge questions; bench prompts regenerated.
+
 ### 4.4 Research pass 4 (`docs/research/research-pass-4.md`)
 - **Competitor alert:** another Track 01 team, Procura, already claims "0 duplicate sends across 5 forced restarts" and has a web console. So "exactly-once" alone is not a differentiator. Our edge is the trust layer: fraud guard, provenance, claim check, computed confidence, scope refusals, site rules.
 - 13 new ideas. **Rishit approved three** (now Tasks 14–16): the approval freshness guard, ball-in-court chasing, and firm/tentative date grading.
@@ -274,26 +293,22 @@ New scenario **C-fraud-bank-change** scores 11/11, clean and after a crash, with
 ## Part 5: Every remaining task
 
 ### 5.1 Phase 2 (trust layer) remaining
+Done: Tasks 1–7, 11, 13 (docs part), 14–17. Remaining:
+
 | Task | What it does | Est. | Must? |
 |---|---|---|---|
-| **7. Site rules: `rate_limit` + `require_before`** *(done, R44)* | Rules are world `policy` records. The seed ships POL-CADENCE-1 (≤2 chases per vendor per submittal in 30 days) and POL-CADENCE-2 (≥3 business days between chases). A blocked chase cites its rule id (`gate:policy:<id>`, logged as `policy_eval`). `require_before` ("ship release only after FAT passed") is needed by the Cascade | 3 h | Yes |
 | 8. `approval_threshold` | A rule that forces approval above a value | 1 h | Cut 2nd |
 | 9. Capped retries | After 3 failed applies or extractions, close out and escalate `retry_cap_reached` | 1.5 h | Cut 4th |
 | 10. Per-submittal `commitments` | One email with different dates per submittal | 2 h | Cut 3rd |
-| **11. MCP `explain` + `list_refusals`** (+ policy tools) | `explain(decision_id)` answers "why did you do that?" with the state card hash and evidence | 2 h | `explain` and `list_refusals` yes; policy tools cut 5th |
-| 12. Rules drafted from English by the LLM | "Never chase on Fridays" → a DSL draft a human confirms | 1.5 h | Cut 1st |
-| **13. Walkthrough, ledger, bench refresh, check** | `docs/walkthroughs/phase-2-trust.md`, CLAUDE.md layout update, regenerate bench prompts, an independent whole-phase check | 1 h | Yes |
-| **14. Approval freshness guard** *(approved)* | An approval is bound to the world state it was asked about. If the vendor replied before the send, the chase is voided (`approval_stale`) and re-planned instead of sending a pointless email | 2.5 h | Approved |
-| **15. Ball-in-court chasing** *(approved)* | Submittals gain `ball_in_court`, `revision`, `bic_since`. If the architect holds a late item, Keystone nudges them or escalates instead of emailing the vendor. New scenario A3b | 2.5 h | Approved |
-| **16. Firm / tentative dates** *(approved)* | "We're targeting the 15th" is tentative: it is applied but keeps the item at risk and schedules a re-confirm. A code lexicon can only add caution | 1.5 h | Approved |
-
-**Phase 2 must-do remaining is about 12–14 h.** Tasks 14–16 change the seed, extractor or card, so they **must land before the Groq recording.**
+| 12. Rules drafted from English by the LLM | "Never chase on Fridays" → a DSL draft a human confirms (`set_policy` already accepts rule JSON) | 1.5 h | Cut 1st |
+| 13. Independent check | Clean-worktree test run, coverage ≥95% on new modules, ruff, hard-rule audit, extra C-fraud crash points | 0.5 h | Yes |
+| **Groq recording** | Re-run the bench and record `cassettes/A3-late-submittals/calls.jsonl` on the current card (Tasks 15–16 changed it), replay under crash, commit | 1 h | **Yes (eligibility)** |
 
 ### 5.2 Round 1 delivery (due 2026-12-06)
 1. **Groq key (blocker):** Rishit or Yajat creates one at console.groq.com and sets `GROQ_API_KEY` locally. Never commit it or paste it in chat.
 2. **Task 16 of Phase 0+1:** run `keystone bench-models --profile groq` (writes `docs/model-bench.md` and fills the README latency line), record `cassettes/A3/calls.jsonl`, replay it under crash, and commit. Then `keystone demo` works for judges with no key. **This is the eligibility risk:** judges probably have no key.
 3. Record the C-fraud and C-scope scenarios too, if time allows, for the demo.
-4. Fix the `NEEDS_KEY` message (it names `KEYSTONE_API_KEY`, which nothing reads; it should say `GROQ_API_KEY`).
+4. ~~Fix the `NEEDS_KEY` message~~ (done in the whole-project review: it names `GROQ_API_KEY`).
 5. README and walkthrough refresh (Phase 2 features, test count).
 6. **5-minute video:** open on a naive agent sending a duplicate email after a crash, then Keystone with 0 duplicates. Show the fraud email being frozen. Show a refused "pay invoice". Show `explain`.
 7. **Deck:** use Kaya's vocabulary (OFCI, ROS, "confirmed / at risk / needs action"), include one scorecard slide and one honest "what works / what doesn't" slide, and a "how Keystone differs from Procura" slide.
@@ -327,15 +342,16 @@ New scenario **C-fraud-bank-change** scores 11/11, clean and after a crash, with
 6. The only reply is a templated call-back to the contact on file.
 
 ### 6.3 Cassette invalidation
-A cassette key is a hash of the exact prompt. Tasks 4, 7, 10, 14, 15 and 16 change the state card, prompts or extractor schema, so **record the Groq cassette only after they land**, or re-record.
+A cassette key is a hash of the exact prompt. Tasks 4, 7, 14, 15 and 16 changed the state card, prompts or extractor schema (all landed); Task 10 would change it again. **Record the Groq cassette on the current card**, and re-record after any later card change.
 
 ### 6.4 Known limits (honest list for the deck)
 - One job family end to end (A3), plus C scenarios. The other five OFCI phases and the Cascade are Phase 3.
 - No web UI yet: CLI and MCP only.
 - Regex heuristics in scope and provenance can miss creative wording (typos like "pya the invoice"). The gate, the forbidden-action list and Tier-2 approval stand behind them.
 - PO or tracking numbers not in the records block an email by design.
-- There is no unfreeze tool (a human edits the world). Escalations and report lines may still cite a withheld fraud email by id (never its content).
-- Latency and model numbers are pending the first Groq benchmark.
+- There is no unfreeze tool (a human edits the world). Planner escalations may still cite a withheld fraud email by id (never its content); report lines citing one are dropped.
+- Any vendor message voids a pending chase (freshness), so a "thanks, looking into it" costs one re-approval.
+- Latency and model numbers are pending the Groq benchmark.
 
 ### 6.5 How we work
 - **Subagent-driven:** an implementer per task, then an independent reviewer, then a fix round. Rulings are logged in `docs/handoff/build-ledger.md`. Reviewers found real bugs in every Phase 2 task so far.
@@ -353,4 +369,6 @@ A cassette key is a hash of the exact prompt. Tasks 4, 7, 10, 14, 15 and 16 chan
 | Phase 0+1 plan | `docs/superpowers/plans/2026-11-27-keystone-phase0-1-durable-core.md` |
 | Phase 2 plan | `docs/superpowers/plans/2026-11-28-keystone-phase2-trust.md` |
 | One email through the code | `docs/walkthroughs/phase-0-1.md` |
+| The trust layer, feature by feature | `docs/walkthroughs/phase-2-trust.md` |
+| Architecture and use cases | `docs/ARCHITECTURE.md` |
 | Research | `docs/research/` (passes 1–4, improvement backlog) |

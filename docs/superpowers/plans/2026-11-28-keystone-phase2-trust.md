@@ -605,20 +605,20 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
 
 **Files:** Create `docs/walkthroughs/phase-2-trust.md`. Modify `docs/handoff/build-ledger.md`, `CLAUDE.md` (Layout: the new modules), `bench/prompts/decide-*.json` (regenerated), `docs/research/improvement-backlog.md` (mark done items).
 
-- [ ] **Step 1:** Write the walkthrough in plain English, about 2 pages:
+- [x] **Step 1:** Write the walkthrough in plain English, about 2 pages:
   - the life of the fraud email (observe → signals → freeze → call-back → approval → escalation), file by file;
   - how confidence is computed (the signal table);
   - how a rule blocks a chase;
   - why the out-of-scope refusal needs no model;
   - 5 judge questions with answers (for example "what if the model copies the new account number?" or "can the model unfreeze a vendor?").
-- [ ] **Step 2:** Run `uv run python bench/build_cases.py` and check that `uv run pytest tests/llm -q` passes.
+- [x] **Step 2:** Run `uv run python bench/build_cases.py` and check that `uv run pytest tests/llm -q` passes.
 - [ ] **Step 3:** Run the independent check in a clean worktree of the head commit:
   - `uv run pytest -q -W error`
   - coverage at or above 95% for the new modules
   - `uv run ruff check .`
   - hard-rule audit: no hard-coded prices, only `example.test` addresses, no network in tests, `encoding="utf-8"` on every new file read
   - extra crash points on C-fraud: `after_intent:update_record#<freeze ordinal>` and `after_intent:send_email#<callback ordinal>`
-- [ ] **Step 4:** Log rulings R35–R44 and progress in the ledger. Commit `docs: phase 2 trust walkthrough and ledger`.
+- [x] **Step 4:** Log rulings R35–R44 and progress in the ledger (done: logged as R38–R49, plus the Task 13 docs progress line). Commit `docs: phase 2 trust walkthrough and ledger`.
 
 ---
 
