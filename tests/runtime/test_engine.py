@@ -2674,6 +2674,7 @@ def test_poison_message_extraction_capped_then_marked_seen(tmp_path):
     assert msg.id in env.engine.state(job).seen_message_ids
     reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
     assert reasons.count((msg.id, "llm_output_invalid")) == 1
+    assert reasons.count((msg.id, "extraction_abandoned")) == 1  # the human is told it was dropped
     assert env.submittal("S-262300-01")["status"] == "pending"
 
 

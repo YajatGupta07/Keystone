@@ -232,6 +232,7 @@ EXCLUDED_REASONS: dict[str, str] = {
     "llm_output_invalid": "a model failure; the job retries or waits for a human",
     "date_slipped": "the later date was applied; the slip is only reported",
     "effect_failed": "the world refused the effect, not Keystone",
+    "extraction_abandoned": "a vendor email the model could not read, handed to a human (R50)",
     "retry_cap_reached": "a failing engine update gave up retrying (R50), not a refusal",
     "incomplete_done": "the engine would not accept done with late items uncovered (R52)",
     "no_progress": "the planner proposed nothing twice in a row (R52); a model failure",

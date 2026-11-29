@@ -855,6 +855,21 @@ class Engine:
                     score=deterministic("llm_output_invalid"),
                 )
                 if prior >= MAX_ATTEMPTS - 1:
+                    # escalate before marking it seen, so a crash repeats the question
+                    self._escalate(
+                        ctx,
+                        Escalation(
+                            about=msg.id,
+                            question=f"Keystone could not read {msg.id} from {msg.from_party} "
+                            f"after {MAX_ATTEMPTS} tries and will not try again; please "
+                            "read it and act on it by hand",
+                            options=["handled by hand", "ignore"],
+                            evidence=[EvidenceRef(kind="message", id=msg.id)],
+                            confidence=deterministic("extraction_abandoned").value,
+                            reason="extraction_abandoned",
+                        ),
+                        score=deterministic("extraction_abandoned"),
+                    )
                     self._append(
                         ctx,
                         EventKind.observation,

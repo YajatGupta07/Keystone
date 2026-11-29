@@ -143,7 +143,7 @@ def run(
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
     cfg = _load(config, profile, mode)
-    run_dir = workdir if workdir is not None else Path("runs") / scenario.id
+    run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / scenario.id
     run_dir.mkdir(parents=True, exist_ok=True)
     _remove_run_files(run_dir)
     planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
@@ -186,7 +186,7 @@ def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer
 
 
 def _host(config: Path | None, mode: Mode, profile: str | None = None) -> Host:
-    return Host(_load(config, profile, mode), Path("runs") / "serve", mode, repo_root=REPO_ROOT)
+    return Host(_load(config, profile, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT)
 
 
 @app.command()

@@ -754,6 +754,7 @@ async def test_set_policy_validation_and_reject(host):
 REASONS = {
     "llm_output_invalid": None,
     "retry_cap_reached": None,
+    "extraction_abandoned": None,
     "incomplete_done": None,
     "no_progress": None,
     "out_of_scope:payment": "scope_refusal",
