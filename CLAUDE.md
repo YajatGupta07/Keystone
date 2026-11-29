@@ -32,6 +32,7 @@ Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, 
     - `scope.py`: out-of-scope goal refusal and forbidden action types.
     - `policy.py`: site rules (`rate_limit`, `require_before`) evaluated in the gate.
     - `freshness.py`: the approval freshness guard (`approval_stale`).
+    - `explain.py`: read-only `explain(ref)` and `list_refusals` behind the MCP tools (R49).
 - `src/keystone/specialists/`:
   - `cpm.py`: deterministic schedule risk.
   - `extract.py`: quarantined reply extractor with quote verification.
