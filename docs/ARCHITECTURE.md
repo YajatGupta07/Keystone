@@ -106,7 +106,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-~10,600 lines of Python, 754 tests (`pytest -q -W error`), 14 scenarios.
+~10,600 lines of Python, 794 tests (`pytest -q -W error`), 14 scenarios.
 
 ---
 
@@ -274,7 +274,7 @@ The simulated project's systems of record (mail, submittals, schedule, contacts)
 | live | Groq or Ollama | yes (Groq) / local (Ollama) | development, real-model scoring |
 | record | live + saves every call | yes | making the demo cassette |
 | replay | cassette | **none** | `keystone demo` for judges without a key |
-| tests | FakeProvider (test-only scripted model) | none | 754 tests |
+| tests | FakeProvider (test-only scripted model) | none | 794 tests |
 
 Runs on Windows/macOS/Linux with `uv` (Python 3.12 pinned). Each run gets `runs/<scenario>/{world.db, ledger.db}`. Keep demo runs outside OneDrive (SQLite WAL files and sync don't mix).
 

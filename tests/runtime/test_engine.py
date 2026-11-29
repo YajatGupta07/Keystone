@@ -529,12 +529,13 @@ def test_error_wake_at_wait_time_retries_in_an_hour_not_at_the_stale_wait(tmp_pa
 
 def test_past_wait_from_a_finished_wake_still_wakes(tmp_path):
     """Only waits left over from a stopped wake are stale; a finished wake's own past-due
-    wait still schedules a wake (no silent stall)."""
+    wait still schedules a wake (no silent stall), an hour after that wake so a model that
+    keeps repeating a past "until" cannot spin the job."""
     past = {"waits": [{"what": "replies", "until": (T0 - timedelta(hours=1)).isoformat()}]}
     env = Env(tmp_path, planner(lambda card: past))
     job = env.engine.start_job(GOAL)
     env.engine.wake(job, "start")
-    assert env.engine.next_wake_at(job) == T0 - timedelta(hours=1)
+    assert env.engine.next_wake_at(job) == T0 + timedelta(hours=1)
 
 
 def test_replay_miss_is_reraised(tmp_path):
@@ -1617,7 +1618,8 @@ def test_llm_cannot_unfreeze_party_or_take_over_the_callback(tmp_path):
     assert sorted((e.about, e.reason) for e in env.engine.state(job).escalations) == [
         ("S-262300-01", "gate:engine_owned_field"),
         ("V-VOLTA", "fraud_guard:bank_change"),
-        ("V-VOLTA", "gate:engine_owned_field"),
+        ("V-VOLTA", "gate:engine_owned_field"),  # the unfreeze attempt
+        ("V-VOLTA", "gate:engine_owned_field"),  # the call-back hijack: its own escalation
     ]
     intents = env.engine.state(job).intents.values()
     assert sorted(i.action.step_id for i in intents) == ["callback-V-VOLTA", "freeze-V-VOLTA"]
@@ -2441,3 +2443,30 @@ def test_hedged_dates_have_their_own_basis(tmp_path):
     risk = cpm_calls(env, job)[-1]
     assert set(risk["hedged"]) == {"S-262300-01", "S-262413-01"}
     assert not {"S-262300-01", "S-262413-01"} & set(risk["no_vendor_date"])
+
+
+def test_timezone_aware_wait_from_a_real_model_does_not_crash(tmp_path):
+    """Final-check blocker: gpt-oss may write "...Z"; the sim clock is naive."""
+    tz = {"waits": [{"what": "replies", "until": "2027-01-14T09:00:00Z"}]}
+    env = Env(tmp_path, planner(lambda card: tz))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 9, 0)
+
+
+def test_two_different_actions_blocked_by_same_gate_reason_both_escalate(tmp_path):
+    """Final-check finding: blocks deduped on (party, reason) lost the second chase."""
+    def two_unknown(card):
+        out = chase_late(card)
+        a = out["actions"][0]
+        bad1 = {**a, "step_id": "x1", "target": {"party_id": "V-NOPE"}}
+        bad2 = {**a, "step_id": "x2", "target": {"party_id": "V-NOPE"},
+                "args": {**a["args"], "subject": "Second"}}
+        return {"actions": [bad1, bad2], "waits": [{"what": "w", "until": "2027-01-14T09:00:00"}]}
+
+    env = Env(tmp_path, planner(two_unknown))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    env.engine.wake(job, "timer")  # the same decision is not re-escalated
+    gate = [e for e in env.engine.state(job).escalations if e.reason == "gate:unknown_party"]
+    assert len(gate) == 2

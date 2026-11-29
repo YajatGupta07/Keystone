@@ -17,7 +17,7 @@ Everything runs inside **Project Alpha**, a synthetic data-center project world.
 vendor, person and address in it is fictional (`@example.test`).
 
 > **Status (2026-11-29): Phase 0+1 (the durable core) and the Phase 2 trust layer are done.**
-> One job family (late submittals) works end to end, with 744 automated tests. The trust
+> One job family (late submittals) works end to end, with 794 automated tests. The trust
 > layer adds a report claim checker, computed confidence, provenance and taint checks on
 > every external action, a bank-change fraud guard, out-of-scope refusals, site policy rules
 > (`rate_limit`, `require_before`), an approval freshness guard, ball-in-court-aware chasing, commitment-strength grading, a judge event injector
@@ -37,7 +37,7 @@ pinned Python 3.12 for you.
 ```bash
 git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
 uv sync
-uv run pytest -q -W error        # 744 passed
+uv run pytest -q -W error        # 794 passed
 uv run keystone --help
 ```
 
@@ -217,7 +217,7 @@ A judge can reach the same behaviours live with `sim_inject` (`date_slip`, `pric
   cost only when you add prices to `[pricing]` in `keystone.toml`, with their source URL. It
   never guesses a price.
 - **Latency per run:** _pending the first real-model benchmark_ (`uv run keystone bench-models
-  --profile groq`, results in `docs/model-bench.md`). Every run already prints its total
+  --profile groq`, results will be written to `docs/model-bench.md`; not run yet). Every run already prints its total
   model latency.
 - The Groq free tier allows about 30 requests a minute per model. The gateway backs off and
   retries on rate limits, and honours `retry-after`.

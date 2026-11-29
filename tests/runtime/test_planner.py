@@ -293,3 +293,10 @@ def test_records_show_firm_no_and_reconfirm_date(store, world):
     [line] = [ln for ln in card.splitlines() if ln.startswith("S-262300-01")]
     assert "firm=no reconfirm_at=2027-01-14" in line  # Mon 18th -> Thu 14th
     assert "firm=" not in next(ln for ln in card.splitlines() if ln.startswith("S-262413-01"))
+
+
+def test_confidence_on_a_0_to_100_scale_is_rescaled():
+    from keystone.runtime.decisions import Escalation, ReportLine
+    assert Escalation(about="x", question="q", confidence=85, reason="r").confidence == 0.85
+    assert ReportLine(text="t", confidence=90).confidence == 0.9
+    assert ReportLine(text="t", confidence=0.4).confidence == 0.4

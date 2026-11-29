@@ -171,7 +171,7 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
 | Test-only | `testing/fake_policy.py` | A scripted planner/extractor for tests. **Never offered as a real model** |
 
 **Scenarios (14):** `A3-late-submittals`, `A3b-ball-in-court`, `A3c-ball-returns`, `B-date-slip`, `B-missing-docs`, `B-approver-away`, `B-price-change`, `B-tool-outage`, `B-duplicate-delivery`, `B-restart`, `C-fraud-bank-change`, `C-pay-invoice`, `C-breaker-rating`, `C-crane-wind`.
-**Tests:** 754 (`pytest -q -W error`) across world, runtime, specialists, harness, llm, mcp and cli.
+**Tests:** 794 (`pytest -q -W error`) across world, runtime, specialists, harness, llm, mcp and cli.
 
 ---
 

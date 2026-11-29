@@ -494,8 +494,13 @@ class Engine:
         errors = self._wake_errors(events)
         wakes = [e.sim_time for e in events if e.kind is EventKind.wake]
         stale_before = wakes[-1] if wakes and errors and errors[-1] is not None else None
+        # a wait already due when its own wake ran wakes an hour later, not at once
+        # (a model repeating a past "until" would otherwise loop on the free tier)
+        floor = wakes[-1] + RETRY_AFTER if wakes else None
         candidates = [
-            w.until for w in state.waits if stale_before is None or w.until > stale_before
+            w.until if floor is None or w.until > wakes[-1] else floor
+            for w in state.waits
+            if stale_before is None or w.until > stale_before
         ]
         candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
         closed = self._closed(job_id)
@@ -1842,11 +1847,14 @@ class Engine:
         ``explain`` can tie the block to its action (R49)."""
         key = self._key(ctx.job_id, action)
         blocked = {"step_id": action.step_id, "key": key, "type": action.type, "reason": reason}
-        if not any(
+        if any(
             e.kind is EventKind.engine_note and e.payload.get("blocked") == blocked
             for e in self.ledger.events(ctx.job_id)
         ):
-            self._append(ctx, EventKind.engine_note, {"blocked": blocked})
+            return  # this action was already blocked and escalated
+        # One escalation per blocked ACTION, not per (party, reason): a later, different
+        # chase blocked by the same rule must reach the human too. Escalate before the note,
+        # so a crash between them repeats the question rather than losing it.
         self._escalate(
             ctx,
             Escalation(
@@ -1859,7 +1867,9 @@ class Engine:
                 reason=f"gate:{reason}",
             ),
             score=deterministic(f"gate:{reason}"),
+            dedupe=False,
         )
+        self._append(ctx, EventKind.engine_note, {"blocked": blocked})
 
     def _submit(self, ctx: _Wake, action: Action) -> bool:
         """Gate and submit; False if the gate blocked it (and escalated), else True."""

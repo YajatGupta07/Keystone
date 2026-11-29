@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _unit_confidence(v: object) -> object:
+    """Real models sometimes give confidence on a 0-100 scale; 85 means 0.85 (values from
+    2 to 100; 1.5 stays an error). Anything
+    else is left for the range check to reject (and the repair loop to fix)."""
+    if isinstance(v, int | float) and not isinstance(v, bool) and 2 <= v <= 100:
+        return v / 100
+    return v
 
 
 class EvidenceRef(BaseModel):
@@ -35,11 +44,22 @@ class Action(BaseModel):
     confidence: float = Field(ge=0, le=1)
     rationale: str
 
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _scale(cls, v: object) -> object:
+        return _unit_confidence(v)
+
 
 class WaitSpec(BaseModel):
     what: str
     until: datetime
     on_party: str | None = None
+
+    @field_validator("until", mode="after")
+    @classmethod
+    def _naive(cls, v: datetime) -> datetime:
+        """The sim clock is naive; a model's "…Z" / "+00:00" would crash comparisons."""
+        return v if v.tzinfo is None else v.astimezone(UTC).replace(tzinfo=None)
 
 
 class Escalation(BaseModel):
@@ -50,11 +70,21 @@ class Escalation(BaseModel):
     confidence: float = Field(ge=0, le=1)
     reason: str
 
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _scale(cls, v: object) -> object:
+        return _unit_confidence(v)
+
 
 class ReportLine(BaseModel):
     text: str
     evidence: list[EvidenceRef] = Field(default_factory=list)
     confidence: float = Field(ge=0, le=1)
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _scale(cls, v: object) -> object:
+        return _unit_confidence(v)
 
 
 class Report(BaseModel):

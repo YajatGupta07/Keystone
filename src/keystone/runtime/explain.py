@@ -751,15 +751,19 @@ class Explainer:
         # the action it is about: a gate block (logged note) or a low-confidence key prefix
         action: Action | None = None
         if view.reason.startswith("gate:"):
-            note = next(
-                (
-                    n
-                    for _, n in self._note(before, "blocked")
-                    if f"gate:{n['reason']}" == view.reason
-                    and self._about_of_key(ev.job_id, n["key"]) == view.about
-                ),
-                None,
-            )
+            # the engine logs the block note right AFTER its escalation (so a crash repeats
+            # the question rather than losing it); older ledgers logged it just before.
+            # Take the nearest matching note after the escalation, else the latest before.
+            matches = [
+                (e.seq, n)
+                for e, n in self._note(events, "blocked")
+                if f"gate:{n['reason']}" == view.reason
+                and self._about_of_key(ev.job_id, n["key"]) == view.about
+            ]
+            after = [m for m in matches if m[0] > ev.seq]
+            prior = [m for m in matches if m[0] < ev.seq]
+            pick = min(after)[1] if after else (max(prior)[1] if prior else None)
+            note = pick
             if note is not None:
                 action, _ = self._action_for_key(ev.job_id, note["key"])
                 if action is None:

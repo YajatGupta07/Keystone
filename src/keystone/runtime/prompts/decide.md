@@ -8,7 +8,7 @@ Action: {"type", "step_id", "target", "args", "evidence", "confidence", "rationa
 - step_id: the id of the PLAN step this action serves.
 - evidence: a list of {"kind": "message"|"record"|"activity"|"computation", "id": "<id>", "quote": "<text>"}. Every action needs at least one item. For a message use its message_id from NEW FACTS or COMMS; for a record use its id from RECORDS; quote only text shown in the card.
 - confidence: 0 to 1. rationale: one sentence.
-Wait: {"what": "<what you wait for>", "until": "<ISO datetime>", "on_party": "<party id or null>"}. Set until from NOW (for example a few business days ahead). Your waits replace the previous waits, so list every wait that should still hold.
+Wait: {"what": "<what you wait for>", "until": "<ISO datetime>", "on_party": "<party id or null>"}. Set until from NOW (for example a few business days ahead), as an ISO datetime without a timezone (e.g. "2027-01-14T09:00:00"). Your waits replace the previous waits, so list every wait that should still hold.
 Escalation: {"about", "question", "options": ["...", "..."], "evidence": [...], "confidence", "reason"}. "about" is the exact submittal id from RECORDS the question is about (one escalation per submittal); use a party id from PARTIES only when the question concerns no single submittal. Never put free text in "about".
 Report: {"lines": [{"text", "evidence": [...], "confidence"}], "at_risk": []}.
 
