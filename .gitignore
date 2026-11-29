@@ -6,3 +6,4 @@ runs/
 .pytest_cache/
 .ruff_cache/
 *.db
+MY_API_KEY=gsk_REDACTED
