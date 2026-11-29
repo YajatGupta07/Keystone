@@ -285,7 +285,8 @@ def test_records_show_firm_no_and_reconfirm_date(store, world):
     store.append(
         "entity_patch",
         {"entity": "submittal", "id": "S-262300-01",
-         "patch": {"promised_date": "2027-01-18", "promised_firm": False}},
+         "patch": {"status": "resubmit_promised", "promised_date": "2027-01-18",
+                   "promised_firm": False}},
         T0,
     )
     card = build_state_card(state(), world, [], None)

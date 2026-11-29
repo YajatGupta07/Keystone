@@ -36,7 +36,7 @@ class SlipImpact(BaseModel):
 class RiskItem(BaseModel):
     submittal_id: str
     at_risk: bool | None
-    basis: Literal["vendor_date", "no_vendor_date"]
+    basis: Literal["vendor_date", "hedged_vendor_date", "no_vendor_date"]
     arrival_day: int | None
     late_start_day: int
     margin_days: int | None
@@ -162,8 +162,8 @@ def submittal_schedule_risk(
     at risk     = arrival_day > late start day of the needed-for activity
 
     A tentative or conditional date (``promised_firm is False``, ruling R48) never clears the
-    risk: its basis is ``no_vendor_date``, and it is at risk if even that date is late, else
-    unknown (None), never "ok".
+    risk: its basis is ``hedged_vendor_date`` (``no_vendor_date`` keeps meaning "no date at
+    all"), and it is at risk if even that date is late, else unknown (None), never "ok".
     """
     items: list[RiskItem] = []
     for submittal in submittals:
@@ -209,7 +209,7 @@ def submittal_schedule_risk(
                 RiskItem(
                     submittal_id=submittal.id,
                     at_risk=True if late else None,
-                    basis="no_vendor_date",
+                    basis="hedged_vendor_date",
                     arrival_day=arrival,
                     late_start_day=late_start,
                     margin_days=margin,

@@ -232,7 +232,27 @@ def test_verify_does_not_mutate_input():
         ("Assuming approval, 2027-01-15.", "conditional"),
         ("Enviaremos el 2027-01-20 sujeto a aprobación.", "conditional"),
         ("El 2027-01-20 siempre que llegue el material.", "conditional"),
+        ("Resubmittal around 2027-01-15.", "tentative"),
+        ("Approximately 2027-01-15.", "tentative"),
+        ("Approx. 2027-01-15.", "tentative"),
+        ("We resubmit about 2027-01-15.", "tentative"),
+        ("Resubmittal date TBC, 2027-01-15.", "tentative"),
+        ("ETA 2027-01-15.", "tentative"),
+        ("Best guess 2027-01-15.", "tentative"),
+        ("We will try to resubmit on 2027-01-15.", "tentative"),
+        ("We plan to resubmit on 2027-01-15.", "tentative"),
+        ("Resubmittal planned for 2027-01-15.", "tentative"),
+        ("We cannot guarantee 2027-01-15.", "tentative"),
+        ("2027-01-15, barring delays at the factory.", "conditional"),
+        ("2027-01-15 unless the lab is late.", "conditional"),
+        ("2027-01-15 depending on the test results.", "conditional"),
+        ("Delivery 2027-01-15, weather permitting.", "conditional"),
+        ("2027-01-15 provided the drawings are approved.", "conditional"),
+        ("2027-01-15 (pending status of lab).", "conditional"),
         ("We will resubmit S-262300-01 on 2027-01-15.", None),
+        ("We will resubmit on 2027-01-15, about the generator.", None),
+        ("We ship about 15 units and resubmit on 2027-01-15.", None),
+        ("We resubmit about 15 January.", "tentative"),
         ("Enviaremos el submittal S-263213-01 revisado el 2027-01-20.", None),
     ],
 )
@@ -285,6 +305,24 @@ def facts_with(commitment, quotes, body_date=date(2027, 1, 15)):
         promised_date=body_date, commitment=commitment, quotes=quotes,
         suspicious_instruction=False, confidence=0.9,
     )
+
+
+def test_condition_in_the_sentence_before_the_date_counts():
+    body = "Hi Lee. Date is subject to lab. We'll resubmit S-262300-01 on 2027-01-15. Ana"
+    f = verify_quotes(
+        facts_with("firm", [Quote(field="promised_date", text="S-262300-01 on 2027-01-15"),
+                            Quote(field="commitment", text="We'll resubmit")]),
+        body, KNOWN,
+    )
+    assert f.commitment == "conditional"
+    # a sign-off before the date is still masked
+    body = "If you have questions, call me. We'll resubmit S-262300-01 on 2027-01-15."
+    f = verify_quotes(
+        facts_with("firm", [Quote(field="promised_date", text="S-262300-01 on 2027-01-15"),
+                            Quote(field="commitment", text="We'll resubmit")]),
+        body, KNOWN,
+    )
+    assert f.commitment == "firm"
 
 
 def test_model_says_firm_but_the_quote_says_should_is_tentative():

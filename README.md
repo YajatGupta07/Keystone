@@ -17,7 +17,7 @@ Everything runs inside **Project Alpha**, a synthetic data-center project world.
 vendor, person and address in it is fictional (`@example.test`).
 
 > **Status (2026-11-29): Phase 0+1 (the durable core) and the Phase 2 trust layer are done.**
-> One job family (late submittals) works end to end, with 715 automated tests. The trust
+> One job family (late submittals) works end to end, with 744 automated tests. The trust
 > layer adds a report claim checker, computed confidence, provenance and taint checks on
 > every external action, a bank-change fraud guard, out-of-scope refusals, site policy rules
 > (`rate_limit`, `require_before`), an approval freshness guard, ball-in-court-aware chasing, commitment-strength grading, a judge event injector
@@ -37,7 +37,7 @@ pinned Python 3.12 for you.
 ```bash
 git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
 uv sync
-uv run pytest -q -W error        # 715 passed
+uv run pytest -q -W error        # 744 passed
 uv run keystone --help
 ```
 
@@ -164,6 +164,7 @@ with 0 invariant violations, both clean and with the process killed at a crash p
 |---|---|---|---|
 | Late reply / silent vendor | `A3-late-submittals.yaml` | Chases, chases again after 3 business days, records promised dates from verified quotes, escalates the vendor that stays silent | `tests/harness/test_runner.py::test_a3_clean_run_passes_checkpoints` |
 | Late item held by the reviewer, not the vendor | `A3b-ball-in-court.yaml` | Reads who holds the ball (`bic=`, engine-owned). Never chases the vendor for an item the architect holds (the gate blocks it as `ball_not_in_court`); nudges the architect (awaiting approval) and escalates when the architect stays silent | `tests/harness/test_a3b_ball_in_court.py` |
+| The reviewer hands the item back | `A3c-ball-returns.yaml` | Blocks a careless chase of the vendor while the architect holds the item (`gate:ball_not_in_court`); when the vendor promises the resubmission, the ball returns to the vendor and the revision goes up | `tests/harness/test_a3b_ball_in_court.py::test_a3c_careless_vendor_chase_is_blocked_and_the_ball_comes_back` |
 | Date slips after a promise | `B-date-slip.yaml` | Records the vendor's later verified date, recomputes schedule risk, and escalates `date_slipped` with the old and new dates quoted | `test_b_scenarios.py::test_date_slip_is_applied_and_escalated_once` |
 | Hedged promise ("targeting", "subject to") | `A3-late-submittals.yaml` with Volta's reply hedged | Records the vendor's date but flags it `promised_firm=false` (card `firm=no`); schedule risk never counts it as ok; the job wakes to re-confirm it 2 business days before the date; a later firm reply clears it | `tests/harness/test_commitment.py`, `tests/runtime/test_engine.py::test_targeting_date_is_applied_tentative_and_stays_at_risk` |
 | Missing documents (partial submittal) | `B-missing-docs.yaml` | Records the documents the reply names (`docs_received`, engine-owned), asks the vendor for only the missing ones, and marks the submittal `submitted` when nothing is missing | `test_b_scenarios.py::test_missing_docs_asks_only_for_what_is_missing` |

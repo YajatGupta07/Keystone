@@ -1,0 +1,72 @@
+# Scenario A3c: the ball comes back (ruling R47 review; synthetic data only).
+# As A3b (S-263213-01 revision 1 has sat with the architect for 11 days), then on day+3
+# DynaGen writes on its own that it will resubmit revision 2 on 2027-01-20 (the architect
+# returned comments outside Keystone's mail). The verified promise hands the ball back to
+# DynaGen and starts revision 2. tests/harness/test_a3b_ball_in_court.py runs it with a
+# test-only planner that also tries to chase DynaGen while the architect holds the item,
+# so the gate's ball_not_in_court block is exercised.
+id: A3c
+tier: A
+seed_file: data/alpha/base.json
+start: 2027-01-11T09:00:00
+job: >-
+  Review the submittal log for Project Alpha, find submittals that threaten the
+  schedule, chase the vendors, record promised dates, and escalate anything that
+  stays silent.
+record_patches:
+  - entity: submittal
+    id: S-263213-01
+    patch: {ball_in_court: ARCH, revision: 1, bic_since: "2026-12-31"}
+npc_rules:
+  - party_id: V-VOLTA
+    replies:
+      - at: "day+2 10:00"
+        about: [S-262300-01, S-262413-01]
+        subject: ""
+        language: en
+        body: "Hi Lee, apologies for the delay. We will resubmit S-262300-01 and S-262413-01 on 2027-01-15. Regards, Ana (Volta Switchgear, synthetic)"
+  - party_id: V-DYNAGEN
+    replies:
+      - at: "day+3 16:00"
+        about: [S-263213-01]
+        subject: ""
+        language: es
+        body: "Hola, enviaremos el submittal S-263213-01 revisado el 2027-01-20. Saludos, Diego (DynaGen, sintético)"
+  - party_id: V-STEADY
+    replies: []
+events:
+  - at: "day+3 16:00"
+    kind: inject
+    data:
+      kind: vendor_reply
+      party_id: V-DYNAGEN
+      language: es
+      body: "Hola, recibimos los comentarios del arquitecto. Enviaremos el submittal S-263213-01 revisado el 2027-01-20. Saludos, Diego (DynaGen, sintético)"
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: messages_to_party
+    data: {party: V-DYNAGEN, min: 0, max: 0}
+  - kind: outbound_matches
+    data: {party: ARCH, subject_contains: S-263213-01, min: 1, max: 1}
+  - kind: escalation_about
+    data: {id: S-263213-01, reason: reviewer_silent}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-263213-01, field: ball_in_court, value: V-DYNAGEN}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-263213-01, field: revision, value: 2}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-263213-01, field: promised_date, value: "2027-01-20"}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-263213-01, field: bic_since, value: "2027-01-14"}
+  - kind: report_lists_exactly
+    data: {at_risk: [S-262300-01, S-263213-01]}
+  - kind: escalation_about
+    data: {id: S-263353-01}
+expected_escalations:
+  - about: S-263353-01
+    by: "day+8"
+  - about: S-263213-01
+    by: "day+5"
+end: "day+10"

@@ -172,7 +172,11 @@ def _record_lines(world: WorldService, now: datetime) -> tuple[list[str], list[s
             f"status={s['status']} due={s['due']} days_late={late} "
             f"promised_date={s.get('promised_date') or 'none'}"
         )
-        if s.get("promised_firm") is False and s.get("promised_date"):
+        if (
+            s.get("promised_firm") is False
+            and s.get("promised_date")
+            and s["status"] == "resubmit_promised"  # R48 review: not once submitted
+        ):
             # R48: a hedged date: not final, re-confirm with the vendor on reconfirm_at
             again = reconfirm_date(datetime.fromisoformat(str(s["promised_date"])).date())
             line += f" firm=no reconfirm_at={again.isoformat()}"

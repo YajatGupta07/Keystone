@@ -8,7 +8,8 @@ Commitment strength (ruling R48): the model tags how firm the promised date is (
 tentative, conditional) with its own verbatim quote. A deterministic lexicon then reads the
 sentence(s) of the body that carry the promised date (quoted ``>`` lines excluded) and can
 only ADD caution: a hedge it finds makes the commitment at least tentative (or conditional),
-whatever the model said. An unverified ``firm`` tag is dropped; an unverified hedge is kept.
+whatever the model said, and a condition in the sentence just before the date's sentence
+counts too. An unverified ``firm`` tag is dropped; an unverified hedge is kept.
 """
 
 from __future__ import annotations
@@ -187,23 +188,31 @@ _NOT_HEDGES = re.compile(
     r"|\bif\s+you\s+(?:have|need)\s+(?:any\s+)?(?:questions?|queries|concerns|anything|help)\b"
     r"|\bif\s+(?:needed|necessary|any)\b"
     r"|\bhope\s+(?:you|this|that\s+you|all|everyone)\b"
-    r"|\bstatus(?:\s+is)?\s*[:=]?\s*pending\b|\bpending\s+status\b"
+    r"|\bstatus(?:\s+is)?\s*[:=]?\s*pending\b"
     r"|\bonce\s+(?:again|more)\b|\bat\s+once\b"
     r"|\bas\s+expected\b",
     re.IGNORECASE,
 )
 _CONDITIONAL = re.compile(
-    r"\bsubject\s+to\b|\bpending\b|\bonce\b|\bif\b|\bprovided\s+that\b|\bassuming\b"
+    r"\bsubject\s+to\b|\bpending\b|\bonce\b|\bif\b|\bprovided\b|\bassuming\b"
+    r"|\bbarring\b|\bunless\b|\bdepending\b|\bweather\s+permitting\b"
     r"|\bsujeto\s+a\b|\bsiempre\s+que\b",
     re.IGNORECASE,
 )
 _TENTATIVE = re.compile(
     r"\btargeting\b|\btarget\b|\bshould\b|\bhop(?:e|es|ed|ing|efully)\b|\baim(?:s|ing)?\b"
     r"|\btentativ\w*|\bestimat\w*|\bexpect\w*|\bprobabl[ey]\b"
+    r"|\baround\b|\bapprox(?:imately|imate)?\b|\bbest\s+guess\b"
+    r"|\b(?:try|trying|tries)\s+to\b|\bplan(?:s|ning)?\s+to\b|\bplanned\s+for\b"
+    r"|\b(?:cannot|can't|can\s+not)\s+guarantee\b"
+    r"|(?-i:\bETA\b|\bTBC\b)"
+    # "about" only right before a date: ISO, d/m/yyyy, "15(th) (de) January", "January 15"
+    rf"|\babout\s+(?:the\s+)?(?=\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}/\d{{4}}"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:{_MONTH_ALT})\b|(?:{_MONTH_ALT})\s+\d)"
     r"|\besperamos\b|\bestimamos\b",
     re.IGNORECASE,
 )
-_SENTENCE_END = re.compile(r"(?<=[.!?。])\s+")
+_SENTENCE_END = re.compile(r"(?<=[.!?。])(?<!approx\.)(?<!\bca\.)\s+", re.IGNORECASE)
 
 
 def commitment_hedges(text: str) -> tuple[Commitment | None, list[str]]:
@@ -218,22 +227,29 @@ def commitment_hedges(text: str) -> tuple[Commitment | None, list[str]]:
     return ("tentative", tentative) if tentative else (None, [])
 
 
-def date_sentences(body: str, d: date) -> list[str]:
-    """The sentences of ``body`` that state ``d``, whitespace-collapsed. Quoted ``>`` lines
-    (our own earlier mail) are skipped. Each sentence is a substring of the normalised body,
-    so it can be stored as a verbatim quote."""
+def _date_contexts(body: str, d: date) -> list[tuple[str | None, str]]:
+    """(previous sentence or None, sentence) for every sentence of ``body`` that states
+    ``d``, whitespace-collapsed. Quoted ``>`` lines (our own earlier mail) are skipped and
+    break the run, so a previous sentence is never a quoted one. Each sentence is a substring
+    of the normalised body, so it can be stored as a verbatim quote."""
     runs: list[list[str]] = [[]]
     for line in body.splitlines():
         if line.lstrip().startswith(">"):
             runs.append([])
         else:
             runs[-1].append(line)
-    out = []
+    out: list[tuple[str | None, str]] = []
     for run in runs:
-        for sentence in _SENTENCE_END.split(normalize_text(" ".join(run))):
-            if sentence and quote_contains_date(sentence, d):
-                out.append(sentence)
+        sentences = [x for x in _SENTENCE_END.split(normalize_text(" ".join(run))) if x]
+        for i, sentence in enumerate(sentences):
+            if quote_contains_date(sentence, d):
+                out.append((sentences[i - 1] if i else None, sentence))
     return out
+
+
+def date_sentences(body: str, d: date) -> list[str]:
+    """The sentences of ``body`` that state ``d`` (see ``_date_contexts``)."""
+    return [sentence for _, sentence in _date_contexts(body, d)]
 
 
 def _grade_commitment(
@@ -247,7 +263,8 @@ def _grade_commitment(
     model = facts.commitment
     if model == "firm" and not any(q.field == "commitment" for q in quotes):
         model = None
-    scanned = date_sentences(body, promised) + [
+    contexts = _date_contexts(body, promised)
+    scanned = [sentence for _, sentence in contexts] + [
         normalize_text(q.text) for q in quotes if q.field == "promised_date"
     ]
     best: tuple[Commitment | None, str | None] = (None, None)
@@ -255,6 +272,15 @@ def _grade_commitment(
         grade, _ = commitment_hedges(text)
         if _CAUTION[grade] > _CAUTION[best[0]]:
             best = (grade, text)
+    # review fix: "Date is subject to lab. We'll resubmit on the 15th." -- a condition in the
+    # sentence right before the date's sentence counts (conditional cues only)
+    for previous, _ in contexts:
+        if (
+            previous is not None
+            and _CAUTION[best[0]] < _CAUTION["conditional"]
+            and commitment_hedges(previous)[0] == "conditional"
+        ):
+            best = ("conditional", previous)
     if _CAUTION[best[0]] > _CAUTION[model]:
         quotes = [q for q in quotes if q.field != "commitment"]
         quotes.append(Quote(field="commitment", text=best[1] or ""))

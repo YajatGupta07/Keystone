@@ -178,8 +178,8 @@ def test_tentative_date_never_clears_risk():
     subs = [sub("S-1", date(2027, 1, 13), False), sub("S-2", date(2027, 2, 20), False),
             sub("S-3", date(2027, 1, 13), True)]
     risk = {r.submittal_id: r for r in submittal_schedule_risk(subs, compute(acts), day0, {})}
-    assert (risk["S-1"].basis, risk["S-1"].at_risk) == ("no_vendor_date", None)  # not "ok"
-    assert (risk["S-2"].basis, risk["S-2"].at_risk) == ("no_vendor_date", True)  # late anyway
+    assert (risk["S-1"].basis, risk["S-1"].at_risk) == ("hedged_vendor_date", None)  # not "ok"
+    assert (risk["S-2"].basis, risk["S-2"].at_risk) == ("hedged_vendor_date", True)  # late
     assert (risk["S-3"].basis, risk["S-3"].at_risk) == ("vendor_date", False)
     assert "tentative" in risk["S-1"].evidence[0].quote
     assert reconfirm_date(date(2027, 1, 18)) == date(2027, 1, 14)  # skips the weekend

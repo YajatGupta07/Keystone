@@ -9,6 +9,7 @@ from keystone.harness.clock import VirtualClock
 from keystone.harness.faults import FaultInjector, FaultRule, SimulatedCrash
 from keystone.llm.cassette import Cassette
 from keystone.llm.gateway import FakeProvider, Gateway, ReplayMiss
+from keystone.runtime.decisions import Action, EvidenceRef
 from keystone.runtime.engine import Engine, WakeResult
 from keystone.runtime.gate import Gate
 from keystone.runtime.ledger import EventKind, Ledger
@@ -2292,17 +2293,13 @@ def test_targeting_date_is_applied_tentative_and_stays_at_risk(tmp_path):
     assert sub["status"] == "resubmit_promised"
     risk = cpm_calls(env, job)[-1]
     assert "S-262300-01" in risk["at_risk"]  # late even by the hedged date
-    # neither is cleared: both still count as having no firm vendor date
-    assert {"S-262300-01", "S-262413-01"} <= set(risk["no_vendor_date"])
+    # neither is cleared: both are hedged vendor dates, never "ok"
+    assert {"S-262300-01", "S-262413-01"} <= set(risk["hedged"])
     # a re-confirm wake 2 business days before the date (Wed 13th, 09:00)
     [note] = [e.payload["reconfirm"] for e in env.events(job, EventKind.engine_note)
               if "reconfirm" in e.payload and e.payload["reconfirm"]["submittal_id"] == "S-262300-01"]
     assert note["at"] == "2027-01-13T09:00:00"
     assert env.engine.next_wake_at(job) == datetime(2027, 1, 13, 9, 0)
-    card_line = next(
-        ln for ln in env.store.query("submittal") if ln["id"] == "S-262300-01"
-    )
-    assert card_line["promised_firm"] is False
 
 
 def test_firm_reply_later_clears_the_risk_and_the_reconfirm(tmp_path):
@@ -2320,7 +2317,127 @@ def test_firm_reply_later_clears_the_risk_and_the_reconfirm(tmp_path):
     sub = env.submittal("S-262413-01")
     assert sub["promised_firm"] is True and sub["promised_date"] == "2027-01-15"
     risk = cpm_calls(env, job)[-1]
-    assert "S-262413-01" not in risk["no_vendor_date"] and "S-262413-01" not in risk["at_risk"]
+    assert "S-262413-01" not in risk["hedged"] and "S-262413-01" not in risk["at_risk"]
     assert "S-262300-01" in risk["at_risk"]  # firmly late is still late
     # the re-confirm no longer wakes the job: the record now holds a firm date
     assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 9, 0)  # wait_only's wait
+
+
+# ---- R47/R48 review fixes ---------------------------------------------------------------
+
+
+def _facts(sid, intent, quotes, promised=None, commitment=None):
+    return {
+        **NO_INFO, "submittal_ids": [sid], "intent": intent, "promised_date": promised,
+        "commitment": commitment, "quotes": quotes,
+    }
+
+
+def test_ball_cycle_vendor_reviewer_vendor_with_revision(tmp_path):
+    submitted = _facts("S-262413-01", "submitted",
+                       [{"field": "intent", "text": "S-262413-01 was submitted today"}])
+    resubmit = _facts("S-262413-01", "will_resubmit",
+                      [{"field": "promised_date", "text": "S-262413-01 on 2027-01-20"}],
+                      promised="2027-01-20")
+    env = Env(tmp_path, planner(wait_only),
+              extractor({"M-0001": submitted, "M-0002": resubmit}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", "Hi, S-262413-01 was submitted today.", msg_id="M-0001")
+    env.engine.wake(job, "inbound")
+    sub = env.submittal("S-262413-01")
+    assert (sub["ball_in_court"], sub["revision"]) == ("ARCH", 0)
+
+    env.clock.advance_to(T0 + timedelta(days=2))
+    env.deliver("V-VOLTA", "Comments noted: we will resubmit S-262413-01 on 2027-01-20.",
+                msg_id="M-0002")
+    env.engine.wake(job, "inbound")
+    sub = env.submittal("S-262413-01")
+    assert sub["status"] == "resubmit_promised"
+    assert sub["ball_in_court"] == "V-VOLTA" and sub["revision"] == 1
+    assert sub["bic_since"] == "2027-01-13"
+    # the vendor owes the resubmission again, so it may be chased again
+    chase = Action(type="send_email", step_id="c", target={"party_id": "V-VOLTA"},
+                   args={"subject": "S-262413-01", "body": "b", "about": ["S-262413-01"]},
+                   evidence=[EvidenceRef(kind="record", id="S-262413-01")],
+                   confidence=0.9, rationale="r")
+    assert Gate().check(chase, env.engine.state(job), env.world).reason == "ok"
+    # re-derivation is idempotent: another wake applies nothing new
+    n = len(env.submittal("S-262413-01")["history"])
+    env.engine.wake(job, "timer")
+    assert len(env.submittal("S-262413-01")["history"]) == n
+
+
+def test_promise_on_returned_item_starts_a_revision_but_plain_promise_does_not(tmp_path):
+    steady = _facts("S-263353-01", "will_resubmit",
+                    [{"field": "promised_date", "text": "S-263353-01 on 2027-01-20"}],
+                    promised="2027-01-20")
+    env = Env(tmp_path, planner(wait_only),
+              extractor({"M-0001": steady, "M-0002": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-STEADY", "We will resubmit S-263353-01 on 2027-01-20.", msg_id="M-0001")
+    env.deliver("V-VOLTA", VOLTA_BODY, msg_id="M-0002")
+    env.engine.wake(job, "inbound")
+    steady_sub = env.submittal("S-263353-01")  # seeded revise_resubmit: a new cycle
+    assert steady_sub["revision"] == 1 and steady_sub["bic_since"] == "2027-01-11"
+    [entry] = env.submittal("S-262300-01")["history"]  # pending, ball with Volta: unchanged
+    assert set(entry["patch"]) == {"status", "promised_date", "promised_firm"}
+
+
+def test_reconfirm_skipped_once_the_item_is_submitted(tmp_path):
+    hedged = {**TENTATIVE_FACTS, "submittal_ids": ["S-262300-01"]}
+    submitted = _facts("S-262300-01", "submitted",
+                       [{"field": "intent", "text": "S-262300-01 was submitted today"}])
+    env = Env(tmp_path, planner(wait_only), extractor({"M-0001": hedged, "M-0002": submitted}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", TENTATIVE_BODY, msg_id="M-0001")
+    env.engine.wake(job, "inbound")
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 13, 9, 0)
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    env.deliver("V-VOLTA", "Hi, S-262300-01 was submitted today.", msg_id="M-0002")
+    env.engine.wake(job, "inbound")
+    assert env.submittal("S-262300-01")["status"] == "submitted"
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 9, 0)  # only the wait
+    from keystone.runtime.planner import build_state_card
+
+    card = build_state_card(env.engine.state(job), env.world, [], None)
+    [line] = [ln for ln in card.splitlines() if ln.startswith("S-262300-01")]
+    assert "firm=no" not in line
+
+
+def test_reconfirm_chase_blocked_by_cadence_is_escalated(tmp_path):
+    hedged = {**TENTATIVE_FACTS, "submittal_ids": ["S-262300-01"]}
+
+    def chase(step):
+        return {"type": "send_email", "step_id": step, "target": {"party_id": "V-VOLTA"},
+                "args": {"subject": f"{step} S-262300-01", "body": "Please confirm.",
+                         "about": ["S-262300-01"]},
+                "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                "confidence": 0.9, "rationale": "r"}
+
+    def decide_fn(card):
+        if "## NOW\n2027-01-13" in card:
+            return {"actions": [chase("reconfirm-volta")], "waits": []}
+        return {"actions": [chase("chase-volta")], "waits": []}
+
+    env = Env(tmp_path, planner(decide_fn), extractor({"M-0101": hedged}))
+    job = env.engine.start_job(GOAL)
+    result = env.engine.wake(job, "start")
+    env.engine.approve(result.awaiting[0])
+    env.deliver("V-VOLTA", TENTATIVE_BODY, msg_id="M-0101")  # M-0001 is the chase
+    env.engine.wake(job, "inbound")
+    at = env.engine.next_wake_at(job)
+    assert at == datetime(2027, 1, 13, 9, 0)
+    env.clock.advance_to(at)
+    env.engine.wake(job, "timer")
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert ("V-VOLTA", "gate:policy:POL-CADENCE-2") in reasons
+
+
+def test_hedged_dates_have_their_own_basis(tmp_path):
+    env = Env(tmp_path, planner(wait_only), extractor({"M-0001": TENTATIVE_FACTS}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", TENTATIVE_BODY, msg_id="M-0001")
+    env.engine.wake(job, "inbound")
+    risk = cpm_calls(env, job)[-1]
+    assert set(risk["hedged"]) == {"S-262300-01", "S-262413-01"}
+    assert not {"S-262300-01", "S-262413-01"} & set(risk["no_vendor_date"])

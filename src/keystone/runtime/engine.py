@@ -229,6 +229,17 @@ _REFUSALS: dict[str, tuple[str, list[str]]] = {
 }
 
 
+def _awaiting_reconfirm(sub: dict | None) -> bool:
+    """R48 review: a hedged date is re-confirmed only while the vendor still owes the
+    resubmission (status ``resubmit_promised``); once it is submitted or closed, never."""
+    return (
+        sub is not None
+        and sub.get("promised_firm") is False
+        and bool(sub.get("promised_date"))
+        and sub.get("status") == "resubmit_promised"
+    )
+
+
 def _episode_step(step_id: str, kind: str, party: str) -> bool:
     """``<kind>-<party>`` or a re-freeze episode's ``<kind>-<party>@<mid>`` (review B2)."""
     base = f"{kind}-{party}"
@@ -808,7 +819,7 @@ class Engine:
         }
         for sid in sorted(s for s in mine if isinstance(s, str)):
             sub = self.world.store.get("submittal", sid)
-            if sub is None or sub.get("promised_firm") is not False:
+            if not _awaiting_reconfirm(sub):
                 continue
             promised = sub.get("promised_date")
             if not promised or (sid, str(promised)) in logged:
@@ -837,7 +848,7 @@ class Engine:
         for n in self._reconfirm_notes(job_id):
             at = datetime.fromisoformat(n["at"])
             sub = self.world.store.get("submittal", n["submittal_id"]) or {}
-            still = sub.get("promised_firm") is False and str(sub.get("promised_date")) == (
+            still = _awaiting_reconfirm(sub) and str(sub.get("promised_date")) == (
                 n["promised_date"]
             )
             if still and (after is None or at > after):
@@ -1169,6 +1180,8 @@ class Engine:
             sid_patch = patch
             if facts.intent == "submitted" and "promised_date" not in patch:
                 sid_patch = self._submitted_patch(ctx.job_id, sid, sender, mid, observed)
+            elif "promised_date" in patch:  # R47 review: a resubmit promise takes the ball back
+                sid_patch = {**patch, **self._ball_back(sid, sender, mid, observed)}
             action = Action(
                 type="update_record",
                 step_id=f"apply-{mid}-{sid}",
@@ -1287,6 +1300,58 @@ class Engine:
                 **self._ball_to_reviewer(mid, observed),
             }
         return {"docs_received": received}
+
+    def _ball_back(
+        self, sid: str, vendor: str, mid: str, observed: dict[str, tuple[datetime, str]]
+    ) -> dict:
+        """R47 review: a verified resubmit promise (will_resubmit / delayed) on an item whose
+        ball was NOT with the vendor, or that was ``submitted`` or ``revise_resubmit``,
+        starts a new resubmission cycle: the ball returns to the vendor (held since this
+        reply was sent) and ``revision`` goes up by one. A plain promise on an item the
+        vendor already held changes no ball field. "Before" is the record as of just before
+        this message (``_record_before``), so a re-derivation gives the same patch and key."""
+        before = self._record_before(sid, mid, observed)
+        sent = observed.get(mid)
+        if before is None or sent is None:
+            return {}
+        holder = before.get("ball_in_court") or before.get("vendor_id")
+        if holder == vendor and before.get("status") not in ("submitted", "revise_resubmit"):
+            return {}
+        return {
+            "ball_in_court": vendor,
+            "bic_since": sent[0].date().isoformat(),
+            "revision": int(before.get("revision") or 0) + 1,
+        }
+
+    def _record_before(
+        self, sid: str, mid: str, observed: dict[str, tuple[datetime, str]]
+    ) -> dict | None:
+        """The submittal as it was before message ``mid`` was applied: its world events
+        folded in order, leaving out every recorded update (a patch carrying ``history``)
+        whose evidence cites ``mid`` or a message observed after it. Seed, scenario and
+        human patches (no ``history``) always count. Read from the store directly."""
+        this = observed.get(mid, (datetime.max, mid))
+        data: dict | None = None
+        for ev in self.world.store.events():
+            p = ev.payload
+            if p.get("entity") != "submittal" or p.get("id") != sid:
+                continue
+            if ev.kind == "entity_upsert":
+                data = dict(p["data"])
+                continue
+            if ev.kind != "entity_patch" or data is None:
+                continue
+            patch = p["patch"]
+            history = patch.get("history") or []
+            if "history" in patch and history:
+                cited = [
+                    r.get("id") for r in history[-1].get("evidence", [])
+                    if r.get("kind") == "message"
+                ]
+                if any(c == mid or observed.get(c, (datetime.min, "")) > this for c in cited):
+                    continue
+            data.update({k: v for k, v in patch.items() if k != "history"})
+        return data
 
     def _ball_to_reviewer(self, mid: str, observed: dict[str, tuple[datetime, str]]) -> dict:
         """R47: a verified, complete ``submitted`` reply hands the ball to the reviewer (the
@@ -1605,6 +1670,7 @@ class Engine:
                 "name": "cpm_risk",
                 "at_risk": [r.submittal_id for r in risk if r.at_risk is True],
                 "no_vendor_date": [r.submittal_id for r in risk if r.basis == "no_vendor_date"],
+                "hedged": [r.submittal_id for r in risk if r.basis == "hedged_vendor_date"],
             },
         )
         return risk
