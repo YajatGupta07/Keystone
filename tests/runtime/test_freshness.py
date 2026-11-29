@@ -457,3 +457,162 @@ def test_list_approvals_shows_digest_and_approve_refuses_mismatch(tmp_path):
         assert host.approve(aid, digest=views[0]["digest"])["status"] == "executed"
     finally:
         s.close()
+
+
+# ---- review fixes (R45 review) ------------------------------------------------------------
+
+
+def _torn_send(tmp_path: Path):
+    """The world appended the chase's ``message_delivered`` (with its key) and the process
+    died before ``effect_recorded``; then the vendor replied. Returns the reopened outbox."""
+    store = WorldStore(tmp_path / "world.db")
+    load_seed(store, SEED, START)
+    store.close()
+    ob, ledger, world, store = _outbox(tmp_path)
+    a = _chase()
+    out = ob.submit(JOB, a, Gate().check(a, JobState(job_id=JOB), world), START)
+    ledger.append(JOB, EventKind.approval_granted, {"approval_id": out.approval_id, "by": "pm"}, START)
+    sent = Message(
+        id=world.next_message_id(), channel="email", thread_id="T-X", from_party=AGENT_ID,
+        to_party="V-VOLTA", sent_at=START, subject=a.args["subject"], body=a.args["body"],
+        idempotency_key=out.key, about=["S-262300-01"],
+    )
+    store.append("message_delivered", {"message": sent.model_dump(mode="json")}, START)
+    assert store.effect(out.key) is None  # torn: the effect record never landed
+    deliver(store, world, "V-VOLTA", PROMISE, START + timedelta(hours=1))
+    ledger.close()
+    store.close()
+    ob2, ledger2, world2, store2 = _outbox(tmp_path)
+    return ob2, ledger2, world2, store2, out.key
+
+
+def test_half_sent_mail_then_reply_is_confirmed_not_voided(tmp_path):
+    ob, ledger, _world, store, key = _torn_send(tmp_path)
+    try:
+        assert ob.execute_approved(JOB, key, START).status == "executed"
+        assert fold(ledger.events(JOB)).intents[key].status == "confirmed"
+        assert not any(e.kind is EventKind.effect_failed for e in ledger.events(JOB))
+        assert len([m for m in store.query("message") if m["from_party"] == AGENT_ID]) == 1
+    finally:
+        ledger.close()
+        store.close()
+
+
+def test_half_sent_mail_reconcile_confirms(tmp_path):
+    ob, ledger, _world, store, key = _torn_send(tmp_path)
+    try:
+        assert ob.reconcile(JOB, START) == [key]
+        assert fold(ledger.events(JOB)).intents[key].status == "confirmed"
+        assert len([m for m in store.query("message") if m["from_party"] == AGENT_ID]) == 1
+    finally:
+        ledger.close()
+        store.close()
+
+
+def test_digest_mismatch_refusal_leaves_a_ledger_trace(tmp_path):
+    s = started(tmp_path)
+    try:
+        aid = s.awaiting_approvals()[0]
+        with pytest.raises(ValueError, match="digest mismatch"):
+            s.engine.approve(aid, digest="0" * 64)
+        notes = [
+            e.payload for e in s.ledger.events(s.job_id)
+            if e.kind is EventKind.engine_note and "approval_refused" in e.payload
+        ]  # fmt: skip
+        assert notes == [{"approval_refused": {"approval_id": aid, "reason": "digest_mismatch"}}]
+        assert intent_of(s, aid).status == "awaiting_approval"
+    finally:
+        s.close()
+
+
+def test_latest_inbound_orders_by_time_not_text(tmp_path):
+    from keystone.runtime.freshness import _latest_inbound
+
+    store = WorldStore(tmp_path / "world.db")
+    try:
+        for mid, at in (("M-A", "2027-01-11T10:00:00+02:00"), ("M-B", "2027-01-11T09:00:00+00:00")):
+            store.append(
+                "message_delivered",
+                {"message": {"id": mid, "channel": "email", "thread_id": "T", "from_party": "V",
+                             "to_party": AGENT_ID, "sent_at": at, "subject": "s", "body": "b"}},
+                START,
+            )  # fmt: skip
+        # 10:00+02:00 is 08:00Z, before 09:00Z: M-B is the latest, though "10" > "09" as text
+        assert _latest_inbound(store, "V") == "M-B"
+    finally:
+        store.close()
+
+
+def test_replayed_post_reply_decision_rekeys_its_reproposal(tmp_path, monkeypatch):
+    """A crash between the post-reply decision and its ``~r1`` intent: the replay of that
+    decision on restart re-keys the re-proposal (the stale intent predates the decision)."""
+    from keystone.runtime.engine import Engine
+
+    s = started(tmp_path)
+    try:
+        volta = approval_for(s, "V-VOLTA")
+        old_key = intent_of(s, volta).key
+        deliver(s.store, s.world, "V-VOLTA", "Thanks, looking into it. (synthetic)", s.clock.now())
+        assert s.approve(volta).status == "stale"
+        for party in ("V-DYNAGEN", "V-STEADY"):
+            s.approve(approval_for(s, party))
+
+        real = Engine._submit_proposed
+        crashed = []
+
+        def crash_once(self, ctx, action):
+            if not crashed and action.target.get("party_id") == "V-VOLTA":
+                crashed.append(action.step_id)
+                raise SimulatedCrash("before ~r1 intent")
+            return real(self, ctx, action)
+
+        monkeypatch.setattr(Engine, "_submit_proposed", crash_once)
+        s.step_until(START + timedelta(minutes=1))
+        assert crashed and s.restarts == 1
+        evs = s.ledger.events(s.job_id)
+        [intent] = [
+            e for e in evs
+            if e.kind is EventKind.intent and e.payload["action"]["step_id"].endswith("~r1")
+        ]  # fmt: skip
+        decisions = [e.seq for e in evs if e.kind is EventKind.decision]
+        restart_wake = max(e.seq for e in evs if e.kind is EventKind.wake and e.seq < intent.seq)
+        # created by the replay, before the restart wake's own new decision (if any)
+        assert not any(restart_wake < d < intent.seq for d in decisions)
+        assert intent.payload["key"] != old_key
+    finally:
+        s.close()
+
+
+def test_replayed_pre_reply_decision_is_not_rekeyed(tmp_path, monkeypatch):
+    """A decision made while the chase still awaited approval (before the reply) re-proposed
+    it under the same key; the chase went stale only after that decision. Replaying that
+    decision must not resurrect the chase under ``~r1``."""
+    from keystone.runtime.engine import Engine, _Wake
+
+    s = started(tmp_path)
+    try:
+        volta = approval_for(s, "V-VOLTA")
+        key = intent_of(s, volta).key
+        first = next(e for e in s.ledger.events(s.job_id) if e.kind is EventKind.decision)
+        # a second decision, still before any reply, re-proposes the same actions (same keys)
+        s.ledger.append(s.job_id, EventKind.wake, {"reason": "timer"}, s.clock.now())
+        s.ledger.append(s.job_id, EventKind.decision, first.payload, s.clock.now())
+        evs = s.ledger.events(s.job_id)
+        latest = [e for e in evs if e.kind is EventKind.decision][-1]
+        intent_seq = next(e.seq for e in evs if e.kind is EventKind.intent and e.payload["key"] == key)
+        assert intent_seq < latest.seq
+        assert any(
+            a["target"].get("party_id") == "V-VOLTA"
+            for a in latest.payload["decision"]["actions"]
+        )
+        deliver(s.store, s.world, "V-VOLTA", PROMISE, s.clock.now())
+        assert s.approve(volta).status == "stale"
+        # pretend that decision's wake died, so it is replayed
+        monkeypatch.setattr(Engine, "_last_finished_wake_end", staticmethod(lambda events: 0))
+        ctx = _Wake(job_id=s.job_id, now=s.clock.now(), seen_messages=set(), raised=set())
+        s.engine._resubmit_latest_decision(ctx)
+        assert not any(
+            i.action.step_id.endswith("~r1") for i in s.engine.state(s.job_id).intents.values()
+        )
+    finally:
+        s.close()

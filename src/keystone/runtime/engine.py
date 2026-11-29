@@ -311,6 +311,13 @@ class Engine:
         ``ValueError`` and grants nothing."""
         job_id, record = self._find_approval(approval_id)
         if digest is not None and digest != record.digest:
+            # a trace for the judge (R45 review); fold ignores engine_note
+            self.ledger.append(
+                job_id,
+                EventKind.engine_note,
+                {"approval_refused": {"approval_id": approval_id, "reason": "digest_mismatch"}},
+                self.clock.now(),
+            )
             raise ValueError(
                 f"{approval_id}: digest mismatch (reviewed {digest[:12]}, "
                 f"recorded {(record.digest or 'none')[:12]}); nothing approved"
@@ -1415,10 +1422,25 @@ class Engine:
         if latest is None or latest.seq < self._last_finished_wake_end(events):
             return
         intents = self.state(ctx.job_id).intents
+        # when each intent went stale (its approval_stale effect_failed)
+        stale_seq = {
+            e.payload["key"]: e.seq
+            for e in events
+            if e.kind is EventKind.effect_failed and e.payload.get("error") == APPROVAL_STALE
+        }
         for raw in latest.payload["decision"].get("actions", []):
             action = Action.model_validate(raw)
-            if self._key(ctx.job_id, action) not in intents:
+            existing = intents.get(self._key(ctx.job_id, action))
+            if existing is None:
                 self._submit_proposed(ctx, action)
+            elif existing.status == "stale" and stale_seq.get(existing.key, latest.seq) < latest.seq:
+                # R45 review: the decision re-proposed an action that was already stale when
+                # it was made, and died before its ``~r<n>`` intent; re-key it as the live
+                # wake did. An intent that went stale after the decision (the decision was
+                # made before the reply) is never resurrected under a new key.
+                rekeyed = self._rekey_stale(ctx.job_id, action)
+                if self._key(ctx.job_id, rekeyed) not in intents:
+                    self._submit_proposed(ctx, action)
 
     def _resubmit_open_intents(self, ctx: _Wake) -> None:
         """Finish intents a dead process left half-done (ruling R24b), whichever decision or

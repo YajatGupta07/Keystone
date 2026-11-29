@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime
 
 from keystone.runtime.decisions import Action
 from keystone.runtime.state import APPROVAL_STALE
@@ -91,7 +92,14 @@ def _latest_inbound(store: WorldStore, party_id: str) -> str | None:
     msgs = [m for m in store.query("message") if m.get("from_party") == party_id]
     if not msgs:
         return None
-    return max(msgs, key=lambda m: (str(m["sent_at"]), m["id"]))["id"]
+    # by time, not text: an ISO string with an offset does not sort chronologically
+    return max(msgs, key=lambda m: (_instant(m["sent_at"]), m["id"]))["id"]
+
+
+def _instant(value: object) -> datetime:
+    """A message time as a comparable instant (naive times are taken as UTC)."""
+    at = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
 def _versions(action: Action, store: WorldStore) -> dict[str, str | None]:

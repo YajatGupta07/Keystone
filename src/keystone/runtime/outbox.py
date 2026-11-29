@@ -10,8 +10,10 @@ Approval freshness (ruling R45, ``runtime/freshness.py``): a Tier-2 intent recor
 ``fresh = {digest, versions}`` (also copied into its ``approval_requested``), taken when the
 intent is recorded, so a crash before the approval request cannot rebase it onto a newer
 world. Before an approved Tier-2 action runs (``execute_approved``, or ``submit`` resuming an
-approved or outage-failed intent), the outbox asks the world whether the effect already
-exists: if it does the action was sent before a crash, and it is confirmed, never voided.
+approved or outage-failed intent), the outbox asks the world whether it already did the key
+(``_world_done``: the effect is recorded, or, torn by a crash, the message carrying the key or
+the key in the entity's history exists): if so the action was sent before a crash, and it is
+confirmed, never voided; ``reconcile`` confirms such an intent too.
 Otherwise ``stale_reasons`` re-reads the snapshot; on any change it appends one
 ``effect_failed {key, error: "approval_stale", stale: [...]}`` (fold: status ``stale``,
 settled) and sends nothing. A stale intent is passive from then on: resubmitting its key
@@ -124,13 +126,14 @@ class Outbox:
                 continue
             if record.action.type not in _WORLD_EFFECT_TYPES:
                 continue
-            effect = self.world.effects_lookup(key)
-            if effect is None:
+            effect = self.world.effects_lookup(key)  # faultable: an outage stops the wake
+            result = effect.result if effect is not None else self._world_done(record.action, key)
+            if result is None:
                 continue
             if record.status != "executed":
                 self.ledger.append(
                     job_id, EventKind.effect_executed,
-                    {"key": key, "result": effect.result}, sim_time,
+                    {"key": key, "result": result}, sim_time,
                 )
             self.ledger.append(job_id, EventKind.effect_confirmed, {"key": key}, sim_time)
             confirmed.append(key)
@@ -155,6 +158,34 @@ class Outbox:
             return Outcome(status="stale", key=record.key, error=APPROVAL_STALE)
         return Outcome(status="blocked", key=record.key)  # rejected, or not approved yet
 
+    def _world_done(self, action: Action, key: str) -> dict | None:
+        """Has the world already done ``key``? Its effect result if so, else None.
+
+        True when the effect is recorded, and also in the world's torn state (R45 review):
+        the data event landed (a message carrying the key, or the key in the target
+        entity's ``history``) but the process died before ``effect_recorded``. The next call
+        with the key repairs that record; until then the action counts as done, so it is
+        confirmed, never voided or re-sent. Reads the store directly (no fault injection)."""
+        store = self.world.store
+        effect = store.effect(key)
+        if effect is not None:
+            return effect.result
+        if action.type == "send_email":
+            sent = store.query("message", idempotency_key=key)
+            return {"message_id": sent[0]["id"]} if sent else None
+        if action.type == "update_record":
+            entity, id_ = action.target.get("entity"), action.target.get("id")
+            if not isinstance(entity, str) or not isinstance(id_, str):
+                return None
+            try:
+                current = store.get(entity, id_)
+            except ValueError:  # not a world entity
+                return None
+            history = (current or {}).get("history") or []
+            if any(h.get("idempotency_key") == key for h in history):
+                return {"entity": entity, "id": id_}
+        return None
+
     def _execute(
         self,
         job_id: str,
@@ -166,8 +197,8 @@ class Outbox:
         if (
             fresh is not None
             and TIER_BY_ACTION.get(action.type, Tier.EXTERNAL) == Tier.EXTERNAL
-            # the world has the key: it was sent before a crash; confirm, never void
-            and self.world.store.effect(key) is None
+            # the world has done the key: it was sent before a crash; confirm, never void
+            and self._world_done(action, key) is None
         ):
             reasons = stale_reasons(fresh, action, self.world.store)
             if reasons:
