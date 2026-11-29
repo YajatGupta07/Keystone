@@ -232,6 +232,7 @@ EXCLUDED_REASONS: dict[str, str] = {
     "llm_output_invalid": "a model failure; the job retries or waits for a human",
     "date_slipped": "the later date was applied; the slip is only reported",
     "effect_failed": "the world refused the effect, not Keystone",
+    "retry_cap_reached": "a failing engine update gave up retrying (R50), not a refusal",
 }
 # Not escalations at all: listed by list_refusals from their own events. The B6 close-out
 # outcome blocked_on_resubmit is not listed: its gate block is already an escalation.

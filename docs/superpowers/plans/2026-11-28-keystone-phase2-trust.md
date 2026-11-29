@@ -504,7 +504,7 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
   - `test_tier2_always_needs_approval_regardless_of_policy`
 - [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. Commit `feat(trust): approval_threshold policy predicate`.
 
-### Task 9 (cuttable, cut 4th; backlog P2): capped retries for failing apply and extraction (≈1.5 h)
+### Task 9 (cuttable, cut 4th; backlog P2): capped retries for failing apply and extraction (≈1.5 h) — done (ledger R50)
 
 **Files:** Modify `src/keystone/runtime/engine.py`. Test `tests/runtime/test_engine.py`.
 
@@ -514,11 +514,11 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
 - `_observe_inbound`: on `LLMOutputInvalid`, append `engine_note {"extract_failed": msg.id}`. If this message already has `MAX_ATTEMPTS - 1` such notes, also append `observation {message_id, from_party, sent_at, facts: None, signals, error: "extraction_failed"}`, which marks it seen (`_apply_facts` already skips `facts is None`). The escalation stays deduped.
 - `next_wake_at` stops scheduling hourly retries for closed keys (the existing `_closed` logic).
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `test_failing_apply_escalates_after_three_attempts`: `FaultRule(records_update, count=10)`.
   - `test_poison_message_extraction_capped_then_marked_seen`: the extractor always returns invalid output. After 3 wakes no more extractor calls are made for it.
   - `test_next_wake_stops_retrying_capped_apply`
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS (A3 crash tests included). Commit `fix(runtime): cap failing apply and extraction retries, then escalate (R43)`.
+- [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS (A3 crash tests included). Commit `fix(runtime): cap failing apply and extraction retries, then escalate (R43)`.
 
 ### Task 10 (cuttable, cut 3rd; backlog P2): per-submittal `commitments` in the extractor (≈2 h)
 

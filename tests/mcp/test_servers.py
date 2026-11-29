@@ -753,6 +753,7 @@ async def test_set_policy_validation_and_reject(host):
 # refusal, deliberately excluded)
 REASONS = {
     "llm_output_invalid": None,
+    "retry_cap_reached": None,
     "out_of_scope:payment": "scope_refusal",
     "fraud_guard:frozen_sender": "fraud",
     "fraud_guard:bank_change": "fraud",

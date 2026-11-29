@@ -155,6 +155,7 @@ from keystone.world.service import AGENT_ID, UnknownParty, WorldService
 __all__ = ["Engine", "WakeResult"]
 
 RETRY_AFTER = timedelta(hours=1)
+MAX_ATTEMPTS = 3  # R50: a failing engine apply or extraction is tried this often, then escalated
 WAKE_DIED = "died"  # wake outcome: no wake_end and no wake_error (ruling R24a)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
@@ -732,6 +733,13 @@ class Engine:
                 facts, record = extract_reply(self.gateway_extractor, msg, known)
             except LLMOutputInvalid:
                 # Not marked seen: a later wake retries; the escalation is raised once.
+                # R50: after MAX_ATTEMPTS failures the message is marked seen with no facts.
+                prior = sum(
+                    1
+                    for e in self.ledger.events(ctx.job_id)
+                    if e.kind is EventKind.engine_note and e.payload.get("extract_failed") == msg.id
+                )
+                self._append(ctx, EventKind.engine_note, {"extract_failed": msg.id})
                 self._escalate(
                     ctx,
                     Escalation(
@@ -745,6 +753,26 @@ class Engine:
                     ),
                     score=deterministic("llm_output_invalid"),
                 )
+                if prior >= MAX_ATTEMPTS - 1:
+                    self._append(
+                        ctx,
+                        EventKind.observation,
+                        {
+                            "message_id": msg.id,
+                            "from_party": msg.from_party,
+                            "sent_at": msg.sent_at.isoformat(),
+                            "facts": None,
+                            "signals": {
+                                "instruction": instruction_signals(msg.body),
+                                "bank_change": bank_change,
+                                "auto_reply": [],
+                                "price_change": price_change_signals(msg.body),
+                            },
+                            "error": "extraction_failed",
+                            "llm": [],
+                        },
+                    )
+                    ctx.seen_messages.add(msg.id)
                 continue
             # code-side signals (R41): they can only add caution, never remove it
             signals = {
@@ -920,7 +948,8 @@ class Engine:
             trigger_spans = self._bank_spans(ctx.job_id, trigger) or spans
         msg_ref = EvidenceRef(kind="message", id=trigger, quote=trigger_spans[0])
         if episode is not None and episode.status not in _SETTLED:
-            self._submit(ctx, episode.action)  # finish the recorded freeze (re-derived)
+            if not self._retry_capped(ctx, episode, sender):  # R50
+                self._submit(ctx, episode.action)  # finish the recorded freeze (re-derived)
         elif episode is None and party is not None:
             self._submit(
                 ctx,
@@ -1222,6 +1251,8 @@ class Engine:
             if existing is not None and existing.status in _SETTLED:
                 applied.append(sid)
                 continue  # already applied; later changes to the record are not conflicts
+            if self._retry_capped(ctx, existing, sid):
+                continue  # R50: failed MAX_ATTEMPTS times; a human takes over
             sub = self.world.records_get("submittal", sid)
             if sub["vendor_id"] != sender:
                 escalate(
@@ -1621,6 +1652,39 @@ class Engine:
         if intent is None or intent.status in _SETTLED or intent.key in self._closed(ctx.job_id):
             return
         self._append(ctx, EventKind.engine_note, {"key": intent.key, "outcome": outcome})
+
+    def _retry_capped(self, ctx: _Wake, intent: IntentRecord | None, about: str) -> bool:
+        """R50: True if this failed engine update must not be resubmitted, because it is
+        already closed out or has failed ``MAX_ATTEMPTS`` times; then it is escalated
+        ``retry_cap_reached`` (before the close-out, so a crash repeats the question
+        rather than losing it) and closed out, so ``next_wake_at`` stops retrying it."""
+        if intent is None or intent.status != "failed":
+            return False
+        if intent.key in self._closed(ctx.job_id):
+            return True
+        failures = sum(
+            1
+            for e in self.ledger.events(ctx.job_id)
+            if e.kind is EventKind.effect_failed and e.payload.get("key") == intent.key
+        )
+        if failures < MAX_ATTEMPTS:
+            return False
+        self._escalate(
+            ctx,
+            Escalation(
+                about=about,
+                question=f"{intent.action.type} (step {intent.action.step_id}) failed "
+                f"{failures} times; it will not be retried automatically. Retry it now or "
+                "apply it by hand?",
+                options=["retry now", "apply manually"],
+                evidence=intent.action.evidence,
+                confidence=deterministic("retry_cap_reached").value,
+                reason="retry_cap_reached",
+            ),
+            score=deterministic("retry_cap_reached"),
+        )
+        self._close_out(ctx, intent, "retry_cap")
+        return True
 
     def _close_out_stale(self, ctx: _Wake) -> None:
         """Close out every intent whose approval went stale (R45), once each."""

@@ -2470,3 +2470,64 @@ def test_two_different_actions_blocked_by_same_gate_reason_both_escalate(tmp_pat
     env.engine.wake(job, "timer")  # the same decision is not re-escalated
     gate = [e for e in env.engine.state(job).escalations if e.reason == "gate:unknown_party"]
     assert len(gate) == 2
+
+
+# ---- Task 9 (R50): capped retries -------------------------------------------
+
+
+def test_failing_apply_escalates_after_three_attempts(tmp_path):
+    faults = FaultInjector([FaultRule("records_update", T0, None, 10)])
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}), faults)
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY)
+
+    for i in range(6):
+        env.clock.advance_to(T0 + timedelta(hours=i))
+        env.engine.wake(job, "retry")
+
+    failed = env.events(job, EventKind.effect_failed)
+    assert len(failed) == 6  # 3 attempts for each of the two applies, then no more
+    capped = [e for e in env.engine.state(job).escalations if e.reason == "retry_cap_reached"]
+    assert sorted(e.about for e in capped) == ["S-262300-01", "S-262413-01"]
+    assert capped[0].options == ["retry now", "apply manually"]
+    notes = [e.payload for e in env.events(job, EventKind.engine_note)]
+    assert sum(1 for n in notes if n.get("outcome") == "retry_cap") == 2
+
+
+def test_next_wake_stops_retrying_capped_apply(tmp_path):
+    faults = FaultInjector([FaultRule("records_update", T0, None, 10)])
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}), faults)
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY)
+    for _ in range(3):
+        env.engine.wake(job, "retry")
+        assert env.engine.next_wake_at(job) == env.clock.now() + timedelta(hours=1)
+        env.clock.advance_to(env.clock.now() + timedelta(hours=1))
+    env.engine.wake(job, "retry")  # capped here
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 9, 0)  # only the wait
+
+
+def test_poison_message_extraction_capped_then_marked_seen(tmp_path):
+    calls: list = []
+
+    def bad_extractor(messages):
+        calls.append(messages)
+        return "not json"
+
+    env = Env(tmp_path, planner(wait_only), bad_extractor)
+    job = env.engine.start_job(GOAL)
+    msg = env.deliver("V-VOLTA", VOLTA_BODY)
+
+    counts = []
+    for _ in range(5):
+        env.engine.wake(job, "timer")
+        counts.append(len(calls))
+    assert counts[2] == counts[3] == counts[4]  # no extractor call after the third wake
+    notes = [e.payload for e in env.events(job, EventKind.engine_note)]
+    assert [n["extract_failed"] for n in notes if "extract_failed" in n] == [msg.id] * 3
+    (obs,) = env.events(job, EventKind.observation)
+    assert obs.payload["facts"] is None and obs.payload["error"] == "extraction_failed"
+    assert msg.id in env.engine.state(job).seen_message_ids
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert reasons.count((msg.id, "llm_output_invalid")) == 1
+    assert env.submittal("S-262300-01")["status"] == "pending"
