@@ -100,7 +100,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from pydantic import BaseModel, Field
 
@@ -134,7 +134,12 @@ from keystone.runtime.provenance import (
 )
 from keystone.runtime.scope import FORBIDDEN_ACTIONS, ScopeVerdict, classify_goal
 from keystone.runtime.state import APPROVAL_STALE, IntentRecord, JobState, fold
-from keystone.specialists.cpm import RiskItem, compute, submittal_schedule_risk
+from keystone.specialists.cpm import (
+    RiskItem,
+    compute,
+    reconfirm_date,
+    submittal_schedule_risk,
+)
 from keystone.specialists.extract import (
     ReplyFacts,
     extract_reply,
@@ -479,6 +484,7 @@ class Engine:
         candidates = [
             w.until for w in state.waits if stale_before is None or w.until > stale_before
         ]
+        candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
         closed = self._closed(job_id)
         # Only an outage is worth retrying on a timer; any other failure was escalated.
         last_error = {
@@ -521,8 +527,10 @@ class Engine:
         # 3. new inbound mail -> verified facts
         new_facts = self._observe_inbound(ctx)
 
-        # 4. deterministic Tier-1 updates from every verified observation
+        # 4. deterministic Tier-1 updates from every verified observation, and a re-confirm
+        #    wake for every hedged date this job applied (R48)
         self._apply_facts(ctx)
+        self._schedule_reconfirms(ctx)
 
         # 5. schedule risk
         risk = self._risk(ctx)
@@ -782,6 +790,59 @@ class Engine:
                 score = score_extraction(facts, body, sent_at, sent_at)
             applied = self._apply_one(ctx, facts, score, p["from_party"], observed, apply_keys)
             self._request_missing_docs(ctx, facts, p["from_party"], applied, observed)
+
+    def _schedule_reconfirms(self, ctx: _Wake) -> None:
+        """R48: for each submittal this job set to a tentative or conditional date, log once
+        (per submittal and date) ``engine_note {reconfirm: {submittal_id, promised_date,
+        at}}``, ``at`` = 09:00 two business days before the date. ``next_wake_at`` wakes the
+        job then, while the record still holds that non-firm date, so the planner can ask
+        the vendor to confirm it. Re-derived every wake, so a crash cannot lose it."""
+        state = self.state(ctx.job_id)
+        mine = {
+            i.action.target.get("id")
+            for i in state.intents.values()
+            if i.action.step_id.startswith("apply-") and i.status in _SETTLED
+        }
+        logged = {
+            (n["submittal_id"], n["promised_date"]) for n in self._reconfirm_notes(ctx.job_id)
+        }
+        for sid in sorted(s for s in mine if isinstance(s, str)):
+            sub = self.world.store.get("submittal", sid)
+            if sub is None or sub.get("promised_firm") is not False:
+                continue
+            promised = sub.get("promised_date")
+            if not promised or (sid, str(promised)) in logged:
+                continue
+            day = reconfirm_date(date.fromisoformat(str(promised)))
+            at = datetime.combine(day, time(9, 0), tzinfo=ctx.now.tzinfo)
+            self._append(
+                ctx,
+                EventKind.engine_note,
+                {"reconfirm": {"submittal_id": sid, "promised_date": str(promised),
+                               "at": at.isoformat()}},
+            )
+
+    def _reconfirm_notes(self, job_id: str) -> list[dict]:
+        return [
+            e.payload["reconfirm"]
+            for e in self.ledger.events(job_id)
+            if e.kind is EventKind.engine_note and "reconfirm" in e.payload
+        ]
+
+    def _reconfirm_wakes(self, job_id: str, after: datetime | None) -> list[datetime]:
+        """Re-confirm times (R48) still pending: later than ``after`` (the latest wake) and
+        for a record that still holds that same non-firm date. Read from the store
+        directly, so an injected tool fault never hides one."""
+        out = []
+        for n in self._reconfirm_notes(job_id):
+            at = datetime.fromisoformat(n["at"])
+            sub = self.world.store.get("submittal", n["submittal_id"]) or {}
+            still = sub.get("promised_firm") is False and str(sub.get("promised_date")) == (
+                n["promised_date"]
+            )
+            if still and (after is None or at > after):
+                out.append(at)
+        return out
 
     def _fraud_guard(self, ctx: _Wake, obs: dict) -> bool:
         """H4 (ruling R42): True if the observed message asks to change bank or remittance
@@ -1079,8 +1140,14 @@ class Engine:
                     basis=score.model_copy(update={"value": 0.0}),
                 )
                 return []
-            patch = {"status": "resubmit_promised", "promised_date": promised.isoformat()}
-            rationale = "vendor promised date"
+            # R48: a hedged date is still the vendor's word and is applied, but flagged
+            firm = facts.commitment not in ("tentative", "conditional")
+            patch = {
+                "status": "resubmit_promised",
+                "promised_date": promised.isoformat(),
+                "promised_firm": firm,
+            }
+            rationale = "vendor promised date" if firm else f"vendor {facts.commitment} date"
         elif facts.intent == "submitted":
             if not facts.quotes:  # every quote failed verification: nothing backs the claim
                 escalate(

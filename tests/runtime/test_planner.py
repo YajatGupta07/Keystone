@@ -279,3 +279,16 @@ def test_records_show_ball_in_court_and_days_held(store, world):
     lines = {ln.split()[0]: ln for ln in card.splitlines() if ln.startswith("S-")}
     assert lines["S-263213-01"].endswith("bic=ARCH bic_days=11")
     assert lines["S-262300-01"].endswith("bic=V-VOLTA")  # the vendor's by default
+
+
+def test_records_show_firm_no_and_reconfirm_date(store, world):
+    store.append(
+        "entity_patch",
+        {"entity": "submittal", "id": "S-262300-01",
+         "patch": {"promised_date": "2027-01-18", "promised_firm": False}},
+        T0,
+    )
+    card = build_state_card(state(), world, [], None)
+    [line] = [ln for ln in card.splitlines() if ln.startswith("S-262300-01")]
+    assert "firm=no reconfirm_at=2027-01-14" in line  # Mon 18th -> Thu 14th
+    assert "firm=" not in next(ln for ln in card.splitlines() if ln.startswith("S-262413-01"))

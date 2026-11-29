@@ -2250,3 +2250,77 @@ def test_planner_chase_of_vendor_not_holding_the_ball_is_blocked_and_escalated(t
     assert "V-DYNAGEN" not in targets and "V-VOLTA" in targets
     reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
     assert ("V-DYNAGEN", "gate:ball_not_in_court") in reasons
+
+
+# ---- Phase 2 Task 16: commitment strength (ruling R48) ---------------------------------
+
+TENTATIVE_BODY = (
+    "Hi Lee, we are targeting 2027-01-15 for S-262300-01 and S-262413-01. "
+    "Regards, Ana (Volta Switchgear, synthetic)"
+)
+TENTATIVE_FACTS = {
+    **VOLTA_FACTS,
+    "commitment": "firm",  # the model says firm; the quote's sentence says "targeting"
+    "quotes": [{"field": "promised_date", "text": "targeting 2027-01-15"}],
+}
+FIRM_BODY = "Hi Lee, confirmed: we will resubmit S-262300-01 and S-262413-01 on 2027-01-15."
+FIRM_FACTS = {
+    **VOLTA_FACTS,
+    "commitment": "firm",
+    "quotes": [
+        {"field": "promised_date", "text": "S-262413-01 on 2027-01-15"},
+        {"field": "commitment", "text": "we will resubmit S-262300-01"},
+    ],
+}
+
+
+def cpm_calls(env, job):
+    return [e.payload for e in env.events(job, EventKind.specialist_call)
+            if e.payload.get("name") == "cpm_risk"]
+
+
+def test_targeting_date_is_applied_tentative_and_stays_at_risk(tmp_path):
+    env = Env(tmp_path, planner(wait_only), extractor({"M-0001": TENTATIVE_FACTS}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", TENTATIVE_BODY, msg_id="M-0001")
+    env.engine.wake(job, "inbound")
+
+    [obs] = env.events(job, EventKind.observation)
+    assert obs.payload["facts"]["commitment"] == "tentative"
+    sub = env.submittal("S-262300-01")
+    assert sub["promised_date"] == "2027-01-15" and sub["promised_firm"] is False
+    assert sub["status"] == "resubmit_promised"
+    risk = cpm_calls(env, job)[-1]
+    assert "S-262300-01" in risk["at_risk"]  # late even by the hedged date
+    # neither is cleared: both still count as having no firm vendor date
+    assert {"S-262300-01", "S-262413-01"} <= set(risk["no_vendor_date"])
+    # a re-confirm wake 2 business days before the date (Wed 13th, 09:00)
+    [note] = [e.payload["reconfirm"] for e in env.events(job, EventKind.engine_note)
+              if "reconfirm" in e.payload and e.payload["reconfirm"]["submittal_id"] == "S-262300-01"]
+    assert note["at"] == "2027-01-13T09:00:00"
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 13, 9, 0)
+    card_line = next(
+        ln for ln in env.store.query("submittal") if ln["id"] == "S-262300-01"
+    )
+    assert card_line["promised_firm"] is False
+
+
+def test_firm_reply_later_clears_the_risk_and_the_reconfirm(tmp_path):
+    env = Env(
+        tmp_path, planner(wait_only),
+        extractor({"M-0001": TENTATIVE_FACTS, "M-0002": FIRM_FACTS}),
+    )
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", TENTATIVE_BODY, msg_id="M-0001")
+    env.engine.wake(job, "inbound")
+    env.clock.advance_to(T0 + timedelta(hours=3))
+    env.deliver("V-VOLTA", FIRM_BODY, msg_id="M-0002")
+    env.engine.wake(job, "inbound")
+
+    sub = env.submittal("S-262413-01")
+    assert sub["promised_firm"] is True and sub["promised_date"] == "2027-01-15"
+    risk = cpm_calls(env, job)[-1]
+    assert "S-262413-01" not in risk["no_vendor_date"] and "S-262413-01" not in risk["at_risk"]
+    assert "S-262300-01" in risk["at_risk"]  # firmly late is still late
+    # the re-confirm no longer wakes the job: the record now holds a firm date
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 9, 0)  # wait_only's wait

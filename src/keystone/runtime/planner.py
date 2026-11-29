@@ -23,7 +23,7 @@ from keystone.runtime.gate import TIER_BY_ACTION
 from keystone.runtime.policy import active_policies
 from keystone.runtime.provenance import auto_reply_signals
 from keystone.runtime.state import JobState
-from keystone.specialists.cpm import RiskItem
+from keystone.specialists.cpm import RiskItem, reconfirm_date
 from keystone.specialists.extract import ReplyFacts
 from keystone.world.service import AGENT_ID, WorldService
 
@@ -172,6 +172,10 @@ def _record_lines(world: WorldService, now: datetime) -> tuple[list[str], list[s
             f"status={s['status']} due={s['due']} days_late={late} "
             f"promised_date={s.get('promised_date') or 'none'}"
         )
+        if s.get("promised_firm") is False and s.get("promised_date"):
+            # R48: a hedged date: not final, re-confirm with the vendor on reconfirm_at
+            again = reconfirm_date(datetime.fromisoformat(str(s["promised_date"])).date())
+            line += f" firm=no reconfirm_at={again.isoformat()}"
         # R47: who holds the ball (engine-owned; defaults to the vendor), and for how long
         line += f" bic={s.get('ball_in_court') or s['vendor_id']}"
         if s.get("bic_since"):

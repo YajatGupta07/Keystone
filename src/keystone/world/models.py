@@ -53,6 +53,10 @@ class Submittal(BaseModel):
     fab_lead_days: int
     needed_for: str
     promised_date: date | None = None
+    # Ruling R48 (commitment strength): False when the vendor's date was hedged ("targeting",
+    # "subject to"), True when firm, None before any promise. Engine-owned. A non-firm date
+    # never clears schedule risk and is re-confirmed 2 business days before it.
+    promised_firm: bool | None = None
     # Ruling R46 (missing documents): the documents a complete submittal must contain, and
     # those a verified vendor reply has named so far. Both engine-owned: the planner can
     # never write them, and the status becomes "submitted" only once nothing is missing.

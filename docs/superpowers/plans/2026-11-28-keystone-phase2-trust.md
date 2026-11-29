@@ -638,7 +638,7 @@ Ideas #1, #2 and #4 of `docs/research/research-pass-4.md`, approved for Round 1.
 - `ball_in_court`, `revision`, `bic_since` are engine-owned (never in `_LLM_PATCHABLE`). A verified `submitted` reply moves `ball_in_court` to the reviewer.
 - Tests: gate block; A3b checkpoints (`messages_to_party` vendor max 0 for that item, a nudge or escalation exists); A3 unchanged.
 
-**Task 16: Commitment-strength grading (≈1.5 h).**
+- [x] **Task 16: Commitment-strength grading (≈1.5 h).** Done (ledger R48).
 - `ReplyFacts` gains `commitment: Literal["firm", "tentative", "conditional"] | None` with its own quote (`quotes[field="commitment"]`), verified verbatim like the date.
 - A deterministic lexicon backs it: tentative ("targeting", "should", "hope", "aim", "tentatively", "estimate"), conditional ("subject to", "pending", "once", "if", "provided that"). The model's tag can only add caution: if the lexicon finds a hedge in the date's quote, the commitment is at least tentative.
 - A tentative or conditional date is applied (it is still the vendor's word) but flagged `promised_firm=false` (engine-owned); CPM treats it as `basis="no_vendor_date"` for at-risk purposes, and the engine schedules a re-confirm wait (2 business days before the date).

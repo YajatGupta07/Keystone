@@ -1,11 +1,15 @@
 import json
 from datetime import date, datetime
 
+import pytest
+
 from keystone.llm.gateway import FakeProvider, Gateway
 from keystone.specialists.extract import (
     EXTRACTOR_PROMPT,
     Quote,
     ReplyFacts,
+    commitment_hedges,
+    date_sentences,
     extract_reply,
     verify_quotes,
 )
@@ -201,3 +205,120 @@ def test_verify_does_not_mutate_input():
     original = _facts("x", "nope", date(2027, 1, 20))
     verify_quotes(original, "body", [])
     assert original.promised_date == date(2027, 1, 20) and original.confidence == 1.0
+
+
+# ---- Phase 2 Task 16: commitment strength (ruling R48) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "sentence,grade",
+    [
+        ("We are targeting 2027-01-15 for S-262300-01.", "tentative"),
+        ("S-262300-01 should be resubmitted on 2027-01-15.", "tentative"),
+        ("We hope to resubmit on 2027-01-15.", "tentative"),
+        ("We aim to resend it 2027-01-15.", "tentative"),
+        ("Tentatively 2027-01-15.", "tentative"),
+        ("Estimated resubmission 2027-01-15.", "tentative"),
+        ("We expect to resubmit on 2027-01-15.", "tentative"),
+        ("Probably 2027-01-15.", "tentative"),
+        ("Esperamos enviarlo el 2027-01-20.", "tentative"),
+        ("Estimamos el 2027-01-20.", "tentative"),
+        ("Tentativamente el 2027-01-20.", "tentative"),
+        ("Resubmittal on 2027-01-15, subject to drawings from the EOR.", "conditional"),
+        ("2027-01-15 pending factory test results.", "conditional"),
+        ("Once we get your comments we resubmit, by 2027-01-15.", "conditional"),
+        ("We resubmit 2027-01-15 if the steel arrives.", "conditional"),
+        ("On 2027-01-15 provided that the drawings are approved.", "conditional"),
+        ("Assuming approval, 2027-01-15.", "conditional"),
+        ("Enviaremos el 2027-01-20 sujeto a aprobación.", "conditional"),
+        ("El 2027-01-20 siempre que llegue el material.", "conditional"),
+        ("We will resubmit S-262300-01 on 2027-01-15.", None),
+        ("Enviaremos el submittal S-263213-01 revisado el 2027-01-20.", None),
+    ],
+)
+def test_lexicon_grades_the_date_sentence(sentence, grade):
+    assert commitment_hedges(sentence)[0] == grade
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "S-262300-01 (status pending) will be resubmitted on 2027-01-15.",
+        "Status: pending. We will resubmit on 2027-01-15.",
+        "We will resubmit on 2027-01-15, let us know if you have questions.",
+        "We will resubmit on 2027-01-15; if you have any questions, call me.",
+        "Should you need anything, we resubmit on 2027-01-15.",
+        "Hope you are well; we will resubmit on 2027-01-15.",
+        "Once again, we resubmit on 2027-01-15.",
+        "As expected, we resubmit on 2027-01-15.",
+        "We will claim the slot and resubmit on 2027-01-15.",  # "aim" inside "claim"
+    ],
+)
+def test_lexicon_ignores_sign_offs_and_echoed_status(sentence):
+    assert commitment_hedges(sentence)[0] is None
+
+
+def test_only_the_sentence_carrying_the_date_is_read():
+    body = (
+        "Hi Lee,\nWe will resubmit S-262300-01 on 2027-01-15.\n"
+        "If you have questions, or should anything change, call me.\n"
+        "> Our log shows S-262300-01 status pending, targeting your reply.\nAna"
+    )
+    [sentence] = date_sentences(body, date(2027, 1, 15))
+    assert sentence.endswith("We will resubmit S-262300-01 on 2027-01-15.")  # greeting joins
+    f = verify_quotes(
+        ReplyFacts(
+            message_id="M-1", submittal_ids=["S-262300-01"], intent="will_resubmit",
+            promised_date=date(2027, 1, 15), commitment="firm",
+            quotes=[Quote(field="promised_date", text="S-262300-01 on 2027-01-15"),
+                    Quote(field="commitment", text="We will resubmit S-262300-01")],
+            suspicious_instruction=False, confidence=0.9,
+        ),
+        body, KNOWN,
+    )
+    assert f.commitment == "firm"
+
+
+def facts_with(commitment, quotes, body_date=date(2027, 1, 15)):
+    return ReplyFacts(
+        message_id="M-1", submittal_ids=["S-262300-01"], intent="will_resubmit",
+        promised_date=body_date, commitment=commitment, quotes=quotes,
+        suspicious_instruction=False, confidence=0.9,
+    )
+
+
+def test_model_says_firm_but_the_quote_says_should_is_tentative():
+    body = "Hi Lee, S-262300-01 should be resubmitted on 2027-01-15. Ana"
+    f = verify_quotes(
+        facts_with("firm", [
+            Quote(field="promised_date", text="S-262300-01 should be resubmitted on 2027-01-15"),
+            Quote(field="commitment", text="resubmitted on 2027-01-15"),
+        ]),
+        body, KNOWN,
+    )
+    assert f.commitment == "tentative"
+    [q] = [q for q in f.quotes if q.field == "commitment"]
+    assert "should" in q.text and q.text in body  # a verbatim quote backs the upgrade
+
+
+def test_model_tag_can_only_add_caution():
+    body = "Hi Lee, we will resubmit S-262300-01 on 2027-01-15. Ana"
+    date_q = Quote(field="promised_date", text="S-262300-01 on 2027-01-15")
+    # a hedge the lexicon does not see is kept, even with an unverifiable quote
+    f = verify_quotes(facts_with("conditional", [date_q, Quote(field="commitment", text="nope")]),
+                      body, KNOWN)
+    assert f.commitment == "conditional"
+    assert [q.field for q in f.quotes] == ["promised_date"]
+    # an unverified "firm" is dropped; a plain verified one is kept
+    assert verify_quotes(facts_with("firm", [date_q, Quote(field="commitment", text="nope")]),
+                         body, KNOWN).commitment is None
+    assert verify_quotes(facts_with("firm", [date_q, Quote(field="commitment", text=date_q.text)]),
+                         body, KNOWN).commitment == "firm"
+
+
+def test_no_promised_date_means_no_commitment():
+    f = verify_quotes(
+        facts_with("tentative", [Quote(field="promised_date", text="sometime soon")]),
+        "Hi, we hope to resubmit sometime soon.", KNOWN,
+    )
+    assert f.promised_date is None and f.commitment is None

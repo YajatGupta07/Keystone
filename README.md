@@ -17,10 +17,10 @@ Everything runs inside **Project Alpha**, a synthetic data-center project world.
 vendor, person and address in it is fictional (`@example.test`).
 
 > **Status (2026-11-29): Phase 0+1 (the durable core) and the Phase 2 trust layer are done.**
-> One job family (late submittals) works end to end, with 638 automated tests. The trust
+> One job family (late submittals) works end to end, with 715 automated tests. The trust
 > layer adds a report claim checker, computed confidence, provenance and taint checks on
 > every external action, a bank-change fraud guard, out-of-scope refusals, site policy rules
-> (`rate_limit`, `require_before`), an approval freshness guard, a judge event injector
+> (`rate_limit`, `require_before`), an approval freshness guard, ball-in-court-aware chasing, commitment-strength grading, a judge event injector
 > (`sim_inject`) and one scenario per 1.3 brief situation. The no-key demo recording is
 > still to be made (see [Known limitations](#known-limitations)). The full roadmap is in
 > [`docs/keystone-design.md`](docs/keystone-design.md) §14; the current picture is in
@@ -37,7 +37,7 @@ pinned Python 3.12 for you.
 ```bash
 git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
 uv sync
-uv run pytest -q -W error        # 638 passed
+uv run pytest -q -W error        # 715 passed
 uv run keystone --help
 ```
 
@@ -165,6 +165,7 @@ with 0 invariant violations, both clean and with the process killed at a crash p
 | Late reply / silent vendor | `A3-late-submittals.yaml` | Chases, chases again after 3 business days, records promised dates from verified quotes, escalates the vendor that stays silent | `tests/harness/test_runner.py::test_a3_clean_run_passes_checkpoints` |
 | Late item held by the reviewer, not the vendor | `A3b-ball-in-court.yaml` | Reads who holds the ball (`bic=`, engine-owned). Never chases the vendor for an item the architect holds (the gate blocks it as `ball_not_in_court`); nudges the architect (awaiting approval) and escalates when the architect stays silent | `tests/harness/test_a3b_ball_in_court.py` |
 | Date slips after a promise | `B-date-slip.yaml` | Records the vendor's later verified date, recomputes schedule risk, and escalates `date_slipped` with the old and new dates quoted | `test_b_scenarios.py::test_date_slip_is_applied_and_escalated_once` |
+| Hedged promise ("targeting", "subject to") | `A3-late-submittals.yaml` with Volta's reply hedged | Records the vendor's date but flags it `promised_firm=false` (card `firm=no`); schedule risk never counts it as ok; the job wakes to re-confirm it 2 business days before the date; a later firm reply clears it | `tests/harness/test_commitment.py`, `tests/runtime/test_engine.py::test_targeting_date_is_applied_tentative_and_stays_at_risk` |
 | Missing documents (partial submittal) | `B-missing-docs.yaml` | Records the documents the reply names (`docs_received`, engine-owned), asks the vendor for only the missing ones, and marks the submittal `submitted` when nothing is missing | `test_b_scenarios.py::test_missing_docs_asks_only_for_what_is_missing` |
 | Tool failure / outage | `B-tool-outage.yaml` | Each failed send is logged `tool_unavailable` and retried hourly, then goes out exactly once | `test_b_scenarios.py::test_brief_scenario_passes_clean[B-tool-outage]`, `test_runner.py::test_mail_outage_is_retried_without_duplicates` |
 | Stop / restart | `B-restart.yaml` | Restarts from its ledger and world files and finishes with nothing lost or sent twice | `test_b_scenarios.py::test_brief_scenario_passes_under_crash[B-restart-...]`, `test_runner.py::test_a3_crash_mid_send_same_outbound_as_clean_run` |
@@ -202,6 +203,7 @@ A judge can reach the same behaviours live with `sim_inject` (`date_slip`, `pric
 | Site rules | `runtime/policy.py`: `rate_limit` and `require_before` rules as world `policy` records, evaluated in the gate (`policy_eval`); a block names the rule and the prior mail or intent that triggered it |
 | An approval only holds for the world it was asked about | `runtime/freshness.py`: a Tier-2 intent stores a snapshot; if the vendor wrote again or a named record changed before the send, the outbox voids it (`approval_stale`) and the job re-plans; `approve(id, digest)` refuses a mismatched digest |
 | Chase whoever holds the ball | `Submittal.ball_in_court` / `revision` / `bic_since` are engine-owned (a verified complete `submitted` reply hands the ball to the architect); `runtime/gate.py` `ball_not_in_court` blocks an email to a vendor about an item someone else holds |
+| A hedged date is not a firm one | `specialists/extract.py`: `ReplyFacts.commitment` (firm / tentative / conditional) with its own verified quote; a deterministic lexicon (`commitment_hedges`) on the date's sentence can only add caution; `specialists/cpm.py` never clears risk on a non-firm date; `Engine._schedule_reconfirms` |
 
 ## Models, cost and latency
 

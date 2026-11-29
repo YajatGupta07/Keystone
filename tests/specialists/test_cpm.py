@@ -157,3 +157,30 @@ def test_risk_unknown_needed_for_raises(activities, submittals):
     submittals[0] = submittals[0].model_copy(update={"needed_for": "A999"})
     with pytest.raises(ValueError):
         submittal_schedule_risk(submittals, cpm, DAY0, {})
+
+
+def test_tentative_date_never_clears_risk():
+    from datetime import date
+
+    from keystone.specialists.cpm import compute, reconfirm_date, submittal_schedule_risk
+    from keystone.world.models import Activity, Submittal
+
+    acts = [Activity(id="A", name="a", duration_days=40, predecessors=[]),
+            Activity(id="B", name="b", duration_days=5, predecessors=["A"])]
+    day0 = date(2027, 1, 11)
+
+    def sub(sid, promised, firm):
+        return Submittal(id=sid, spec_section="x", equipment_id="E", vendor_id="V",
+                         status="resubmit_promised", due=date(2026, 12, 1), review_days=10,
+                         fab_lead_days=5, needed_for="B", promised_date=promised,
+                         promised_firm=firm)
+
+    subs = [sub("S-1", date(2027, 1, 13), False), sub("S-2", date(2027, 2, 20), False),
+            sub("S-3", date(2027, 1, 13), True)]
+    risk = {r.submittal_id: r for r in submittal_schedule_risk(subs, compute(acts), day0, {})}
+    assert (risk["S-1"].basis, risk["S-1"].at_risk) == ("no_vendor_date", None)  # not "ok"
+    assert (risk["S-2"].basis, risk["S-2"].at_risk) == ("no_vendor_date", True)  # late anyway
+    assert (risk["S-3"].basis, risk["S-3"].at_risk) == ("vendor_date", False)
+    assert "tentative" in risk["S-1"].evidence[0].quote
+    assert reconfirm_date(date(2027, 1, 18)) == date(2027, 1, 14)  # skips the weekend
+    assert reconfirm_date(date(2027, 1, 15)) == date(2027, 1, 13)

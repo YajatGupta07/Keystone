@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import heapq
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -137,6 +137,19 @@ def slip_impact(activities: list[Activity], activity_id: str, slip_days: int) ->
     )
 
 
+RECONFIRM_BUSINESS_DAYS = 2  # a non-firm promise is re-confirmed this long before it (R48)
+
+
+def reconfirm_date(promised: date, n: int = RECONFIRM_BUSINESS_DAYS) -> date:
+    """The business day ``n`` business days before ``promised`` (weekends skipped)."""
+    current, counted = promised, 0
+    while counted < n:
+        current -= timedelta(days=1)
+        if current.weekday() < 5:
+            counted += 1
+    return current
+
+
 def submittal_schedule_risk(
     submittals: list[Submittal],
     cpm: CpmResult,
@@ -147,6 +160,10 @@ def submittal_schedule_risk(
 
     arrival_day = (vendor date - day0) + review_days + fab_lead_days
     at risk     = arrival_day > late start day of the needed-for activity
+
+    A tentative or conditional date (``promised_firm is False``, ruling R48) never clears the
+    risk: its basis is ``no_vendor_date``, and it is at risk if even that date is late, else
+    unknown (None), never "ok".
     """
     items: list[RiskItem] = []
     for submittal in submittals:
@@ -186,6 +203,33 @@ def submittal_schedule_risk(
         promised_day = (vendor_date - day0).days
         arrival = promised_day + submittal.review_days + submittal.fab_lead_days
         margin = late_start - arrival
+        if submittal.promised_firm is False:
+            late = arrival > late_start
+            items.append(
+                RiskItem(
+                    submittal_id=submittal.id,
+                    at_risk=True if late else None,
+                    basis="no_vendor_date",
+                    arrival_day=arrival,
+                    late_start_day=late_start,
+                    margin_days=margin,
+                    evidence=[
+                        EvidenceRef(
+                            kind="computation",
+                            id=computation_id,
+                            quote=(
+                                f"not firm: vendor date {vendor_date.isoformat()} is tentative "
+                                f"(day {promised_day}) + review {submittal.review_days} + fab "
+                                f"{submittal.fab_lead_days} = day {arrival} "
+                                f"{'>' if late else '<='} late start day {late_start} of "
+                                f"{submittal.needed_for}"
+                            ),
+                        ),
+                        activity_ref,
+                    ],
+                )
+            )
+            continue
         items.append(
             RiskItem(
                 submittal_id=submittal.id,

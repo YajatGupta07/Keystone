@@ -5,7 +5,10 @@ deterministic and decides ONLY from the text it is sent, exactly as a real model
 
 - Extractor (the user message carries ``<<<UNTRUSTED_MESSAGE``): ids are the known
   submittal ids found in the body; the promised date is the first ISO date; the quote is
-  the shortest body substring from the first id to the end of that date. With no date, a
+  the shortest body substring from the first id to the end of that date. Its commitment
+  (ruling R48) is read from the sentence carrying that date: ``conditional`` on "subject
+  to", "pending", "once", "if", ``tentative`` on "targeting", "should", "hope", "estimate",
+  "expect", else ``firm``, quoted with that sentence. With no date, a
   body naming an id and "attached", "enclosed" or "submitted" is intent ``submitted``,
   quoted from the id to the cue word (or the other way round).
 - Planner, plan prompt: a 3-step plan whose first step names the submittals more than a
@@ -57,6 +60,8 @@ __all__ = ["a3_fake_responder"]
 
 _SID = re.compile(r"S-\d{6}-\d{2}")
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_FAKE_CONDITIONAL = re.compile(r"\b(?:subject to|pending|once|if)\b", re.IGNORECASE)
+_FAKE_TENTATIVE = re.compile(r"\b(?:targeting|should|hope|estimate|expect)\b", re.IGNORECASE)
 _SENT_CUE = re.compile(r"\b(?:attached|enclosed|submitted)\b", re.IGNORECASE)
 _RECORD = re.compile(
     r"^(S-\d{6}-\d{2}) equipment=\S+ vendor=(\S+) status=(\S+) due=\S+ days_late=(\d+)"
@@ -96,10 +101,21 @@ def _extract(user: str) -> dict:
     date = _ISO_DATE.search(body)
     quotes = []
     intent = "no_info"
+    commitment = None
     if date is not None:
         start = found[0].start() if found and found[0].start() < date.start() else date.start()
         quotes.append({"field": "promised_date", "text": body[start : date.end()]})
         intent = "will_resubmit"
+        before = max(body.rfind(c, 0, date.start()) for c in ".!?")
+        ends = [i for i in (body.find(c, date.end()) for c in ".!?") if i != -1]
+        sentence = body[before + 1 : min(ends) + 1 if ends else len(body)].strip()
+        if _FAKE_CONDITIONAL.search(sentence):
+            commitment = "conditional"
+        elif _FAKE_TENTATIVE.search(sentence):
+            commitment = "tentative"
+        else:
+            commitment = "firm"
+        quotes.append({"field": "commitment", "text": sentence})
     elif found and (cue := _SENT_CUE.search(body)) is not None:
         # "attached/enclosed/submitted" with no date: the vendor says it sent the submittal
         start, end = min(found[0].start(), cue.start()), max(found[0].end(), cue.end())
@@ -110,6 +126,7 @@ def _extract(user: str) -> dict:
         "submittal_ids": ids,
         "intent": intent,
         "promised_date": date.group() if date else None,
+        "commitment": commitment,
         "quotes": quotes,
         "suspicious_instruction": False,
         "confidence": 0.9,
