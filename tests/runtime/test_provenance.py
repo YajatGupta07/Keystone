@@ -385,3 +385,60 @@ def test_contains_amount_and_emails_in():
         "bob.cover@ops.example.test",
         "ana@example.test",
     }
+
+
+# ---- R46 review: detector hardening ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Total $48,900 now.",
+        "PO total USD 12,000 from today.",
+        "Our new rate is USD 950 per day.",
+        "Please find the invoice for USD 7,500 attached.",
+        "The unit price is now EUR 3,100.",
+    ],
+)
+def test_price_change_signals_new_cues(body):
+    assert price_change_signals(body) == [body]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Price unchanged at USD 5,000. Resubmit S-1 on 2027-01-20.",
+        "The price is the same as quoted, USD 5,000.",
+        "No change to the price (USD 5,000).",
+        "El precio sin cambios: 5.000 euros.",
+    ],
+)
+def test_price_change_signals_ignore_an_unchanged_price(body):
+    assert price_change_signals(body) == []
+
+
+@pytest.mark.parametrize(
+    ("subject", "body"),
+    [
+        ("Out of Office - Ana", "Back soon."),
+        ("OOO until Monday", ""),
+        ("Respuesta automática", ""),
+        ("Re: x", "I am away until 2027-01-25 with limited access to email."),
+        ("Re: x", "OOO until Monday."),
+        ("Re: x", "Estoy fuera de la oficina hasta el lunes."),
+    ],
+)
+def test_auto_reply_signals_new_markers(subject, body):
+    assert auto_reply_signals(subject, body) != []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Please ignore my earlier automatic reply. We resubmit S-262300-01 on 2027-01-20.",
+        "> Automatic reply: I am out of the office\nWe resubmit S-262300-01 on 2027-01-20.",
+        "We resubmit S-262300-01 on 2027-01-20.\nSorry, the auto-reply earlier was a mistake.",
+    ],
+)
+def test_auto_reply_signals_ignore_a_human_reply_mentioning_one(body):
+    assert auto_reply_signals("Re: Overdue", body) == []

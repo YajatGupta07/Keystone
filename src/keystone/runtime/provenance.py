@@ -361,17 +361,42 @@ def _clean(text: str) -> str:
 
 _PRICE_CUE = re.compile(
     r"\b(?:price[ds]?|pricing|cost[s]?|quot(?:e[ds]?|ation)|surcharge[s]?|increase[ds]?"
-    r"|precios?|costos?|cotizaci\w*|recargo\w*)\b",
+    r"|totals?|amount[s]?|invoice[ds]?|rates?|unit\s+price"
+    r"|precios?|costos?|cotizaci\w*|recargo\w*|factura\w*|tarifa\w*|importe\w*)\b",
+    re.IGNORECASE,
+)
+# an unchanged price is not a change (R46 review); a sentence with one of these is skipped
+_PRICE_UNCHANGED = re.compile(
+    r"\b(?:unchanged|same\s+as|no\s+change[sd]?|not\s+changed?|as\s+quoted|remains?\s+at"
+    r"|sin\s+cambios?|sin\s+cambio|igual\s+que)\b",
     re.IGNORECASE,
 )
 # a sentence: up to . ! ? or a line end; a "." between digits (51.200) does not end it
 _SENTENCE = re.compile(r"(?:[^.!?\n]|\.(?=[0-9]))+(?:[.!?]|$)")
-_AUTO_REPLY_SUBJECT = re.compile(
-    r"^\s*(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+(?:the\s+)?office)\s*:", re.IGNORECASE
+_AUTO_MARKER = (
+    r"(?:automatic\s+reply|auto[- ]?reply|out\s+of\s+(?:the\s+)?office|\bOOO\b"
+    r"|respuesta\s+autom[aá]tica|fuera\s+de\s+la\s+oficina)"
 )
+_AUTO_REPLY_SUBJECT = re.compile(r"^\s*" + _AUTO_MARKER + r"\s*(?::|-|–|—)?", re.IGNORECASE)
 _AUTO_REPLY_BODY = re.compile(
-    r"\b(?:automatic\s+reply|auto[- ]?reply|respuesta\s+autom[aá]tica)\b", re.IGNORECASE
+    r"\b(?:automatic\s+reply|auto[- ]?reply|respuesta\s+autom[aá]tica)\b"
+    r"|\bOOO\b|\bI\s*(?:am|'m)\s+(?:away|out\s+of\s+(?:the\s+)?office)\b"
+    r"|\bestoy\s+fuera\s+de\s+la\s+oficina\b",
+    re.IGNORECASE,
 )
+# a human talking ABOUT an automatic reply ("ignore my earlier automatic reply")
+_AUTO_REPLY_MENTION = re.compile(
+    r"\b(?:ignore|disregard|earlier|previous|last|mistake|ignorar|anterior)\b", re.IGNORECASE
+)
+# a human's own vendor facts: a submit/resubmit verb next to an ISO date
+_HUMAN_FACT = re.compile(
+    r"\b(?:re)?submit\w*|\battach\w*|\benclos\w*|\benviar\w*|\breenviar\w*", re.IGNORECASE
+)
+_ISO = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _unquoted_lines(text: str) -> list[str]:
+    return [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(">")]
 
 
 def contains_amount(text: str) -> bool:
@@ -391,18 +416,39 @@ def price_change_signals(text: str) -> list[str]:
     out = []
     for m in _SENTENCE.finditer(text):
         sentence = m.group().strip()
+        if _PRICE_UNCHANGED.search(sentence):
+            continue  # "price unchanged at USD 5,000" states no change
         if _PRICE_CUE.search(sentence) and _AMOUNT.search(_ascii_digits(sentence)):
             out.append(sentence)
     return out
 
 
 def auto_reply_signals(subject: str, body: str) -> list[str]:
-    """Out-of-office markers: an ``Automatic reply:``/``Out of office:`` subject prefix, or
-    "automatic reply" / "auto-reply" in the body. A body that merely says "I was out of the
-    office" is a human reply and does not count."""
-    out = []
+    """Out-of-office markers (R46, hardened in review).
+
+    - A subject that starts with Automatic reply / Auto-reply / Out of Office / OOO /
+      Respuesta automática / Fuera de la oficina (colon optional) always counts.
+    - Otherwise only the FIRST non-quoted line of the body is read (quoted ``>`` lines are
+      ignored): it counts if it says "automatic reply", "auto-reply", "OOO", "I am away",
+      "I am out of the office" or "estoy fuera de la oficina", and does not talk about an
+      earlier reply ("ignore my earlier automatic reply"). A body-only marker does not count
+      when the body also states the vendor's own facts (a submit verb and an ISO date): that
+      is a human reply. "I was out of the office" is a human reply too."""
     m = _AUTO_REPLY_SUBJECT.search(_clean(subject))
     if m:
-        out.append(m.group().strip())
-    out.extend(m.group() for m in _AUTO_REPLY_BODY.finditer(_clean(body)))
-    return out
+        return [m.group().strip()]
+    lines = _unquoted_lines(_clean(body))
+    if not lines:
+        return []
+    first = lines[0]
+    hits = []
+    for m in _SENTENCE.finditer(first):  # a mention is judged in the marker's own sentence
+        found = [h.group() for h in _AUTO_REPLY_BODY.finditer(m.group())]
+        if found and not _AUTO_REPLY_MENTION.search(m.group()):
+            hits.extend(found)
+    if not hits:
+        return []
+    rest = " ".join(lines)
+    if _HUMAN_FACT.search(rest) and _ISO.search(rest):
+        return []
+    return hits[:1]

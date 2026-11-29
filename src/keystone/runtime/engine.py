@@ -239,6 +239,50 @@ def _instant(value: object) -> datetime:
     return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
+# R46 review: a required doc counts as received only in a clause that says it was sent.
+_ATTACH_CUE = re.compile(
+    r"\b(?:attach\w*|enclos\w*|submitted|submitting|herewith|included|including|uploaded"
+    r"|adjunt\w*|anex\w*|enviamos|incluimos)\b"
+)
+_DOC_DEFERRED = re.compile(
+    r"\b(?:to\s+follow|will\s+follow|follows?\s+later|pending|not\s+yet|still\s+need\w*"
+    r"|missing|outstanding|next\s+week|later|tomorrow|soon|not\s+(?:attached|included)"
+    r"|without|except|a\s+seguir|pendientes?|falta\w*|todav[ií]a\s+no)\b"
+)
+_DOC_SENTENCE = re.compile(r"[^.!?;\n]+")
+_DOC_CLAUSE = re.compile(r",|\bbut\b|\bwhile\b|\bpero\b")
+
+
+def _docs_attached(
+    body: str, required: list[str], own_texts: list[str] | None = None
+) -> set[str]:
+    """The required docs ``body`` says were sent (R46, hardened in review).
+
+    Quoted lines (``>``) and any sentence that also appears in Keystone's own mail to the
+    vendor (``own_texts``, e.g. our "we still need: ..." request) are ignored. A doc counts
+    only in a sentence with an attach / enclose / submit cue, and only if its own clause
+    (split at commas, "but", "while") has no negation or deferral ("to follow", "pending",
+    "not yet", "still need", "missing", "next week", "a seguir", ...)."""
+
+    def norm(text: str) -> str:
+        return " ".join(normalize_text(text).casefold().split())
+
+    ours = {norm(sent) for text in (own_texts or []) for sent in _DOC_SENTENCE.findall(text)}
+    ours.discard("")
+    lines = [ln for ln in body.splitlines() if not ln.lstrip().startswith(">")]
+    names = {d: norm(d) for d in required}
+    found: set[str] = set()
+    for sentence in _DOC_SENTENCE.findall("\n".join(lines)):
+        sent = norm(sentence)
+        if not sent or sent in ours or not _ATTACH_CUE.search(sent):
+            continue
+        for clause in _DOC_CLAUSE.split(sent):
+            if _DOC_DEFERRED.search(clause):
+                continue
+            found |= {d for d, n in names.items() if n and n in clause}
+    return found
+
+
 def _is_permanent_failure(outcome: Outcome) -> bool:
     """The world refused the effect for a reason a retry cannot fix (not an outage)."""
     return outcome.status == "failed" and outcome.error not in (None, "tool_unavailable")
@@ -1103,8 +1147,8 @@ class Engine:
                     Escalation(
                         about=sid,
                         question=f"{sender} moved the promised date for {sid} from {old} to "
-                        f'{new} (message {mid}: "{quote}"). The new date is recorded and the '
-                        "schedule risk recomputed; accept it or push back?",
+                        f'{new} (message {mid}: "{quote}"). The new date will be recorded and '
+                        "the schedule risk recomputed; accept it or push back?",
                         options=["accept new date", "push back on vendor"],
                         evidence=[
                             EvidenceRef(kind="message", id=mid, quote=quote),
@@ -1143,8 +1187,13 @@ class Engine:
                 continue
             if not facts["quotes"]:
                 continue
-            body = normalize_text(self.world.mail_read(p["message_id"]).body).casefold()
-            seen |= {d for d in required if normalize_text(d).casefold() in body}
+            msg = self.world.mail_read(p["message_id"])
+            ours = [
+                m.body
+                for m in self.world.mail_search(party_id=vendor)
+                if m.from_party == AGENT_ID and m.to_party == vendor
+            ]
+            seen |= _docs_attached(msg.body, required, ours)
         return [d for d in required if d in seen]
 
     def _submitted_patch(
@@ -1267,7 +1316,9 @@ class Engine:
         until = f" until {iso.group()}" if iso else ""
         since = self._frozen_since(sender)
         frozen = since is not None and (msg.sent_at, msg.id) > since  # R42: may be spoofed
-        if not frozen and away is not None and len(delegates) == 1 and not unknown and items:
+        # R46 review: an auto-reply carrying instruction-like text is never acted on
+        suspicious = bool((obs.get("signals") or {}).get("instruction"))
+        if not frozen and not suspicious and away is not None and len(delegates) == 1 and not unknown and items:
             d = delegates[0]
             ids = ", ".join(items)
             noun = "submittals" if len(items) > 1 else "submittal"
@@ -1293,6 +1344,9 @@ class Engine:
         if frozen:
             reason = "fraud_guard:frozen_sender"
             detail = f"{sender} is frozen after a bank-change request, so nothing is re-routed."
+        elif suspicious:
+            reason = "auto_reply:suspicious_instruction"
+            detail = "It contains instruction-like text, so nothing is re-routed."
         elif delegates and not unknown:
             reason = "auto_reply:away"
             detail = f"It names {delegates[0]['id']} (on file); there is nothing open to re-route."
