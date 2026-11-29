@@ -242,6 +242,9 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 | `override_scope(job_id, note)` | Human un-refuses a refused job (forbidden actions stay blocked) |
 | `get_trail(job_id, …)` | The ledger, i.e. the audit log |
 | `get_report(job_id)` | The claim-checked report |
+| `explain(ref, job_id?)` | Why Keystone did (or did not do) something: `ref` is `D-<decision seq>`, `E-<escalation seq>`, an `AP-` approval id or an intent key (prefix of 8+ chars). Decision, wake, state-card sha256, model calls; per action its evidence resolved to text, model and computed confidence, gate and policy verdicts, provenance block, outbox lifecycle and stale reasons (read-only, R49) |
+| `list_refusals(job_id?)` | Every refusal or block: out-of-scope jobs, forbidden actions, gate and policy blocks, fraud freezes, low confidence, replies not applied, stale or refused approvals, each with the rule that fired (read-only, R49) |
+| `list_policies()` / `set_policy(rule, text?)` / `confirm_policy(policy_id)` | Site rules: list them; a human adds a rule as a draft `POL-H-<nnn>` and confirms it to enforce it (world records, cause `human`; never a planner action) |
 | `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` | Simulation control for demos and judges |
 
 ### 9.2 `alpha-world` MCP server

@@ -98,6 +98,7 @@ stating a price is never applied and is escalated (``price_change``) with the pr
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -579,7 +580,13 @@ class Engine:
         self._append(
             ctx,
             EventKind.decision,
-            {"decision": decision.model_dump(mode="json"), "llm": [asdict(record)]},
+            {
+                "decision": decision.model_dump(mode="json"),
+                "llm": [asdict(record)],
+                # R49: which state card the decision was made from (explain); the decision
+                # id is "D-<seq>" of this event
+                "card_sha256": hashlib.sha256(card.encode("utf-8")).hexdigest(),
+            },
         )
 
         # 7. escalations first (an outage while submitting must not lose them), then
@@ -1030,6 +1037,10 @@ class Engine:
                         continue
                     return (msg.sent_at, msg.id)
         return (datetime.min, "")
+
+    def withheld(self, job_id: str) -> set[str]:
+        """The job's withheld message ids (read-only view for ``explain``, R49)."""
+        return self._withheld(job_id)
 
     def _withheld(self, job_id: str) -> set[str]:
         """Messages whose content the planner must never see or cite (R42): every
@@ -1816,6 +1827,16 @@ class Engine:
         )
 
     def _block(self, ctx: _Wake, action: Action, reason: str) -> None:
+        """Escalate a gate block (once per (about, reason)) and log which action it was as
+        ``engine_note {blocked: {step_id, key, type, reason}}`` once per key and reason, so
+        ``explain`` can tie the block to its action (R49)."""
+        key = self._key(ctx.job_id, action)
+        blocked = {"step_id": action.step_id, "key": key, "type": action.type, "reason": reason}
+        if not any(
+            e.kind is EventKind.engine_note and e.payload.get("blocked") == blocked
+            for e in self.ledger.events(ctx.job_id)
+        ):
+            self._append(ctx, EventKind.engine_note, {"blocked": blocked})
         self._escalate(
             ctx,
             Escalation(

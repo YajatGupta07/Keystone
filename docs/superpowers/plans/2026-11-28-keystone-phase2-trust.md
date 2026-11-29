@@ -545,7 +545,7 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
   - `test_no_commitments_falls_back_to_scalar_date`: A3 behaviour.
 - [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. Commit `feat(extract): per-submittal commitments with year check (R44)`.
 
-### Task 11: MCP `explain`, refusals, and policy tools (≈2 h; `explain` + `list_refusals` not cuttable, policy tools cut 5th)
+### Task 11: MCP `explain`, refusals, and policy tools (≈2 h; `explain` + `list_refusals` not cuttable, policy tools cut 5th) — done (ledger R49)
 
 **Files:** Modify `src/keystone/runtime/engine.py` (decision payload fields; `_block` logs `engine_note {"blocked": ...}`), `src/keystone/host.py`, `src/keystone/mcp/keystone_server.py`. Test `tests/mcp/test_servers.py`.
 
@@ -573,14 +573,14 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
 - `Host.confirm_policy(policy_id: str) -> dict`: draft → active (`entity_patch`, cause `"human"`).
 - New MCP tools: `explain`, `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`. Pydantic outputs; `readOnlyHint` where the SDK supports it (F10). Update `KEYSTONE_TOOLS` in the tests.
 
-- [ ] **Step 1: Failing tests** (`@pytest.mark.anyio`, `Client`):
+- [x] **Step 1: Failing tests** (`@pytest.mark.anyio`, `Client`):
   - `test_explain_decision_shows_evidence_confidence_and_policy`: on the A3 first decision, each chase action has resolving evidence, a computed confidence with signals, and `POL-CADENCE-*` pass verdicts.
   - `test_explain_accepts_approval_id`
   - `test_list_refusals_after_c_fraud`: includes `fraud_guard:bank_change`.
   - `test_set_and_confirm_policy_enforced`: a human rule (rate_limit party, n=1, window 30) is confirmed, and the next chase to an already-chased vendor is blocked with `gate:policy:POL-H-001`.
   - `test_draft_policy_not_enforced_until_confirmed`
   - `test_keystone_server_lists_tools` updated.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. Commit `feat(mcp): explain, refusals and policy tools (R42)`.
+- [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. Commit `feat(mcp): explain, list_refusals and policy tools (R49)`.
 
 ### Task 12 (cuttable, cut 1st): LLM drafting of rules from English (≈1.5 h)
 

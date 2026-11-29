@@ -10,10 +10,13 @@ while it runs; acceptable in Phase 1.)
 from __future__ import annotations
 
 from mcp.server import MCPServer
+from mcp_types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from keystone.host import Host
 from keystone.mcp._errors import tool_call
+from keystone.runtime.explain import Explanation, Refusal
+from keystone.runtime.policy import PolicyRecord
 
 __all__ = ["build_keystone_server"]
 
@@ -113,6 +116,17 @@ class InjectResult(BaseModel):
     at: str  # sim time the event fires
     note: str | None = None
     status: SimStatus
+
+
+class RefusalList(BaseModel):
+    refusals: list[Refusal]
+
+
+class PolicyList(BaseModel):
+    policies: list[PolicyRecord]
+
+
+READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 
 def build_keystone_server(host: Host) -> MCPServer:
@@ -227,6 +241,68 @@ def build_keystone_server(host: Host) -> MCPServer:
         if report is None:
             return JobReport(job_id=jid, ready=False)
         return JobReport(job_id=jid, ready=True, **report)
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def explain(ref: str, job_id: str | None = None) -> Explanation:
+        """Why did Keystone do (or not do) that? ref is one of:
+        - "D-<seq>": a decision (the seq of a `decision` event in get_trail);
+        - "E-<seq>": an escalation (list_refusals returns these);
+        - an approval id ("AP-...", from list_approvals);
+        - an intent key (64 hex characters) or a unique prefix of at least 8.
+        Returns, from the ledger and world only (nothing is re-computed or guessed): the
+        decision (time, the wake it was made in, the sha256 of the state card the model
+        saw, the model calls), and per action its rationale, evidence resolved to the text
+        it points at (truncated; records as they are now), the model's confidence and the
+        confidence Keystone computed (with its signals), the gate verdict, every policy rule
+        verdict, any provenance block, the outbox lifecycle (intent -> approval ->
+        executed / confirmed / stale / failed) and why a stale approval was voided, plus the
+        escalations raised. `notes` names anything the record does not hold. An unknown
+        ref is a tool error."""
+        return Explanation(**tool_call(lambda: host.explain(ref, job_id)))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def list_refusals(job_id: str | None = None) -> RefusalList:
+        """Everything Keystone refused, blocked or would not act on, in order: out-of-scope
+        jobs (payment, bank details, design, safety, legal), forbidden action types, gate
+        blocks (policy rules, provenance of untrusted contact/bank/amount tokens, ball not in
+        the vendor's court, ...), fraud-guard freezes and withheld messages, low-confidence
+        actions and extractions, suspicious instructions, replies not applied (wrong
+        sender, conflicting record, price change, ambiguous dates), and approvals voided as
+        stale or refused for a digest mismatch. Each has its reason, what it was about, sim
+        time, evidence and the rule or clause that fired; pass its `ref` to explain."""
+        return RefusalList(
+            refusals=[Refusal(**r) for r in tool_call(lambda: host.refusals(job_id))]
+        )
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def list_policies() -> PolicyList:
+        """Every site policy rule in the world (seed, scenario and human-made), with its
+        status: only "active" rules are enforced by the gate; "draft" rules wait for
+        confirm_policy."""
+        return PolicyList(
+            policies=[PolicyRecord(**p) for p in tool_call(host.list_policies)]
+        )
+
+    @mcp.tool()
+    async def set_policy(rule: dict, text: str | None = None) -> PolicyRecord:
+        """Human-only: add a site rule as a DRAFT (not enforced until confirm_policy). The
+        planner model can never call this. rule is JSON, one of:
+        - {"kind": "rate_limit", "text": "...", "action": "send_email", "party": null or a
+          party id on file, "count_by": "party" | "party_item", "n": 1, "window_days": 7,
+          "business_days": false}: at most n such actions in the window;
+        - {"kind": "require_before", "text": "...", "action": "...", "prerequisite":
+          {"entity": "submittal", "id": "$about" | "$target.id" | an id, "field": "...",
+          "equals": "..."}}: only once a record field has a value.
+        The id POL-H-<nnn> is assigned. text is the rule's plain-English wording if the
+        rule has none. Invalid rules are refused as a tool error."""
+        return PolicyRecord(**tool_call(lambda: host.set_policy(rule, text)))
+
+    @mcp.tool()
+    async def confirm_policy(policy_id: str) -> PolicyRecord:
+        """Human-only: activate a draft policy (from set_policy). The gate enforces it on
+        every action admitted from then on and logs each verdict (see explain). Only call
+        this on a human's explicit decision."""
+        return PolicyRecord(**tool_call(lambda: host.confirm_policy(policy_id)))
 
     @mcp.tool()
     async def sim_inject(

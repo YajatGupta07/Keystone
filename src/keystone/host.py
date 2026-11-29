@@ -31,6 +31,8 @@ from keystone.harness.scenario import Scenario, load_scenario
 from keystone.harness.simulation import REPO_ROOT, Simulation
 from keystone.llm.cassette import Cassette
 from keystone.llm.gateway import Gateway, make_provider
+from keystone.runtime.explain import Explainer, policy_records
+from keystone.runtime.policy import PolicyRecord, RateLimit, RequireBefore
 from keystone.runtime.state import IntentRecord
 from keystone.world.service import WorldService
 
@@ -297,6 +299,84 @@ class Host:
     def report(self, job_id: str | None = None) -> dict | None:
         state = self.sim.engine.state(self._job(job_id))
         return state.report.model_dump(mode="json") if state.report else None
+
+    # ---- why: explain and refusals (R49) -------------------------------------------
+
+    def _explainer(self) -> Explainer:
+        sim = self.sim
+        return Explainer(sim.ledger, sim.world, sim.engine.state, sim.engine.withheld)
+
+    def explain(self, ref: str, job_id: str | None = None) -> dict:
+        """Answer "why did you do that?" for ``ref``: ``D-<seq>`` (a decision), ``E-<seq>``
+        (an escalation), an ``AP-`` approval id, or an intent key (or a unique prefix of at
+        least 8 characters). Only ledger and world facts; an unknown ref is a ValueError."""
+        self._job(job_id)
+        return self._explainer().explain(ref, job_id).model_dump(mode="json")
+
+    def refusals(self, job_id: str | None = None) -> list[dict]:
+        """Every refusal or block of the job (or of every job when ``job_id`` is None)."""
+        if job_id is not None:
+            self._job(job_id)
+        return [r.model_dump(mode="json") for r in self._explainer().refusals(job_id)]
+
+    # ---- site policies (R44 rules, human-managed, R49) ------------------------------
+
+    def list_policies(self) -> list[dict]:
+        """Every stored policy rule (seed, scenario and human; any status), by id."""
+        return [p.model_dump(mode="json") for p in policy_records(self.sim.world)]
+
+    def set_policy(self, rule: dict | None = None, text: str | None = None) -> dict:
+        """Store a human rule as a DRAFT policy ``POL-H-<nnn>`` (not enforced until
+        ``confirm_policy``). ``rule`` is a ``rate_limit`` or ``require_before`` rule; its id
+        is assigned here, and its ``text`` defaults to ``text``. A party it names must be on
+        file. English-only drafting is Task 12: without ``rule`` this raises ValueError."""
+        if rule is None:
+            raise ValueError("rule JSON required (drafting a rule from English is not built)")
+        sim = self.sim
+        existing = {p.id for p in policy_records(sim.world)}
+        n = 1
+        while f"POL-H-{n:03d}" in existing:
+            n += 1
+        pid = f"POL-H-{n:03d}"
+        data = {**rule, "id": pid}
+        if text is not None and not data.get("text"):
+            data["text"] = text
+        kind = data.get("kind")
+        model = {"rate_limit": RateLimit, "require_before": RequireBefore}.get(kind)
+        if model is None:
+            raise ValueError(f"rule kind must be rate_limit or require_before, not {kind!r}")
+        parsed = model.model_validate(data)
+        if parsed.party is not None and sim.store.get("party", parsed.party) is None:
+            raise ValueError(f"unknown party {parsed.party!r}: a rule may only name a party on file")
+        record = PolicyRecord(
+            id=pid, status="draft", source="human", text=parsed.text, rule=parsed
+        )
+        sim.store.append(
+            "entity_upsert",
+            {"entity": "policy", "id": pid, "data": record.model_dump(mode="json")},
+            sim.clock.now(),
+            cause="human",
+        )
+        return record.model_dump(mode="json")
+
+    def confirm_policy(self, policy_id: str) -> dict:
+        """A human confirms a draft policy: it becomes active and the gate enforces it on
+        every action admitted from now on (intents already admitted are not re-checked)."""
+        sim = self.sim
+        data = sim.store.get("policy", policy_id)
+        if data is None:
+            raise ValueError(f"unknown policy {policy_id!r}")
+        if data.get("status") != "draft":
+            raise ValueError(f"policy {policy_id} is {data.get('status')}, not a draft")
+        sim.store.append(
+            "entity_patch",
+            {"entity": "policy", "id": policy_id, "patch": {"status": "active"}},
+            sim.clock.now(),
+            cause="human",
+        )
+        return PolicyRecord.model_validate(sim.store.get("policy", policy_id)).model_dump(
+            mode="json"
+        )
 
     def inject(self, event: dict) -> dict:
         """Drop one judge event into the running world (ruling R46). ``None`` fields are

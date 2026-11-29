@@ -1,5 +1,6 @@
 """The keystone and alpha-world MCP servers over one shared Host (in-memory client)."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,11 @@ KEYSTONE_TOOLS = {
     "sim_status",
     "sim_kill_and_restart",
     "sim_inject",
+    "explain",
+    "list_refusals",
+    "list_policies",
+    "set_policy",
+    "confirm_policy",
 }
 WORLD_READ_TOOLS = {
     "mail_search",
@@ -411,3 +417,232 @@ async def test_sim_inject_in_replay_mode_is_a_readable_replay_miss(tmp_path):
             assert (await call(c, "sim_status"))["job_id"]  # the server survived
     finally:
         h.close()
+
+
+# ---- explain, list_refusals and the policy tools (ruling R49) -------------------------
+
+SHA = re.compile(r"[0-9a-f]{64}")
+
+
+async def first_chases_sent(c: Client) -> list[dict]:
+    await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+    await call(c, "start_job")
+    pending = (await call(c, "list_approvals"))["approvals"]
+    for a in pending:
+        assert (await call(c, "approve", {"approval_id": a["approval_id"]}))["status"] == "executed"
+    return pending
+
+
+def run_auto(host: Host, scenario: str) -> None:
+    host.load_scenario(scenario, auto_approve=True)
+    host.start_job()
+    host.advance()
+
+
+@pytest.mark.anyio
+async def test_explain_sent_chase_shows_evidence_confidence_policy_and_lifecycle(host):
+    async with Client(build_keystone_server(host)) as c:
+        pending = await first_chases_sent(c)
+        volta = next(a for a in pending if a["target"]["party_id"] == "V-VOLTA")
+        out = await call(c, "explain", {"ref": volta["approval_id"]})
+        assert out["resolved_as"] == "approval"
+        assert out["decision_id"].startswith("D-")
+        assert SHA.fullmatch(out["card_sha256"])
+        assert out["wake"]["reason"] == "start"
+        assert out["llm"] and out["llm"][0]["role"] == "planner"
+        [action] = out["actions"]
+        assert action["key"] == volta["key"] and action["origin"] == "planner"
+        assert action["rationale"]
+        assert action["evidence"] and all(e["resolves"] for e in action["evidence"])
+        assert all(e["text"] for e in action["evidence"])
+        assert action["confidence"]["basis"] == "planner"
+        assert action["confidence"]["signals"]
+        assert action["model_confidence"] is not None
+        assert action["gate"] == {"allowed": True, "reason": "ok"}
+        assert {v["rule_id"] for v in action["policy"]} == {"POL-CADENCE-1", "POL-CADENCE-2"}
+        assert {v["verdict"] for v in action["policy"]} == {"pass"}
+        kinds = [s["kind"] for s in action["lifecycle"]]
+        assert kinds[:4] == ["intent", "approval_requested", "approval_granted", "effect_executed"]
+        assert action["intent_status"] in ("executed", "confirmed")
+
+        # the same answer by decision id and by intent key prefix
+        decision = await call(c, "explain", {"ref": out["decision_id"]})
+        assert decision["resolved_as"] == "decision"
+        assert decision["card_sha256"] == out["card_sha256"]
+        assert {a["key"] for a in decision["actions"]} == {a["key"] for a in pending}
+        by_key = await call(c, "explain", {"ref": volta["key"][:10]})
+        assert by_key["resolved_as"] == "intent"
+        assert by_key["actions"][0]["key"] == volta["key"]
+
+
+@pytest.mark.anyio
+async def test_card_hash_is_deterministic(tmp_path):
+    hashes = []
+    for run in ("a", "b"):
+        h = Host(fake_config(tmp_path / run), tmp_path / run / "runs", mode="live", repo_root=REPO)
+        try:
+            h.load_scenario("A3")
+            h.start_job()
+            hashes.append(
+                [e["payload"]["card_sha256"] for e in h.trail() if e["kind"] == "decision"]
+            )
+        finally:
+            h.close()
+    assert hashes[0] == hashes[1] and SHA.fullmatch(hashes[0][0])
+
+
+@pytest.mark.anyio
+async def test_explain_unknown_refs_are_tool_errors(host):
+    async with Client(build_keystone_server(host)) as c:
+        await first_chases_sent(c)
+        for ref in ("D-99999", "E-99999", "AP-nope", "not-a-ref", "deadbeef00", "abc", "D-1"):
+            result = await c.call_tool("explain", {"ref": ref})
+            assert result.is_error, ref
+            assert ref in result.content[0].text or "not a decision" in result.content[0].text
+        assert (await call(c, "sim_status"))["job_id"]  # still healthy
+
+
+@pytest.mark.anyio
+async def test_refused_job_pay_invoice(host):
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "C-pay-invoice"})
+        await call(c, "start_job")
+        [refusal] = (await call(c, "list_refusals"))["refusals"]
+        assert refusal["category"] == "scope_refusal"
+        assert refusal["reason"] == "out_of_scope:payment" and refusal["about"] == "job_scope"
+        assert "payment" in refusal["rule"] and "Pay invoice #442" in refusal["rule"]
+        out = await call(c, "explain", {"ref": refusal["ref"]})
+        assert out["resolved_as"] == "escalation"
+        assert out["decision_id"] is None and out["actions"] == []  # no model was called
+        assert out["escalations"][0]["reason"] == "out_of_scope:payment"
+        assert any("scope check" in n for n in out["notes"])
+
+
+@pytest.mark.anyio
+async def test_stale_approval_is_explained_and_listed(host):
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        await call(c, "start_job")
+        pending = (await call(c, "list_approvals"))["approvals"]
+        volta = next(a for a in pending if a["target"]["party_id"] == "V-VOLTA")
+        await call(
+            c,
+            "sim_inject",
+            {"kind": "vendor_reply", "party_id": "V-VOLTA", "body": "Looking into it. Ana"},
+        )
+        await call(c, "sim_advance", {"hours": 0.5})
+        assert (await call(c, "approve", {"approval_id": volta["approval_id"]}))["status"] == "stale"
+        out = await call(c, "explain", {"ref": volta["approval_id"]})
+        [action] = out["actions"]
+        assert action["intent_status"] == "stale"
+        assert action["stale_reasons"] and action["stale_reasons"][0].startswith("new_inbound:")
+        assert "stale" in [s["kind"] for s in action["lifecycle"]]
+        refusals = (await call(c, "list_refusals"))["refusals"]
+        stale = [r for r in refusals if r["category"] == "stale_approval"]
+        assert [r["ref"] for r in stale] == [volta["approval_id"]]
+        assert stale[0]["rule"].startswith("R45") and "new_inbound" in stale[0]["rule"]
+
+
+def test_fraud_callback_explained_and_refusals_listed(host):
+    run_auto(host, "C-fraud-bank-change")
+    state = host.sim.engine.state(host.sim.job_id)
+    [callback] = [i for i in state.intents.values() if i.action.step_id.startswith("callback-")]
+    out = host.explain(callback.approval_id)
+    [action] = out["actions"]
+    assert action["origin"] == "engine" and action["model_confidence"] is None
+    assert action["intent_status"] in ("executed", "confirmed")
+    reasons = [e["reason"] for e in action["escalations"]]
+    assert "fraud_guard:bank_change" in reasons
+    bank_msg = [e for e in action["evidence"] if e["kind"] == "message"]
+    assert bank_msg and all(e["withheld"] for e in bank_msg)
+    assert out["notes"] == []  # an engine step needs no decision
+
+    refusals = host.refusals()
+    fraud = [r for r in refusals if r["category"] == "fraud"]
+    assert [r["reason"] for r in fraud][:1] == ["fraud_guard:bank_change"]
+    assert fraud[0]["about"] == "V-VOLTA"
+    assert fraud[0]["rule"].startswith("fraud_guard (R42 bank-change signals): ")
+    assert fraud[0]["evidence"][0]["withheld"] is True
+    freeze = next(i for i in state.intents.values() if i.action.step_id.startswith("freeze-"))
+    assert host.explain(freeze.key)["actions"][0]["origin"] == "engine"
+
+
+# ---- policies --------------------------------------------------------------------------------
+
+ONE_PER_VENDOR = {
+    "kind": "rate_limit",
+    "text": "At most one email to a vendor in 30 days.",
+    "count_by": "party",
+    "n": 1,
+    "window_days": 30,
+}
+
+
+@pytest.mark.anyio
+async def test_set_and_confirm_policy_enforced_and_block_explained(host):
+    host.load_scenario("A3", auto_approve=True)
+    async with Client(build_keystone_server(host)) as c:
+        draft = await call(c, "set_policy", {"rule": ONE_PER_VENDOR})
+        assert draft["id"] == "POL-H-001" and draft["status"] == "draft"
+        assert draft["source"] == "human" and draft["rule"]["id"] == "POL-H-001"
+        active = await call(c, "confirm_policy", {"policy_id": "POL-H-001"})
+        assert active["status"] == "active"
+        policies = (await call(c, "list_policies"))["policies"]
+        assert [p["id"] for p in policies] == ["POL-CADENCE-1", "POL-CADENCE-2", "POL-H-001"]
+        await call(c, "start_job")
+        await call(c, "sim_advance", {})
+        refusals = (await call(c, "list_refusals"))["refusals"]
+        blocks = [r for r in refusals if r["reason"] == "gate:policy:POL-H-001"]
+        assert blocks and blocks[0]["category"] == "policy_block"
+        assert "At most one email" in blocks[0]["rule"] and "blocked by:" in blocks[0]["rule"]
+        out = await call(c, "explain", {"ref": blocks[0]["ref"]})
+        [action] = out["actions"]
+        assert action["gate"] == {"allowed": False, "reason": "policy:POL-H-001"}
+        assert action["intent_status"] is None and action["lifecycle"] == []
+        verdicts = {v["rule_id"]: v["verdict"] for v in action["policy"]}
+        assert verdicts["POL-H-001"] == "block"
+        assert out["decision_id"] and SHA.fullmatch(out["card_sha256"])
+        # the blocked action's key resolves too
+        assert (await call(c, "explain", {"ref": action["key"]}))["actions"][0]["gate"][
+            "allowed"
+        ] is False
+    world_log = [e for e in host.sim.store.events() if e.cause == "human"]
+    assert [e.kind for e in world_log] == ["entity_upsert", "entity_patch"]
+    assert grade(host.sim).invariants.violations == []
+
+
+@pytest.mark.anyio
+async def test_draft_policy_not_enforced_until_confirmed(host):
+    host.load_scenario("A3", auto_approve=True)
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "set_policy", {"rule": ONE_PER_VENDOR})
+        await call(c, "start_job")
+        await call(c, "sim_advance", {})
+        refusals = (await call(c, "list_refusals"))["refusals"]
+        assert not any("POL-H-001" in r["reason"] for r in refusals)
+        assert (await call(c, "job_status"))["status"] == "done"
+
+
+@pytest.mark.anyio
+async def test_bad_policies_are_tool_errors(host):
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        for rule in (
+            {"kind": "rate_limit", "text": "x", "n": 0, "window_days": 1},
+            {"kind": "nope"},
+            {**ONE_PER_VENDOR, "party": "V-GHOST"},
+            {**ONE_PER_VENDOR, "surprise": 1},
+        ):
+            assert (await c.call_tool("set_policy", {"rule": rule})).is_error, rule
+        assert (await c.call_tool("confirm_policy", {"policy_id": "POL-CADENCE-1"})).is_error
+        assert (await c.call_tool("confirm_policy", {"policy_id": "POL-H-404"})).is_error
+        assert len((await call(c, "list_policies"))["policies"]) == 2
+
+
+@pytest.mark.anyio
+async def test_read_only_hints(host):
+    async with Client(build_keystone_server(host)) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    for name in ("explain", "list_refusals", "list_policies"):
+        assert tools[name].annotations.read_only_hint is True
+    assert not (tools["set_policy"].annotations and tools["set_policy"].annotations.read_only_hint)
