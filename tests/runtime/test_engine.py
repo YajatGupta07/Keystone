@@ -2893,3 +2893,30 @@ def test_planner_email_to_vendor_naming_no_item_is_blocked(tmp_path):
     result = env.engine.wake(job, "start")
     assert result.awaiting == []
     assert [e.reason for e in env.engine.state(job).escalations] == ["gate:no_items"]
+
+
+def test_chase_that_names_items_only_in_about_gets_them_in_the_body(tmp_path):
+    """Live-run fix: gpt-oss wrote ids only in `about`; vendors never learned the item."""
+
+    def vague(card):
+        out = chase_late(card)
+        out["actions"] = [
+            {
+                **a,
+                "args": {
+                    **a["args"],
+                    "subject": "Request for promised date",
+                    "body": "Hi, any update?",
+                },
+            }
+            for a in out["actions"]
+        ]
+        return out
+
+    env = Env(tmp_path, planner(vague))
+    job = env.engine.start_job(GOAL)
+    for aid in env.engine.wake(job, "start").awaiting:
+        env.engine.approve(aid)
+    for m in env.outbound():
+        assert "Regarding submittal(s): S-" in m.body
+        assert all(i in m.body for i in m.about)

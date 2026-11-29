@@ -1936,6 +1936,23 @@ class Engine:
         )
         return risk
 
+    @staticmethod
+    def _name_items(action: Action) -> Action:
+        """A chase must say which submittals it is about: a vendor only reads the subject
+        and body, never ``about``. Real models write ids only in ``about`` (first live run
+        of every scenario), so append one line naming any id the text leaves out. The
+        idempotency key ignores the body, so a replayed action keeps its key."""
+        if action.type != "send_email":
+            return action
+        about = action.args.get("about") or []
+        text = f"{action.args.get('subject', '')}\n{action.args.get('body', '')}"
+        missing = [i for i in about if isinstance(i, str) and i not in text]
+        if not missing:
+            return action
+        body = action.args.get("body", "").rstrip()
+        body = f"{body}\n\nRegarding submittal(s): {', '.join(missing)}"
+        return action.model_copy(update={"args": {**action.args, "body": body}})
+
     def _submit_proposed(self, ctx: _Wake, action: Action) -> None:
         """Submit a planner-proposed action. The planner may only write a submittal's notes;
         statuses and dates are engine-owned, set only from verified facts. Engine step ids
@@ -1948,6 +1965,7 @@ class Engine:
             self._block(ctx, action, "engine_owned_field")
             return
         action = self._rekey_stale(ctx.job_id, action)
+        action = self._name_items(action)
         withheld = self._withheld(ctx.job_id)
         if any(e.kind == "message" and e.id in withheld for e in action.evidence):
             # R42: nothing from a bank-change request (or a frozen sender) is persisted

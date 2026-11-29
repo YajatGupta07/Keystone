@@ -442,7 +442,8 @@ def test_about_only_chase_is_recorded_and_counted(tmp_path, store):
     (record,) = engine.state(ja).intents.values()
     engine.approve(record.approval_id)
     (msg,) = [m for m in world.mail_search() if m.from_party == AGENT_ID]
-    assert msg.about == [SID] and SID not in f"{msg.subject} {msg.body}"
+    assert msg.about == [SID] and SID not in msg.subject
+    assert f"Regarding submittal(s): {SID}" in msg.body  # the engine names the item
     # another job, later the same day: blocked by POL-CADENCE-2 through the message's about
     other = Gate().check(chase(step="chase-b"), JobState(job_id="J-other"), world)
     assert other.reason == "policy:POL-CADENCE-2"
