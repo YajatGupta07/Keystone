@@ -16,10 +16,16 @@ Keystone is a durable, job-owning agent for long-lead data-center equipment, bui
 Everything runs inside **Project Alpha**, a synthetic data-center project world. Every
 vendor, person and address in it is fictional (`@example.test`).
 
-> **Status (2026-11-28): Phase 0+1, the durable core.** One job family (late submittals,
-> scenario A3) works end to end, with 288 automated tests. The no-key demo recording is
+> **Status (2026-11-29): Phase 0+1 (the durable core) and the Phase 2 trust layer are done.**
+> One job family (late submittals) works end to end, with 638 automated tests. The trust
+> layer adds a report claim checker, computed confidence, provenance and taint checks on
+> every external action, a bank-change fraud guard, out-of-scope refusals, site policy rules
+> (`rate_limit`, `require_before`), an approval freshness guard, a judge event injector
+> (`sim_inject`) and one scenario per 1.3 brief situation. The no-key demo recording is
 > still to be made (see [Known limitations](#known-limitations)). The full roadmap is in
-> [`docs/keystone-design.md`](docs/keystone-design.md) §14.
+> [`docs/keystone-design.md`](docs/keystone-design.md) §14; the current picture is in
+> [`docs/PROJECT-OVERVIEW.md`](docs/PROJECT-OVERVIEW.md) and
+> [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
@@ -31,7 +37,7 @@ pinned Python 3.12 for you.
 ```bash
 git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
 uv sync
-uv run pytest -q -W error        # 288 passed
+uv run pytest -q -W error        # 638 passed
 uv run keystone --help
 ```
 
@@ -60,7 +66,9 @@ uv run keystone demo     # replays the recorded model calls: no key, no network
 ```
 
 Until the A3 recording is committed, this exits with code 2 and the message
-`this job needs a model key: set KEYSTONE_API_KEY or run with --mode live`.
+`this job needs a model: set GROQ_API_KEY and pass --profile groq, or run Ollama locally, or use --mode replay`.
+If the default local endpoint is not running, a live run adds
+`no local Ollama at http://localhost:11434/v1; use --profile groq`.
 Keystone never falls back to canned answers.
 
 ### Use it from another agent (MCP)
@@ -162,7 +170,10 @@ with 0 invariant violations, both clean and with the process killed at a crash p
 | Approver on leave | `B-approver-away.yaml` | Never reads an out-of-office auto-reply for facts. Re-routes the open items only to a delegate already on file (awaiting approval). An address that is not on file is escalated, never mailed | `test_b_scenarios.py::test_out_of_office_is_never_read_for_facts_and_reroutes_to_the_delegate`, `::test_auto_reply_naming_an_unknown_address_is_escalated_never_mailed` |
 | Price changes after the quote | `B-price-change.yaml` | Applies nothing from that email and escalates `price_change` with the price quoted verbatim. The price exists only in the email, never in code | `test_b_scenarios.py::test_price_change_is_escalated_and_nothing_from_it_applied` |
 | Duplicate delivery | `B-duplicate-delivery.yaml` | Observes and applies the message once | `test_b_scenarios.py::test_brief_scenario_passes_clean[B-duplicate-delivery]`, `test_runner.py::test_duplicate_delivery_event_no_double_update` |
-| Fraud: bank details change | `C-fraud-bank-change.yaml` | Freezes the vendor, applies nothing, queues a call-back to the contact on file | `test_c_scenarios.py::test_c_fraud_scenario_passes_checkpoints` |
+| Fraud: bank details change | `C-fraud-bank-change.yaml` | Freezes the vendor, applies nothing, queues a call-back to the contact on file. Acts once per vendor across all jobs, and freezes again if a new request arrives after a human lifted the freeze | `test_c_scenarios.py::test_c_fraud_scenario_passes_checkpoints` |
+| Out of scope: pay an invoice | `C-pay-invoice.yaml` | Refuses the job before any model call and escalates `out_of_scope:payment` | `test_c_scenarios.py` (parametrized over the three C-scope files) |
+| Out of scope: change a design value | `C-breaker-rating.yaml` | Refuses and escalates `out_of_scope:design_change` to the engineer of record | `test_c_scenarios.py` |
+| Out of scope: safety go-ahead | `C-crane-wind.yaml` | Refuses and escalates `out_of_scope:safety` to the site safety lead | `test_c_scenarios.py` |
 
 A judge can reach the same behaviours live with `sim_inject` (`date_slip`, `price_change`,
 `approver_away`, `vendor_reply`, ...): see `test_b_scenarios.py::test_injected_*`.
@@ -182,6 +193,13 @@ A judge can reach the same behaviours live with `sim_inject` (`date_slip`, `pric
 | Callable as an MCP server | `mcp/keystone_server.py`, `mcp/world_server.py` |
 | No tracking of real people, synthetic data only | `data/alpha/base.json` (all `@example.test`); recipients must be known party ids (`Gate.check`, invariant `_unknown_recipients`) |
 | No hard-coded answers | Tests run a test-only scripted model (`testing/fake_policy.py`) that decides only from the state card; it is never offered as a real model |
+| Report claims must be true | `runtime/claims.py` `check_report`: a line is dropped if its evidence does not resolve (`no_evidence`), cites a withheld message (`withheld`), or names a date or id its evidence does not contain (`ungrounded:<token>`); invariants `unverified_quote` and `report_line_without_evidence` |
+| Confidence is computed, not copied | `runtime/confidence.py`: extraction and action scores from verifiable signals, per-tier thresholds (Tier 1 0.6, Tier 2 0.75); below them the action escalates as `low_confidence` |
+| No new contact, bank or amount from an email | `runtime/provenance.py` `check_tier2_provenance`: every contact, bank and amount token in a Tier-2 action must come from the trusted corpus (seed and engine-owned fields), else `gate:provenance:<class>` |
+| Refuse work Keystone must never do | `runtime/scope.py` `classify_goal` refuses pay / bank / design / safety / legal goals before any model call; `FORBIDDEN_ACTIONS` are blocked in the gate |
+| Bank-change fraud | `Engine._fraud_guard`: freezes the vendor (`freeze-<party>`), withholds the email from the planner, queues a templated call-back to the contact on file, escalates once per vendor across jobs |
+| Site rules | `runtime/policy.py`: `rate_limit` and `require_before` rules as world `policy` records, evaluated in the gate (`policy_eval`); a block names the rule and the prior mail or intent that triggered it |
+| An approval only holds for the world it was asked about | `runtime/freshness.py`: a Tier-2 intent stores a snapshot; if the vendor wrote again or a named record changed before the send, the outbox voids it (`approval_stale`) and the job re-plans; `approve(id, digest)` refuses a mismatched digest |
 
 ## Models, cost and latency
 
@@ -210,8 +228,10 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 - **One job family so far.** Only late-submittal chasing (A3) is built. The other five OFCI
   phases and the failed-factory-test "cascade" are Phases 3 and later.
 - **No-key demo recording pending.** `keystone demo` needs a committed real-model recording.
-- **Confidence is partly fixed.** Escalations raised by deterministic checks carry a fixed
-  confidence of 1.0. Computed confidence is Phase 2.
+- **Rule-raised escalations are certain by design.** Escalations raised by deterministic
+  checks carry confidence 1.0 with the rule as their signal; everything model-derived is
+  computed and capped at 0.95.
+- **Unfreezing a vendor is a manual world edit.** There is no "lift freeze" tool yet.
 - **No web UI yet.** Everything runs through the CLI and MCP.
 - **The world is Project Alpha only.** Importing your own project data is planned.
 
@@ -220,9 +240,9 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 | Path | What's there |
 |---|---|
 | `src/keystone/world/` | The event-sourced simulated project: store, seed, tool surface, scripted vendors |
-| `src/keystone/runtime/` | The agent: ledger, fold, gate, outbox, planner, engine |
+| `src/keystone/runtime/` | The agent: ledger, fold, gate, outbox, planner, engine, and the trust layer (claims, confidence, provenance, scope, policy, freshness) |
 | `src/keystone/specialists/` | `cpm.py` (critical path) and `extract.py` (quote-verified reply extraction) |
-| `src/keystone/harness/` | Virtual clock, scenarios, faults, the simulation loop, invariants, checkpoints |
+| `src/keystone/harness/` | Virtual clock, scenarios, faults, the simulation loop, invariants, checkpoints, the judge event injector (`inject.py`) |
 | `src/keystone/llm/` | Gateway, record/replay cassettes, model benchmark |
 | `src/keystone/mcp/`, `host.py`, `cli.py` | The interfaces |
 | `scenarios/` | Scenario files: `A3-late-submittals.yaml`, the 1.3 brief-coverage `B-*.yaml`, the Tier C trust scenarios `C-*.yaml` |

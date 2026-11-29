@@ -5,7 +5,8 @@ Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, 
 - **Spec (binding):** `docs/keystone-design.md`
 - **Current plan:** `docs/superpowers/plans/`
 - **Research:** `docs/research/`, including `improvement-backlog.md`
-- **Build ledger** (rulings R1–R33 plus progress; resume from here): `.superpowers/sdd/<plan>/progress.md`
+- **Build ledger** (rulings R1–R46+ plus progress and review fixes; resume from here): `docs/handoff/build-ledger.md`
+- **Current picture:** `docs/PROJECT-OVERVIEW.md` and `docs/ARCHITECTURE.md`
 
 ## Commands
 - Run tests: `uv run pytest -q -W error`. Always use uv. The project pins Python 3.12; never use the system Python 3.15.
@@ -23,13 +24,21 @@ Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, 
   - `gate.py`: reversibility tiers.
   - `outbox.py`: exactly-once intent → approval → execute → confirm, plus reconcile.
   - `planner.py` + `prompts/`: state card and decide.
-  - `engine.py`: the wake loop.
+  - `engine.py`: the wake loop, plus the fraud guard and the 1.3 brief cases.
+  - Trust layer (Phase 2):
+    - `claims.py`: evidence resolution and the report claim check.
+    - `confidence.py`: computed confidence and per-tier thresholds.
+    - `provenance.py`: taint checks on Tier-2 actions; bank-change, auto-reply and price signals.
+    - `scope.py`: out-of-scope goal refusal and forbidden action types.
+    - `policy.py`: site rules (`rate_limit`, `require_before`) evaluated in the gate.
+    - `freshness.py`: the approval freshness guard (`approval_stale`).
 - `src/keystone/specialists/`:
   - `cpm.py`: deterministic schedule risk.
   - `extract.py`: quarantined reply extractor with quote verification.
 - `src/keystone/harness/`:
   - `clock.py`, `scenario.py`, `faults.py`
   - `simulation.py`: the one shared loop.
+  - `inject.py`: the judge event injector behind MCP `sim_inject`.
   - `runner.py`, `invariants.py`, `checkpoints.py`
 - `src/keystone/llm/`: the gateway (schema-validated JSON, repair loop, record/replay cassettes).
 - `src/keystone/mcp/`, `host.py`, `cli.py`: the interfaces.
@@ -49,5 +58,5 @@ Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, 
 ## How we work
 - The workflow is subagent-driven: one implementer per task, an independent reviewer, fix rounds, and every ruling logged in the ledger. Strong reviewers have repeatedly found real bugs, so don't skip review.
 - Yajat must be able to explain every part at the Mumbai finale. Keep the walkthroughs in `docs/walkthroughs/` up to date.
-- Work on branch `phase-0-1-durable-core`. Commit after each green task.
+- Work on branch `rishit` (never commit to `main`). Commit after each green task.
 - LLM runtime: there is no paid budget. The default online setup is the Groq free tier (key in `GROQ_API_KEY`, set by Yajat; never ask for it in chat). Don't download large local models without asking.

@@ -1,5 +1,19 @@
 # Keystone: complete handoff (read this first)
 
+> **Status 2026-11-29 (read this first, then the up-to-date docs).** This file below is the
+> 2026-11-28 Phase 0+1 handoff and is kept as history. The current picture is in
+> [`docs/PROJECT-OVERVIEW.md`](PROJECT-OVERVIEW.md) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md);
+> every ruling (R1–R46 plus review fixes) is in [`docs/handoff/build-ledger.md`](handoff/build-ledger.md).
+>
+> - Branch `rishit`. **638 tests pass** (`uv run pytest -q -W error`), ruff clean.
+> - Done: Phase 0+1 (durable core) and the Phase 2 trust layer: claim checker (R39), computed
+>   confidence (R40), provenance and taint (R41), bank-change fraud guard (R42, now once per
+>   vendor across jobs and re-freezing after an unfreeze), out-of-scope refusals (R43), site
+>   policy rules (R44), approval freshness guard (R45), judge event injector `sim_inject` and
+>   one scenario per 1.3 brief situation (R46): A3, the seven `B-*` and four `C-*` scenarios,
+>   all clean and under crash.
+> - Still open: the Groq recording (needs `GROQ_API_KEY`) so `keystone demo` works with no key.
+
 > **For the Claude reading this:** you are continuing work that another Claude Code session started with Yajat Gupta. This document is the full context: the goal, every decision and why, what's built, how it's verified, what went wrong and how it was fixed, and exactly what to do next.
 >
 > Read, in this order:
