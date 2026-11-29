@@ -137,7 +137,9 @@ _MONTHS["sept"] = 9
 _MONTHS["setiembre"] = 9  # accepted Spanish variant
 
 _MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
-_DAY_FIRST = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:de\s+)?({_MONTH_ALT})\b", re.IGNORECASE)
+_DAY_FIRST = re.compile(
+    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:de\s+)?({_MONTH_ALT})\b", re.IGNORECASE
+)
 _MONTH_FIRST = re.compile(rf"\b({_MONTH_ALT})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", re.IGNORECASE)
 _SLASH = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
 _ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
@@ -399,7 +401,11 @@ def build_extract_messages(msg: Message, known_submittal_ids: list[str]) -> list
         "body": msg.body,
         "known_submittal_ids": known_submittal_ids,
     }
-    user = "<<<UNTRUSTED_MESSAGE\n" + json.dumps(payload, ensure_ascii=False) + "\nUNTRUSTED_MESSAGE>>>"
+    user = (
+        "<<<UNTRUSTED_MESSAGE\n"
+        + json.dumps(payload, ensure_ascii=False)
+        + "\nUNTRUSTED_MESSAGE>>>"
+    )
     return [
         {"role": "system", "content": EXTRACTOR_PROMPT},
         {"role": "user", "content": user},

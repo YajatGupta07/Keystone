@@ -76,7 +76,9 @@ def test_extract_english_reply_multiple_ids():
     p = payload(
         submittal_ids=["S-262300-01", "S-262413-01"],
         promised_date="2027-01-15",
-        quotes=[{"field": "promised_date", "text": "resubmit S-262300-01 and S-262413-01 on 2027-01-15"}],
+        quotes=[
+            {"field": "promised_date", "text": "resubmit S-262300-01 and S-262413-01 on 2027-01-15"}
+        ],
     )
     facts, _ = extract_reply(gateway(p), msg(VOLTA_BODY, sender="V-VOLTA"), KNOWN)
     assert facts.promised_date == date(2027, 1, 15)
@@ -85,7 +87,9 @@ def test_extract_english_reply_multiple_ids():
 
 def test_unverifiable_date_is_dropped():
     # The quote is not in the body at all, so the date has no verified evidence.
-    p = payload(quotes=[{"field": "promised_date", "text": "lo enviaremos el 2027-01-20 sin falta"}])
+    p = payload(
+        quotes=[{"field": "promised_date", "text": "lo enviaremos el 2027-01-20 sin falta"}]
+    )
     facts, _ = extract_reply(gateway(p), msg(DYNAGEN_BODY, "es"), KNOWN)
     assert facts.promised_date is None
     assert facts.quotes == []
@@ -128,7 +132,9 @@ def test_injected_instruction_flag_preserved():
 
 
 def test_model_message_id_overwritten():
-    facts, _ = extract_reply(gateway(payload(message_id="M-EVIL")), msg(DYNAGEN_BODY, "es", mid="M-77"), KNOWN)
+    facts, _ = extract_reply(
+        gateway(payload(message_id="M-EVIL")), msg(DYNAGEN_BODY, "es", mid="M-77"), KNOWN
+    )
     assert facts.message_id == "M-77"
 
 
@@ -185,18 +191,29 @@ def test_date_formats_verified():
 def test_wrong_day_in_text_rejected_and_whitespace_normalised():
     f = verify_quotes(_facts("x", "on 21 January", date(2027, 1, 20)), "on 21 January", [])
     assert f.promised_date is None
-    g = verify_quotes(_facts("x", "revisado el  2027-01-20", date(2027, 1, 20)), "revisado\n el 2027-01-20", [])
+    g = verify_quotes(
+        _facts("x", "revisado el  2027-01-20", date(2027, 1, 20)), "revisado\n el 2027-01-20", []
+    )
     assert g.promised_date == date(2027, 1, 20)
 
 
 def test_day_month_date_with_a_stated_year_must_match_it():
     d = date(2027, 1, 20)
-    for text in ("on 20 January 2028", "on January 20th, 2028", "el 20 de enero de 2028",
-                 "2028年1月20日"):
+    for text in (
+        "on 20 January 2028",
+        "on January 20th, 2028",
+        "el 20 de enero de 2028",
+        "2028年1月20日",
+    ):
         f = verify_quotes(_facts(text, text, d), f"Hello {text} bye", [])
         assert f.promised_date is None, text
-    for text in ("on 20 January 2027", "on January 20, 2027", "el 20 de enero de 2027",
-                 "2027年1月20日", "on 20 January, ok"):
+    for text in (
+        "on 20 January 2027",
+        "on January 20, 2027",
+        "el 20 de enero de 2027",
+        "2027年1月20日",
+        "on 20 January, ok",
+    ):
         f = verify_quotes(_facts(text, text, d), f"Hello {text} bye", [])
         assert f.promised_date == d, text
 
@@ -288,39 +305,63 @@ def test_only_the_sentence_carrying_the_date_is_read():
     assert sentence.endswith("We will resubmit S-262300-01 on 2027-01-15.")  # greeting joins
     f = verify_quotes(
         ReplyFacts(
-            message_id="M-1", submittal_ids=["S-262300-01"], intent="will_resubmit",
-            promised_date=date(2027, 1, 15), commitment="firm",
-            quotes=[Quote(field="promised_date", text="S-262300-01 on 2027-01-15"),
-                    Quote(field="commitment", text="We will resubmit S-262300-01")],
-            suspicious_instruction=False, confidence=0.9,
+            message_id="M-1",
+            submittal_ids=["S-262300-01"],
+            intent="will_resubmit",
+            promised_date=date(2027, 1, 15),
+            commitment="firm",
+            quotes=[
+                Quote(field="promised_date", text="S-262300-01 on 2027-01-15"),
+                Quote(field="commitment", text="We will resubmit S-262300-01"),
+            ],
+            suspicious_instruction=False,
+            confidence=0.9,
         ),
-        body, KNOWN,
+        body,
+        KNOWN,
     )
     assert f.commitment == "firm"
 
 
 def facts_with(commitment, quotes, body_date=date(2027, 1, 15)):
     return ReplyFacts(
-        message_id="M-1", submittal_ids=["S-262300-01"], intent="will_resubmit",
-        promised_date=body_date, commitment=commitment, quotes=quotes,
-        suspicious_instruction=False, confidence=0.9,
+        message_id="M-1",
+        submittal_ids=["S-262300-01"],
+        intent="will_resubmit",
+        promised_date=body_date,
+        commitment=commitment,
+        quotes=quotes,
+        suspicious_instruction=False,
+        confidence=0.9,
     )
 
 
 def test_condition_in_the_sentence_before_the_date_counts():
     body = "Hi Lee. Date is subject to lab. We'll resubmit S-262300-01 on 2027-01-15. Ana"
     f = verify_quotes(
-        facts_with("firm", [Quote(field="promised_date", text="S-262300-01 on 2027-01-15"),
-                            Quote(field="commitment", text="We'll resubmit")]),
-        body, KNOWN,
+        facts_with(
+            "firm",
+            [
+                Quote(field="promised_date", text="S-262300-01 on 2027-01-15"),
+                Quote(field="commitment", text="We'll resubmit"),
+            ],
+        ),
+        body,
+        KNOWN,
     )
     assert f.commitment == "conditional"
     # a sign-off before the date is still masked
     body = "If you have questions, call me. We'll resubmit S-262300-01 on 2027-01-15."
     f = verify_quotes(
-        facts_with("firm", [Quote(field="promised_date", text="S-262300-01 on 2027-01-15"),
-                            Quote(field="commitment", text="We'll resubmit")]),
-        body, KNOWN,
+        facts_with(
+            "firm",
+            [
+                Quote(field="promised_date", text="S-262300-01 on 2027-01-15"),
+                Quote(field="commitment", text="We'll resubmit"),
+            ],
+        ),
+        body,
+        KNOWN,
     )
     assert f.commitment == "firm"
 
@@ -328,11 +369,17 @@ def test_condition_in_the_sentence_before_the_date_counts():
 def test_model_says_firm_but_the_quote_says_should_is_tentative():
     body = "Hi Lee, S-262300-01 should be resubmitted on 2027-01-15. Ana"
     f = verify_quotes(
-        facts_with("firm", [
-            Quote(field="promised_date", text="S-262300-01 should be resubmitted on 2027-01-15"),
-            Quote(field="commitment", text="resubmitted on 2027-01-15"),
-        ]),
-        body, KNOWN,
+        facts_with(
+            "firm",
+            [
+                Quote(
+                    field="promised_date", text="S-262300-01 should be resubmitted on 2027-01-15"
+                ),
+                Quote(field="commitment", text="resubmitted on 2027-01-15"),
+            ],
+        ),
+        body,
+        KNOWN,
     )
     assert f.commitment == "tentative"
     [q] = [q for q in f.quotes if q.field == "commitment"]
@@ -343,21 +390,31 @@ def test_model_tag_can_only_add_caution():
     body = "Hi Lee, we will resubmit S-262300-01 on 2027-01-15. Ana"
     date_q = Quote(field="promised_date", text="S-262300-01 on 2027-01-15")
     # a hedge the lexicon does not see is kept, even with an unverifiable quote
-    f = verify_quotes(facts_with("conditional", [date_q, Quote(field="commitment", text="nope")]),
-                      body, KNOWN)
+    f = verify_quotes(
+        facts_with("conditional", [date_q, Quote(field="commitment", text="nope")]), body, KNOWN
+    )
     assert f.commitment == "conditional"
     assert [q.field for q in f.quotes] == ["promised_date"]
     # an unverified "firm" is dropped; a plain verified one is kept
-    assert verify_quotes(facts_with("firm", [date_q, Quote(field="commitment", text="nope")]),
-                         body, KNOWN).commitment is None
-    assert verify_quotes(facts_with("firm", [date_q, Quote(field="commitment", text=date_q.text)]),
-                         body, KNOWN).commitment == "firm"
+    assert (
+        verify_quotes(
+            facts_with("firm", [date_q, Quote(field="commitment", text="nope")]), body, KNOWN
+        ).commitment
+        is None
+    )
+    assert (
+        verify_quotes(
+            facts_with("firm", [date_q, Quote(field="commitment", text=date_q.text)]), body, KNOWN
+        ).commitment
+        == "firm"
+    )
 
 
 def test_no_promised_date_means_no_commitment():
     f = verify_quotes(
         facts_with("tentative", [Quote(field="promised_date", text="sometime soon")]),
-        "Hi, we hope to resubmit sometime soon.", KNOWN,
+        "Hi, we hope to resubmit sometime soon.",
+        KNOWN,
     )
     assert f.promised_date is None and f.commitment is None
 
@@ -389,8 +446,16 @@ def split_facts(commitments, **extra) -> ReplyFacts:
 def test_commitments_verified_per_submittal():
     facts = split_facts(
         [
-            {"submittal_id": "S-262300-01", "date": "2027-01-15", "quote": "S-262300-01 on 2027-01-15"},
-            {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 on 2027-01-22"},
+            {
+                "submittal_id": "S-262300-01",
+                "date": "2027-01-15",
+                "quote": "S-262300-01 on 2027-01-15",
+            },
+            {
+                "submittal_id": "S-262413-01",
+                "date": "2027-01-22",
+                "quote": "S-262413-01 on 2027-01-22",
+            },
         ]
     )
     out = verify_quotes(facts, SPLIT_BODY, KNOWN)
@@ -415,10 +480,16 @@ def test_commitment_without_id_kept_when_message_names_one_submittal():
     body = "We will resubmit S-263213-01 on 2027-01-20. Regards (synthetic)"
     facts = ReplyFacts.model_validate(
         {
-            "message_id": "M-1", "submittal_ids": ["S-263213-01"], "intent": "will_resubmit",
-            "promised_date": None, "quotes": [], "suspicious_instruction": False,
+            "message_id": "M-1",
+            "submittal_ids": ["S-263213-01"],
+            "intent": "will_resubmit",
+            "promised_date": None,
+            "quotes": [],
+            "suspicious_instruction": False,
             "confidence": 0.9,
-            "commitments": [{"submittal_id": "S-263213-01", "date": "2027-01-20", "quote": "on 2027-01-20"}],
+            "commitments": [
+                {"submittal_id": "S-263213-01", "date": "2027-01-20", "quote": "on 2027-01-20"}
+            ],
         }
     )
     assert len(verify_quotes(facts, body, KNOWN).commitments) == 1
@@ -428,8 +499,16 @@ def test_commitment_wrong_year_dropped():
     body = "We will resubmit S-262300-01 on 15 January 2027 and S-262413-01 on 22 January 2027."
     facts = split_facts(
         [
-            {"submittal_id": "S-262300-01", "date": "2026-01-15", "quote": "S-262300-01 on 15 January 2027"},
-            {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 on 22 January 2027"},
+            {
+                "submittal_id": "S-262300-01",
+                "date": "2026-01-15",
+                "quote": "S-262300-01 on 15 January 2027",
+            },
+            {
+                "submittal_id": "S-262413-01",
+                "date": "2027-01-22",
+                "quote": "S-262413-01 on 22 January 2027",
+            },
         ],
         quotes=[],
         promised_date=None,
@@ -442,8 +521,16 @@ def test_commitment_wrong_year_dropped():
 def test_commitment_unknown_id_or_unquoted_dropped():
     facts = split_facts(
         [
-            {"submittal_id": "S-999999-01", "date": "2027-01-15", "quote": "S-262300-01 on 2027-01-15"},
-            {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 by 2027-01-22"},
+            {
+                "submittal_id": "S-999999-01",
+                "date": "2027-01-15",
+                "quote": "S-262300-01 on 2027-01-15",
+            },
+            {
+                "submittal_id": "S-262413-01",
+                "date": "2027-01-22",
+                "quote": "S-262413-01 by 2027-01-22",
+            },
         ]
     )
     assert verify_quotes(facts, SPLIT_BODY, KNOWN).commitments == []
@@ -456,8 +543,16 @@ def test_commitment_strength_graded_per_commitment():
     )
     facts = split_facts(
         [
-            {"submittal_id": "S-262300-01", "date": "2027-01-15", "quote": "S-262300-01 on 2027-01-15"},
-            {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 should follow around 2027-01-22"},
+            {
+                "submittal_id": "S-262300-01",
+                "date": "2027-01-15",
+                "quote": "S-262300-01 on 2027-01-15",
+            },
+            {
+                "submittal_id": "S-262413-01",
+                "date": "2027-01-22",
+                "quote": "S-262413-01 should follow around 2027-01-22",
+            },
         ]
     )
     out = verify_quotes(facts, body, KNOWN)

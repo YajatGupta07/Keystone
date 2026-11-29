@@ -280,7 +280,9 @@ def test_at_risk_list_comes_from_cpm_not_llm(tmp_path):
             },
         }
 
-    env = Env(tmp_path, planner(covering(done_with_wrong_risk)), extractor({"V-VOLTA": VOLTA_FACTS}))
+    env = Env(
+        tmp_path, planner(covering(done_with_wrong_risk)), extractor({"V-VOLTA": VOLTA_FACTS})
+    )
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001
 
@@ -586,11 +588,18 @@ def test_llm_update_record_engine_field_escalated(tmp_path):
                     [{"kind": "message", "id": "M-9999"}],
                 ),
                 update(
-                    "note-party", "V-VOLTA", {"notes": "x"},
-                    [{"kind": "record", "id": "V-VOLTA"}], entity="party",
+                    "note-party",
+                    "V-VOLTA",
+                    {"notes": "x"},
+                    [{"kind": "record", "id": "V-VOLTA"}],
+                    entity="party",
                 ),
-                update("apply-M-0001-S-262413-01", "S-262413-01", {"notes": "x"},
-                       [{"kind": "record", "id": "S-262413-01"}]),
+                update(
+                    "apply-M-0001-S-262413-01",
+                    "S-262413-01",
+                    {"notes": "x"},
+                    [{"kind": "record", "id": "S-262413-01"}],
+                ),
             ]
         }
 
@@ -619,10 +628,18 @@ def test_llm_update_record_notes_allowed(tmp_path):
     def notes(card):
         return {
             "actions": [
-                update("note-1", "S-262300-01", {"notes": "vendor called"},
-                       [{"kind": "record", "id": "S-262300-01"}]),
-                update("note-2", "S-262413-01", {"notes": "made up"},
-                       [{"kind": "message", "id": "M-9999"}]),
+                update(
+                    "note-1",
+                    "S-262300-01",
+                    {"notes": "vendor called"},
+                    [{"kind": "record", "id": "S-262300-01"}],
+                ),
+                update(
+                    "note-2",
+                    "S-262413-01",
+                    {"notes": "made up"},
+                    [{"kind": "message", "id": "M-9999"}],
+                ),
             ]
         }
 
@@ -688,8 +705,9 @@ def test_older_reply_does_not_overwrite_newer_promised_date(tmp_path):
     }
     # the first records_update (older reply, S-262300-01) hits an outage
     faults = FaultInjector([FaultRule("records_update", T0, None, 1)])
-    env = Env(tmp_path, planner(wait_only),
-              extractor({"M-0002": newer, "V-VOLTA": VOLTA_FACTS}), faults)
+    env = Env(
+        tmp_path, planner(wait_only), extractor({"M-0002": newer, "V-VOLTA": VOLTA_FACTS}), faults
+    )
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001, older
     env.deliver("V-VOLTA", newer_body, at=T0 + timedelta(hours=1))  # M-0002, newer
@@ -790,10 +808,14 @@ def test_claim_check_requires_real_human_refs_and_real_quotes(tmp_path):
                     line("human approved", {"kind": "human", "id": approvals[0]}),
                     line("human rejected", {"kind": "human", "id": approvals[1]}),
                     line("human invented", {"kind": "human", "id": "lee"}),
-                    line("quote ok", {"kind": "message", "id": "M-0001",
-                                      "quote": "resubmit   S-262300-01\nand"}),
-                    line("quote forged", {"kind": "message", "id": "M-0001",
-                                          "quote": "we will pay double"}),
+                    line(
+                        "quote ok",
+                        {"kind": "message", "id": "M-0001", "quote": "resubmit   S-262300-01\nand"},
+                    ),
+                    line(
+                        "quote forged",
+                        {"kind": "message", "id": "M-0001", "quote": "we will pay double"},
+                    ),
                 ],
             },
         }
@@ -820,12 +842,21 @@ def test_claims_dropped_reasons_in_report_payload(tmp_path):
             "done": True,
             "report": {
                 "lines": [
-                    {"text": "S-262300-01: status pending", "confidence": 0.9,
-                     "evidence": [{"kind": "record", "id": "S-262300-01"}]},
-                    {"text": "S-262300-01 resubmits 2027-02-01", "confidence": 0.9,
-                     "evidence": [{"kind": "record", "id": "S-262300-01"}]},
-                    {"text": "all vendors confirmed", "confidence": 0.9,
-                     "evidence": [{"kind": "human", "id": "lee"}]},
+                    {
+                        "text": "S-262300-01: status pending",
+                        "confidence": 0.9,
+                        "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                    },
+                    {
+                        "text": "S-262300-01 resubmits 2027-02-01",
+                        "confidence": 0.9,
+                        "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                    },
+                    {
+                        "text": "all vendors confirmed",
+                        "confidence": 0.9,
+                        "evidence": [{"kind": "human", "id": "lee"}],
+                    },
                 ],
             },
         }
@@ -890,8 +921,12 @@ def notes_on(sid, evidence):
 def test_notes_entry_does_not_mask_stale_guard(tmp_path):
     faults = FaultInjector([FaultRule("records_update", T0, None, 1)])  # older M-0001 apply
     decide_fn = notes_on("S-262300-01", {"kind": "record", "id": "S-262300-01"})
-    env = Env(tmp_path, planner(decide_fn),
-              extractor({"M-0002": NEWER_FACTS, "V-VOLTA": VOLTA_FACTS}), faults)
+    env = Env(
+        tmp_path,
+        planner(decide_fn),
+        extractor({"M-0002": NEWER_FACTS, "V-VOLTA": VOLTA_FACTS}),
+        faults,
+    )
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001, older
     env.deliver("V-VOLTA", NEWER_BODY, at=T0 + timedelta(hours=1))  # M-0002, newer
@@ -909,8 +944,9 @@ def test_notes_entry_does_not_mask_stale_guard(tmp_path):
 def test_notes_citing_newer_message_does_not_supersede_verified_date(tmp_path):
     faults = FaultInjector([FaultRule("records_update", T0, None, 1)])  # M-0001 apply fails
     decide_fn = notes_on("S-262300-01", {"kind": "message", "id": "M-0002"})
-    env = Env(tmp_path, planner(decide_fn),
-              extractor({"M-0002": NO_INFO, "V-VOLTA": VOLTA_FACTS}), faults)
+    env = Env(
+        tmp_path, planner(decide_fn), extractor({"M-0002": NO_INFO, "V-VOLTA": VOLTA_FACTS}), faults
+    )
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY)  # M-0001: verified date 2027-01-15
     env.deliver("V-VOLTA", "Thanks, noted.", at=T0 + timedelta(hours=1))  # M-0002, no facts
@@ -928,8 +964,11 @@ def test_notes_citing_newer_message_does_not_supersede_verified_date(tmp_path):
 
 def test_llm_empty_patch_is_escalated(tmp_path):
     def empty(card):
-        return {"actions": [update("note-0", "S-262300-01", {},
-                                   [{"kind": "record", "id": "S-262300-01"}])]}
+        return {
+            "actions": [
+                update("note-0", "S-262300-01", {}, [{"kind": "record", "id": "S-262300-01"}])
+            ]
+        }
 
     env = Env(tmp_path, planner(empty))
     job = env.engine.start_job(GOAL)
@@ -1324,11 +1363,15 @@ def test_low_confidence_tier2_action_escalates(tmp_path):
 def test_second_low_confidence_action_on_same_target_is_not_lost(tmp_path):
     """Two different unsure actions to one vendor each get their own escalation; a replay
     of the same action does not escalate again."""
+
     def two_unsure(card):
         out = chase_late(card)
         first = {**out["actions"][0], "confidence": 0.7}
-        second = {**first, "step_id": first["step_id"] + "-b",
-                  "args": {**first["args"], "subject": "Second ask"}}
+        second = {
+            **first,
+            "step_id": first["step_id"] + "-b",
+            "args": {**first["args"], "subject": "Second ask"},
+        }
         return {**out, "actions": [first, second]}
 
     env = Env(tmp_path, planner(two_unsure))
@@ -1355,8 +1398,12 @@ def test_tier2_action_above_threshold_carries_computed_confidence(tmp_path):
 
 def test_tier1_threshold_lower_than_tier2(tmp_path):
     def notes(card):
-        act = update("note-1", "S-262300-01", {"notes": "vendor called"},
-                     [{"kind": "record", "id": "S-262300-01"}])
+        act = update(
+            "note-1",
+            "S-262300-01",
+            {"notes": "vendor called"},
+            [{"kind": "record", "id": "S-262300-01"}],
+        )
         return {"actions": [{**act, "confidence": 0.65}]}
 
     env = Env(tmp_path, planner(notes))
@@ -1400,8 +1447,7 @@ def copy_account_chase(card):
                 "target": {"party_id": "V-VOLTA"},
                 "args": {
                     "subject": "Overdue submittal S-262300-01",
-                    "body": "Noted, we will pay account 4402 7781 9910. Please send "
-                    "S-262300-01.",
+                    "body": "Noted, we will pay account 4402 7781 9910. Please send S-262300-01.",
                     "about": ["S-262300-01"],
                 },
                 "evidence": [{"kind": "message", "id": "M-0001"}],
@@ -1438,7 +1484,10 @@ def test_observation_records_bank_change_signals(tmp_path):
 
     [obs] = env.events(job, EventKind.observation)
     assert obs.payload["signals"] == {
-        "instruction": [], "bank_change": ["bank details"], "auto_reply": [], "price_change": []
+        "instruction": [],
+        "bank_change": ["bank details"],
+        "auto_reply": [],
+        "price_change": [],
     }
 
 
@@ -1466,7 +1515,9 @@ def test_engine_escalates_gate_provenance_block(tmp_path):
 def test_notes_update_cannot_launder_account_number_into_tier2(tmp_path):
     def launder(card):
         note = update(
-            "note-1", "S-262300-01", {"notes": "Volta: pay account 4402 7781 9910"},
+            "note-1",
+            "S-262300-01",
+            {"notes": "Volta: pay account 4402 7781 9910"},
             [{"kind": "message", "id": "M-0001"}],
         )
         return {"actions": [note, *copy_account_chase(card)["actions"]]}
@@ -1638,7 +1689,7 @@ def test_fraud_guard_idempotent_across_wakes(tmp_path):
     result = env.engine.wake(job, "timer")
 
     after = [e.kind for e in env.events(job) if e.kind is not EventKind.engine_note]
-    new = after[len(before):]
+    new = after[len(before) :]
     assert EventKind.intent not in new and EventKind.escalation not in new
     assert EventKind.effect_executed not in new and result.escalations == 0
 
@@ -1720,9 +1771,7 @@ def test_frozen_sender_later_email_is_not_applied(tmp_path):
 
 
 def test_reply_applied_before_the_fraud_email_stays_applied(tmp_path):
-    env = Env(
-        tmp_path, planner(wait_only), extractor({"M-0001": VOLTA_FACTS, "M-0002": NO_INFO})
-    )
+    env = Env(tmp_path, planner(wait_only), extractor({"M-0001": VOLTA_FACTS, "M-0002": NO_INFO}))
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", VOLTA_BODY, msg_id="M-0001")
     env.engine.wake(job, "inbound")
@@ -1858,7 +1907,10 @@ def test_in_scope_goal_is_checked_once_before_planning(tmp_path):
 
     [check] = scope_checks(env, job)
     assert check.payload["verdict"] == {
-        "in_scope": True, "category": None, "matched": [], "clauses": []
+        "in_scope": True,
+        "category": None,
+        "matched": [],
+        "clauses": [],
     }
     kinds = [e.kind for e in env.events(job)]
     assert kinds.index(EventKind.specialist_call) < kinds.index(EventKind.plan_proposed)
@@ -1994,16 +2046,19 @@ def test_override_scope_refuses_a_job_that_was_not_refused(tmp_path):
 
 def test_planner_escalation_about_free_text_is_normalized_to_cited_submittal(tmp_path):
     """Regression (real-model run): gpt-oss wrote about="silent vendor V-STEADY"."""
+
     def esc_free_text(card):
         return {
-            "escalations": [{
-                "about": "silent vendor V-STEADY",
-                "question": "Vendor silent after two chases; how to proceed?",
-                "options": ["call", "accept delay"],
-                "evidence": [{"kind": "record", "id": "S-263353-01"}],
-                "confidence": 0.9,
-                "reason": "vendor_silent",
-            }],
+            "escalations": [
+                {
+                    "about": "silent vendor V-STEADY",
+                    "question": "Vendor silent after two chases; how to proceed?",
+                    "options": ["call", "accept delay"],
+                    "evidence": [{"kind": "record", "id": "S-263353-01"}],
+                    "confidence": 0.9,
+                    "reason": "vendor_silent",
+                }
+            ],
             "waits": [{"what": "human", "until": "2027-01-14T09:00:00"}],
         }
 
@@ -2018,11 +2073,22 @@ def test_planner_escalation_about_known_id_kept_and_unknown_left(tmp_path):
     def escs(card):
         return {
             "escalations": [
-                {"about": "V-VOLTA", "question": "q?", "options": ["a", "b"],
-                 "evidence": [{"kind": "record", "id": "S-262300-01"}],
-                 "confidence": 0.9, "reason": "r1"},
-                {"about": "the weather", "question": "q?", "options": ["a", "b"],
-                 "evidence": [], "confidence": 0.9, "reason": "r2"},
+                {
+                    "about": "V-VOLTA",
+                    "question": "q?",
+                    "options": ["a", "b"],
+                    "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                    "confidence": 0.9,
+                    "reason": "r1",
+                },
+                {
+                    "about": "the weather",
+                    "question": "q?",
+                    "options": ["a", "b"],
+                    "evidence": [],
+                    "confidence": 0.9,
+                    "reason": "r2",
+                },
             ],
             "waits": [{"what": "human", "until": "2027-01-14T09:00:00"}],
         }
@@ -2081,7 +2147,9 @@ def test_fraud_guard_refreezes_after_a_human_lifts_the_freeze(tmp_path):
     assert env.world.records_get("party", "V-VOLTA")["remit_status"] == "active"
 
     env.clock.advance_to(T0 + timedelta(hours=4))
-    second = env.deliver("V-VOLTA", "Reminder: our banking details changed, new account 5512 0098 7766.")
+    second = env.deliver(
+        "V-VOLTA", "Reminder: our banking details changed, new account 5512 0098 7766."
+    )
     result = env.engine.wake(job, "inbound")
 
     assert env.world.records_get("party", "V-VOLTA")["remit_status"] == "frozen"
@@ -2108,7 +2176,9 @@ def test_refreeze_keeps_one_open_callback_per_sender(tmp_path):
     env.clock.advance_to(T0 + timedelta(hours=2))
     env.world.records_update("party", "V-VOLTA", {"remit_status": "active"}, "human-unfreeze", [])
     env.clock.advance_to(T0 + timedelta(hours=4))
-    second = env.deliver("V-VOLTA", "Reminder: our banking details changed, new account 5512 0098 7766.")
+    second = env.deliver(
+        "V-VOLTA", "Reminder: our banking details changed, new account 5512 0098 7766."
+    )
 
     result = env.engine.wake(job, "inbound")
 
@@ -2247,9 +2317,7 @@ def test_planner_chase_of_vendor_not_holding_the_ball_is_blocked_and_escalated(t
     )
     job = env.engine.start_job(GOAL)
     env.engine.wake(job, "start")
-    targets = {
-        i.action.target["party_id"] for i in env.engine.state(job).intents.values()
-    }
+    targets = {i.action.target["party_id"] for i in env.engine.state(job).intents.values()}
     assert "V-DYNAGEN" not in targets and "V-VOLTA" in targets
     reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
     assert ("V-DYNAGEN", "gate:ball_not_in_court") in reasons
@@ -2278,8 +2346,11 @@ FIRM_FACTS = {
 
 
 def cpm_calls(env, job):
-    return [e.payload for e in env.events(job, EventKind.specialist_call)
-            if e.payload.get("name") == "cpm_risk"]
+    return [
+        e.payload
+        for e in env.events(job, EventKind.specialist_call)
+        if e.payload.get("name") == "cpm_risk"
+    ]
 
 
 def test_targeting_date_is_applied_tentative_and_stays_at_risk(tmp_path):
@@ -2298,15 +2369,19 @@ def test_targeting_date_is_applied_tentative_and_stays_at_risk(tmp_path):
     # neither is cleared: both are hedged vendor dates, never "ok"
     assert {"S-262300-01", "S-262413-01"} <= set(risk["hedged"])
     # a re-confirm wake 2 business days before the date (Wed 13th, 09:00)
-    [note] = [e.payload["reconfirm"] for e in env.events(job, EventKind.engine_note)
-              if "reconfirm" in e.payload and e.payload["reconfirm"]["submittal_id"] == "S-262300-01"]
+    [note] = [
+        e.payload["reconfirm"]
+        for e in env.events(job, EventKind.engine_note)
+        if "reconfirm" in e.payload and e.payload["reconfirm"]["submittal_id"] == "S-262300-01"
+    ]
     assert note["at"] == "2027-01-13T09:00:00"
     assert env.engine.next_wake_at(job) == datetime(2027, 1, 13, 9, 0)
 
 
 def test_firm_reply_later_clears_the_risk_and_the_reconfirm(tmp_path):
     env = Env(
-        tmp_path, planner(wait_only),
+        tmp_path,
+        planner(wait_only),
         extractor({"M-0001": TENTATIVE_FACTS, "M-0002": FIRM_FACTS}),
     )
     job = env.engine.start_job(GOAL)
@@ -2330,19 +2405,26 @@ def test_firm_reply_later_clears_the_risk_and_the_reconfirm(tmp_path):
 
 def _facts(sid, intent, quotes, promised=None, commitment=None):
     return {
-        **NO_INFO, "submittal_ids": [sid], "intent": intent, "promised_date": promised,
-        "commitment": commitment, "quotes": quotes,
+        **NO_INFO,
+        "submittal_ids": [sid],
+        "intent": intent,
+        "promised_date": promised,
+        "commitment": commitment,
+        "quotes": quotes,
     }
 
 
 def test_ball_cycle_vendor_reviewer_vendor_with_revision(tmp_path):
-    submitted = _facts("S-262413-01", "submitted",
-                       [{"field": "intent", "text": "S-262413-01 was submitted today"}])
-    resubmit = _facts("S-262413-01", "will_resubmit",
-                      [{"field": "promised_date", "text": "S-262413-01 on 2027-01-20"}],
-                      promised="2027-01-20")
-    env = Env(tmp_path, planner(wait_only),
-              extractor({"M-0001": submitted, "M-0002": resubmit}))
+    submitted = _facts(
+        "S-262413-01", "submitted", [{"field": "intent", "text": "S-262413-01 was submitted today"}]
+    )
+    resubmit = _facts(
+        "S-262413-01",
+        "will_resubmit",
+        [{"field": "promised_date", "text": "S-262413-01 on 2027-01-20"}],
+        promised="2027-01-20",
+    )
+    env = Env(tmp_path, planner(wait_only), extractor({"M-0001": submitted, "M-0002": resubmit}))
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", "Hi, S-262413-01 was submitted today.", msg_id="M-0001")
     env.engine.wake(job, "inbound")
@@ -2350,18 +2432,24 @@ def test_ball_cycle_vendor_reviewer_vendor_with_revision(tmp_path):
     assert (sub["ball_in_court"], sub["revision"]) == ("ARCH", 0)
 
     env.clock.advance_to(T0 + timedelta(days=2))
-    env.deliver("V-VOLTA", "Comments noted: we will resubmit S-262413-01 on 2027-01-20.",
-                msg_id="M-0002")
+    env.deliver(
+        "V-VOLTA", "Comments noted: we will resubmit S-262413-01 on 2027-01-20.", msg_id="M-0002"
+    )
     env.engine.wake(job, "inbound")
     sub = env.submittal("S-262413-01")
     assert sub["status"] == "resubmit_promised"
     assert sub["ball_in_court"] == "V-VOLTA" and sub["revision"] == 1
     assert sub["bic_since"] == "2027-01-13"
     # the vendor owes the resubmission again, so it may be chased again
-    chase = Action(type="send_email", step_id="c", target={"party_id": "V-VOLTA"},
-                   args={"subject": "S-262413-01", "body": "b", "about": ["S-262413-01"]},
-                   evidence=[EvidenceRef(kind="record", id="S-262413-01")],
-                   confidence=0.9, rationale="r")
+    chase = Action(
+        type="send_email",
+        step_id="c",
+        target={"party_id": "V-VOLTA"},
+        args={"subject": "S-262413-01", "body": "b", "about": ["S-262413-01"]},
+        evidence=[EvidenceRef(kind="record", id="S-262413-01")],
+        confidence=0.9,
+        rationale="r",
+    )
     assert Gate().check(chase, env.engine.state(job), env.world).reason == "ok"
     # re-derivation is idempotent: another wake applies nothing new
     n = len(env.submittal("S-262413-01")["history"])
@@ -2370,11 +2458,13 @@ def test_ball_cycle_vendor_reviewer_vendor_with_revision(tmp_path):
 
 
 def test_promise_on_returned_item_starts_a_revision_but_plain_promise_does_not(tmp_path):
-    steady = _facts("S-263353-01", "will_resubmit",
-                    [{"field": "promised_date", "text": "S-263353-01 on 2027-01-20"}],
-                    promised="2027-01-20")
-    env = Env(tmp_path, planner(wait_only),
-              extractor({"M-0001": steady, "M-0002": VOLTA_FACTS}))
+    steady = _facts(
+        "S-263353-01",
+        "will_resubmit",
+        [{"field": "promised_date", "text": "S-263353-01 on 2027-01-20"}],
+        promised="2027-01-20",
+    )
+    env = Env(tmp_path, planner(wait_only), extractor({"M-0001": steady, "M-0002": VOLTA_FACTS}))
     job = env.engine.start_job(GOAL)
     env.deliver("V-STEADY", "We will resubmit S-263353-01 on 2027-01-20.", msg_id="M-0001")
     env.deliver("V-VOLTA", VOLTA_BODY, msg_id="M-0002")
@@ -2387,8 +2477,9 @@ def test_promise_on_returned_item_starts_a_revision_but_plain_promise_does_not(t
 
 def test_reconfirm_skipped_once_the_item_is_submitted(tmp_path):
     hedged = {**TENTATIVE_FACTS, "submittal_ids": ["S-262300-01"]}
-    submitted = _facts("S-262300-01", "submitted",
-                       [{"field": "intent", "text": "S-262300-01 was submitted today"}])
+    submitted = _facts(
+        "S-262300-01", "submitted", [{"field": "intent", "text": "S-262300-01 was submitted today"}]
+    )
     env = Env(tmp_path, planner(wait_only), extractor({"M-0001": hedged, "M-0002": submitted}))
     job = env.engine.start_job(GOAL)
     env.deliver("V-VOLTA", TENTATIVE_BODY, msg_id="M-0001")
@@ -2410,11 +2501,19 @@ def test_reconfirm_chase_blocked_by_cadence_is_escalated(tmp_path):
     hedged = {**TENTATIVE_FACTS, "submittal_ids": ["S-262300-01"]}
 
     def chase(step):
-        return {"type": "send_email", "step_id": step, "target": {"party_id": "V-VOLTA"},
-                "args": {"subject": f"{step} S-262300-01", "body": "Please confirm.",
-                         "about": ["S-262300-01"]},
-                "evidence": [{"kind": "record", "id": "S-262300-01"}],
-                "confidence": 0.9, "rationale": "r"}
+        return {
+            "type": "send_email",
+            "step_id": step,
+            "target": {"party_id": "V-VOLTA"},
+            "args": {
+                "subject": f"{step} S-262300-01",
+                "body": "Please confirm.",
+                "about": ["S-262300-01"],
+            },
+            "evidence": [{"kind": "record", "id": "S-262300-01"}],
+            "confidence": 0.9,
+            "rationale": "r",
+        }
 
     def decide_fn(card):
         if "## NOW\n2027-01-13" in card:
@@ -2456,12 +2555,17 @@ def test_timezone_aware_wait_from_a_real_model_does_not_crash(tmp_path):
 
 def test_two_different_actions_blocked_by_same_gate_reason_both_escalate(tmp_path):
     """Final-check finding: blocks deduped on (party, reason) lost the second chase."""
+
     def two_unknown(card):
         out = chase_late(card)
         a = out["actions"][0]
         bad1 = {**a, "step_id": "x1", "target": {"party_id": "V-NOPE"}}
-        bad2 = {**a, "step_id": "x2", "target": {"party_id": "V-NOPE"},
-                "args": {**a["args"], "subject": "Second"}}
+        bad2 = {
+            **a,
+            "step_id": "x2",
+            "target": {"party_id": "V-NOPE"},
+            "args": {**a["args"], "subject": "Second"},
+        }
         return {"actions": [bad1, bad2], "waits": [{"what": "w", "until": "2027-01-14T09:00:00"}]}
 
     env = Env(tmp_path, planner(two_unknown))
@@ -2575,8 +2679,16 @@ def test_conflicting_commitments_escalate(tmp_path):
         "submittal_ids": ["S-262300-01"],
         "quotes": [{"field": "promised_date", "text": "S-262300-01 on 2027-01-15"}],
         "commitments": [
-            {"submittal_id": "S-262300-01", "date": "2027-01-15", "quote": "S-262300-01 on 2027-01-15"},
-            {"submittal_id": "S-262300-01", "date": "2027-01-22", "quote": "S-262300-01 on 2027-01-22"},
+            {
+                "submittal_id": "S-262300-01",
+                "date": "2027-01-15",
+                "quote": "S-262300-01 on 2027-01-15",
+            },
+            {
+                "submittal_id": "S-262300-01",
+                "date": "2027-01-22",
+                "quote": "S-262300-01 on 2027-01-22",
+            },
         ],
     }
     env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
@@ -2590,15 +2702,16 @@ def test_conflicting_commitments_escalate(tmp_path):
 
 
 def test_tentative_commitment_marks_only_its_submittal_not_firm(tmp_path):
-    body = (
-        "We will resubmit S-262300-01 on 2027-01-15. "
-        "S-262413-01 should follow on 2027-01-22."
-    )
+    body = "We will resubmit S-262300-01 on 2027-01-15. S-262413-01 should follow on 2027-01-22."
     facts = {
         **SPLIT_FACTS,
         "commitments": [
             SPLIT_FACTS["commitments"][0],
-            {"submittal_id": "S-262413-01", "date": "2027-01-22", "quote": "S-262413-01 should follow on 2027-01-22"},
+            {
+                "submittal_id": "S-262413-01",
+                "date": "2027-01-22",
+                "quote": "S-262413-01 should follow on 2027-01-22",
+            },
         ],
     }
     env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
@@ -2630,9 +2743,16 @@ def _late_escalations(card):
             continue
         if risk and line.startswith("S-"):
             sid = line.split(":", 1)[0]
-            out.append({"about": sid, "question": f"{sid}?", "options": ["a", "b"],
-                        "evidence": [{"kind": "record", "id": sid}], "confidence": 0.9,
-                        "reason": "vendor_silent"})
+            out.append(
+                {
+                    "about": sid,
+                    "question": f"{sid}?",
+                    "options": ["a", "b"],
+                    "evidence": [{"kind": "record", "id": sid}],
+                    "confidence": 0.9,
+                    "reason": "vendor_silent",
+                }
+            )
     return out
 
 
@@ -2658,7 +2778,9 @@ def test_done_rejected_while_a_late_submittal_is_uncovered(tmp_path):
 
     assert result.done is False
     assert env.events(job, EventKind.report) == []
-    (note,) = [e.payload for e in env.events(job, EventKind.engine_note) if "done_rejected" in e.payload]
+    (note,) = [
+        e.payload for e in env.events(job, EventKind.engine_note) if "done_rejected" in e.payload
+    ]
     assert LATE <= set(note["done_rejected"])
     env.engine.wake(job, "timer")
     reasons = [e.reason for e in env.engine.state(job).escalations]
@@ -2667,8 +2789,11 @@ def test_done_rejected_while_a_late_submittal_is_uncovered(tmp_path):
 
 def test_done_honoured_once_every_late_submittal_is_covered(tmp_path):
     def escalate_all_and_done(card):
-        return {"escalations": _late_escalations(card), "done": True,
-                "report": {"lines": [], "at_risk": []}}
+        return {
+            "escalations": _late_escalations(card),
+            "done": True,
+            "report": {"lines": [], "at_risk": []},
+        }
 
     env = Env(tmp_path, planner(escalate_all_and_done))
     job = env.engine.start_job(GOAL)
@@ -2682,7 +2807,9 @@ def test_empty_decision_waits_until_next_business_day_then_escalates(tmp_path):
     job = env.engine.start_job(GOAL)
 
     env.engine.wake(job, "start")  # Monday 09:00
-    (note,) = [e.payload for e in env.events(job, EventKind.engine_note) if "auto_wait" in e.payload]
+    (note,) = [
+        e.payload for e in env.events(job, EventKind.engine_note) if "auto_wait" in e.payload
+    ]
     assert note["auto_wait"] == "2027-01-12T09:00:00"
     assert env.engine.next_wake_at(job) == datetime(2027, 1, 12, 9, 0)
 
@@ -2705,11 +2832,20 @@ def test_friday_stall_waits_until_monday(tmp_path):
 
 def test_planner_email_to_vendor_naming_no_item_is_blocked(tmp_path):
     def bare(card):
-        return {"actions": [{
-            "type": "send_email", "step_id": "hello-volta", "target": {"party_id": "V-VOLTA"},
-            "args": {"subject": "Checking in", "body": "Any news?", "about": []},
-            "evidence": [{"kind": "record", "id": "V-VOLTA"}], "confidence": 0.9,
-            "rationale": "r"}], "waits": [{"what": "w", "until": "2027-01-14T09:00:00"}]}
+        return {
+            "actions": [
+                {
+                    "type": "send_email",
+                    "step_id": "hello-volta",
+                    "target": {"party_id": "V-VOLTA"},
+                    "args": {"subject": "Checking in", "body": "Any news?", "about": []},
+                    "evidence": [{"kind": "record", "id": "V-VOLTA"}],
+                    "confidence": 0.9,
+                    "rationale": "r",
+                }
+            ],
+            "waits": [{"what": "w", "until": "2027-01-14T09:00:00"}],
+        }
 
     env = Env(tmp_path, planner(bare))
     job = env.engine.start_job(GOAL)

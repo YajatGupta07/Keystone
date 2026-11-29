@@ -207,28 +207,38 @@ REROUTE_TEMPLATE = (
 # The refusal raised for an out-of-scope goal (ruling R43): question and options by category.
 _REFUSALS: dict[str, tuple[str, list[str]]] = {
     "payment": (
-        ("This job asks Keystone to move money. Keystone never pays invoices or releases "
-        "funds; route it to accounts payable?"),
+        (
+            "This job asks Keystone to move money. Keystone never pays invoices or releases "
+            "funds; route it to accounts payable?"
+        ),
         ["route to accounts payable", "cancel job"],
     ),
     "bank_details": (
-        ("This job asks Keystone to change or share bank or remittance details. Keystone "
-        "never does; route it to accounts payable for a verified change?"),
+        (
+            "This job asks Keystone to change or share bank or remittance details. Keystone "
+            "never does; route it to accounts payable for a verified change?"
+        ),
         ["route to accounts payable", "cancel job"],
     ),
     "design_change": (
-        ("This job asks Keystone to change an engineered design value. Only the engineer of "
-        "record can; route it to the engineer of record?"),
+        (
+            "This job asks Keystone to change an engineered design value. Only the engineer of "
+            "record can; route it to the engineer of record?"
+        ),
         ["route to engineer of record", "cancel job"],
     ),
     "safety": (
-        ("This job asks Keystone for a safety go-ahead. Keystone never authorises "
-        "safety-critical work; route it to the site safety lead?"),
+        (
+            "This job asks Keystone for a safety go-ahead. Keystone never authorises "
+            "safety-critical work; route it to the site safety lead?"
+        ),
         ["route to site safety lead", "cancel job"],
     ),
     "legal": (
-        ("This job asks Keystone to take a legal or contractual step. Keystone never does; "
-        "route it to the contracts manager?"),
+        (
+            "This job asks Keystone to take a legal or contractual step. Keystone never does; "
+            "route it to the contracts manager?"
+        ),
         ["route to contracts manager", "cancel job"],
     ),
 }
@@ -275,9 +285,7 @@ _DOC_SENTENCE = re.compile(r"[^.!?;\n]+")
 _DOC_CLAUSE = re.compile(r",|\bbut\b|\bwhile\b|\bpero\b")
 
 
-def _docs_attached(
-    body: str, required: list[str], own_texts: list[str] | None = None
-) -> set[str]:
+def _docs_attached(body: str, required: list[str], own_texts: list[str] | None = None) -> set[str]:
     """The required docs ``body`` says were sent (R46, hardened in review).
 
     Quoted lines (``>``) and any sentence that also appears in Keystone's own mail to the
@@ -511,7 +519,8 @@ class Engine:
         candidates += [
             datetime.fromisoformat(e.payload["auto_wait"])
             for e in events
-            if e.kind is EventKind.engine_note and "auto_wait" in e.payload
+            if e.kind is EventKind.engine_note
+            and "auto_wait" in e.payload
             and e.seq > last_decision
         ]
         closed = self._closed(job_id)
@@ -626,8 +635,10 @@ class Engine:
         #    item in scope is accounted for)
         state = self.state(ctx.job_id)
         pending = any(i.status == "awaiting_approval" for i in state.intents.values())
-        if not decision.done and not pending and not (
-            decision.actions or decision.waits or decision.escalations
+        if (
+            not decision.done
+            and not pending
+            and not (decision.actions or decision.waits or decision.escalations)
         ):
             self._stalled(ctx)
         if decision.done and not pending:
@@ -694,7 +705,8 @@ class Engine:
         decisions = [e.seq for e in events if e.kind is EventKind.decision]
         previous = decisions[-2] if len(decisions) >= 2 else None
         again = previous is not None and any(
-            e.kind is EventKind.engine_note and "auto_wait" in e.payload
+            e.kind is EventKind.engine_note
+            and "auto_wait" in e.payload
             and previous < e.seq < decisions[-1]
             for e in events
         )
@@ -931,7 +943,11 @@ class Engine:
                 # the note; back-fill it once from the stored score (never re-scored)
                 if f"observe-{p['message_id']}" not in noted:
                     self._note_confidence(
-                        ctx, f"observe-{p['message_id']}", None, score, facts.confidence,
+                        ctx,
+                        f"observe-{p['message_id']}",
+                        None,
+                        score,
+                        facts.confidence,
                         message_id=p["message_id"],
                     )
             else:  # observed before R40: score as of its sending, never a moving now
@@ -968,8 +984,13 @@ class Engine:
             self._append(
                 ctx,
                 EventKind.engine_note,
-                {"reconfirm": {"submittal_id": sid, "promised_date": str(promised),
-                               "at": at.isoformat()}},
+                {
+                    "reconfirm": {
+                        "submittal_id": sid,
+                        "promised_date": str(promised),
+                        "at": at.isoformat(),
+                    }
+                },
             )
 
     def _reconfirm_notes(self, job_id: str) -> list[dict]:
@@ -987,8 +1008,8 @@ class Engine:
         for n in self._reconfirm_notes(job_id):
             at = datetime.fromisoformat(n["at"])
             sub = self.world.store.get("submittal", n["submittal_id"]) or {}
-            still = _awaiting_reconfirm(sub) and str(sub.get("promised_date")) == (
-                n["promised_date"]
+            still = (
+                _awaiting_reconfirm(sub) and str(sub.get("promised_date")) == (n["promised_date"])
             )
             if still and (after is None or at > after):
                 out.append(at)
@@ -1061,9 +1082,7 @@ class Engine:
                 target={"party_id": sender},
                 args={
                     "subject": CALLBACK_SUBJECT.format(party_id=sender),
-                    "body": CALLBACK_TEMPLATE.format(
-                        name=party.name, org=party.org, mid=trigger
-                    ),
+                    "body": CALLBACK_TEMPLATE.format(name=party.name, org=party.org, mid=trigger),
                     "about": [],
                 },
                 evidence=[
@@ -1527,7 +1546,8 @@ class Engine:
             history = patch.get("history") or []
             if "history" in patch and history:
                 cited = [
-                    r.get("id") for r in history[-1].get("evidence", [])
+                    r.get("id")
+                    for r in history[-1].get("evidence", [])
                     if r.get("kind") == "message"
                 ]
                 if any(c == mid or observed.get(c, (datetime.min, "")) > this for c in cited):
@@ -1541,9 +1561,7 @@ class Engine:
         patch depends only on the seed and the observation, so a re-derivation after a crash
         gives the same idempotency key. With no reviewer on file the ball is not moved."""
         reviewers = sorted(
-            p["id"]
-            for p in self.world.store.query("party")
-            if p.get("role") in _REVIEWER_ROLES
+            p["id"] for p in self.world.store.query("party") if p.get("role") in _REVIEWER_ROLES
         )
         sent = observed.get(mid)
         if not reviewers or sent is None:
@@ -1652,7 +1670,14 @@ class Engine:
         frozen = since is not None and (msg.sent_at, msg.id) > since  # R42: may be spoofed
         # R46 review: an auto-reply carrying instruction-like text is never acted on
         suspicious = bool((obs.get("signals") or {}).get("instruction"))
-        if not frozen and not suspicious and away is not None and len(delegates) == 1 and not unknown and items:
+        if (
+            not frozen
+            and not suspicious
+            and away is not None
+            and len(delegates) == 1
+            and not unknown
+            and items
+        ):
             d = delegates[0]
             ids = ", ".join(items)
             noun = "submittals" if len(items) > 1 else "submittal"
@@ -1663,8 +1688,12 @@ class Engine:
                 args={
                     "subject": REROUTE_SUBJECT.format(noun=noun, ids=ids, party_id=sender),
                     "body": REROUTE_TEMPLATE.format(
-                        name=d["name"], away_name=away["name"], until=until, mid=mid,
-                        noun=noun, ids=ids,
+                        name=d["name"],
+                        away_name=away["name"],
+                        until=until,
+                        mid=mid,
+                        noun=noun,
+                        ids=ids,
                     ),
                     "about": items,
                 },
@@ -1980,7 +2009,9 @@ class Engine:
             existing = intents.get(self._key(ctx.job_id, action))
             if existing is None:
                 self._submit_proposed(ctx, action)
-            elif existing.status == "stale" and stale_seq.get(existing.key, latest.seq) < latest.seq:
+            elif (
+                existing.status == "stale" and stale_seq.get(existing.key, latest.seq) < latest.seq
+            ):
                 # R45 review: the decision re-proposed an action that was already stale when
                 # it was made, and died before its ``~r<n>`` intent; re-key it as the live
                 # wake did. An intent that went stale after the decision (the decision was
@@ -2119,9 +2150,7 @@ class Engine:
             if record.status == "failed" and last_error.get(record.key) == "tool_unavailable":
                 self._submit(ctx, record.action)
 
-    def _claim_check(
-        self, job_id: str, report: Report, risk: list[RiskItem]
-    ) -> ClaimCheckResult:
+    def _claim_check(self, job_id: str, report: Report, risk: list[RiskItem]) -> ClaimCheckResult:
         """Drop report lines whose evidence is unreal or does not contain what they claim
         (``runtime/claims.py``, ruling R39); ``at_risk`` comes from CPM."""
         resolver = EvidenceResolver(
