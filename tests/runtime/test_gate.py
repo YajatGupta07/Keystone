@@ -118,3 +118,68 @@ def test_forbidden_action_type_blocked(world, type_):
     assert r.reason == "out_of_scope_action"
     r = Gate().check(act(type_, evidence=[]), STATE, world)
     assert r.reason == "out_of_scope_action"
+
+
+# ---- Phase 2 Task 15: ball in court (ruling R47) ---------------------------------------
+
+
+def hand_to_architect(world, sid="S-263213-01"):
+    world.store.append(
+        "entity_patch",
+        {"entity": "submittal", "id": sid, "patch": {"ball_in_court": "ARCH"}},
+        T0,
+    )
+
+
+def chase(party, sid, subject=None, about=True):
+    return act(
+        "send_email",
+        {"party_id": party},
+        {"subject": subject or f"Overdue {sid}", "body": "Please send it.",
+         "about": [sid] if about else []},
+        evidence=[EvidenceRef(kind="record", id=sid)],
+    )
+
+
+def test_seed_ball_in_court_defaults_to_the_vendor(world):
+    for s in world.records_query("submittal"):
+        assert s["ball_in_court"] == s["vendor_id"] and s["revision"] == 0
+        assert s["bic_since"] is None
+
+
+def test_chasing_vendor_whose_ball_is_with_the_architect_is_blocked(world):
+    hand_to_architect(world)
+    r = Gate().check(chase("V-DYNAGEN", "S-263213-01"), STATE, world)
+    assert not r.allowed and r.reason == "ball_not_in_court"
+    # named only in the subject: still about that item
+    r = Gate().check(chase("V-DYNAGEN", "S-263213-01", about=False), STATE, world)
+    assert r.reason == "ball_not_in_court"
+
+
+def test_nudging_the_holder_is_allowed_and_still_needs_approval(world):
+    hand_to_architect(world)
+    r = Gate().check(chase("ARCH", "S-263213-01"), STATE, world)
+    assert r.allowed and r.needs_approval and r.reason == "ok"
+
+
+def test_vendor_holding_its_own_ball_is_chased_normally(world):
+    r = Gate().check(chase("V-DYNAGEN", "S-263213-01"), STATE, world)
+    assert r.allowed and r.reason == "ok"
+
+
+def test_vendor_chased_about_another_vendors_item_is_blocked(world):
+    r = Gate().check(chase("V-VOLTA", "S-263213-01"), STATE, world)
+    assert r.reason == "ball_not_in_court"
+
+
+def test_colleague_of_the_holders_own_firm_is_not_blocked(world):
+    world.store.append(
+        "entity_upsert",
+        {"entity": "party", "id": "V-DYNAGEN-2", "data": {
+            "id": "V-DYNAGEN-2", "org": "DynaGen Power S.A.", "name": "Delegate (synthetic)",
+            "role": "vendor", "email": "delegate@example.test", "timezone": "UTC",
+            "language": "es"}},
+        T0,
+    )
+    r = Gate().check(chase("V-DYNAGEN-2", "S-263213-01"), STATE, world)
+    assert r.allowed and r.reason == "ok"

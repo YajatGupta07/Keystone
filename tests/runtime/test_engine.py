@@ -2212,3 +2212,41 @@ def test_report_refs_to_withheld_messages_are_dropped(tmp_path):
     assert event.payload["claims_dropped"] == [
         {"text": "Volta wrote about payment", "reason": "withheld"}
     ]
+
+
+# ---- Phase 2 Task 15: ball in court (ruling R47) ---------------------------------------
+
+
+def test_verified_submitted_reply_moves_the_ball_to_the_reviewer(tmp_path):
+    facts = {
+        **NO_INFO,
+        "submittal_ids": ["S-262413-01"],
+        "intent": "submitted",
+        "quotes": [{"field": "intent", "text": "S-262413-01 was submitted today"}],
+    }
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", "Hi, S-262413-01 was submitted today.")
+    env.engine.wake(job, "inbound")
+    sub = env.submittal("S-262413-01")
+    assert sub["status"] == "submitted"
+    assert sub["ball_in_court"] == "ARCH" and sub["bic_since"] == "2027-01-11"
+    # a dated promise leaves the ball with the vendor
+    assert env.submittal("S-262300-01")["ball_in_court"] == "V-VOLTA"
+
+
+def test_planner_chase_of_vendor_not_holding_the_ball_is_blocked_and_escalated(tmp_path):
+    env = Env(tmp_path, planner(chase_late))
+    env.store.append(
+        "entity_patch",
+        {"entity": "submittal", "id": "S-263213-01", "patch": {"ball_in_court": "ARCH"}},
+        T0,
+    )
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    targets = {
+        i.action.target["party_id"] for i in env.engine.state(job).intents.values()
+    }
+    assert "V-DYNAGEN" not in targets and "V-VOLTA" in targets
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert ("V-DYNAGEN", "gate:ball_not_in_court") in reasons

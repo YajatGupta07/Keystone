@@ -632,7 +632,7 @@ Ideas #1, #2 and #4 of `docs/research/research-pass-4.md`, approved for Round 1.
 - Tests: `test_vendor_reply_while_awaiting_approval_voids_chase` (deliver a reply between request and approve: no send, `approval_stale`); `test_unchanged_world_executes_normally`; crash between approval and execute still sends once.
 - Ruling: approvals are bound to the world state they were asked about.
 
-**Task 15: Ball-in-court-aware chasing (≈2.5 h).**
+- [x] **Task 15: Ball-in-court-aware chasing (≈2.5 h).** Done (ledger R47).
 - Seed: submittals gain `ball_in_court` (party id, default the vendor), `revision` (int, default 0) and `bic_since` (date). One A3 item gets a variant scenario `A3b-ball-in-court.yaml` where a late item has sat with the architect (`P-ARCH` or the seed's reviewer party) for 11 days.
 - The state card's RECORDS line shows `bic=<party>`. The gate blocks a `send_email` to a vendor about a submittal whose `ball_in_court` is not that vendor (`gate:ball_not_in_court`), and the prompt says to nudge the holder instead (an internal party: still Tier 2 email) or escalate to the PM.
 - `ball_in_court`, `revision`, `bic_since` are engine-owned (never in `_LLM_PATCHABLE`). A verified `submitted` reply moves `ball_in_court` to the reviewer.

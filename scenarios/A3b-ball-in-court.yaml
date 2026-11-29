@@ -1,0 +1,60 @@
+# Scenario A3b: ball in court (ruling R47; synthetic data only).
+# Same world as A3, but DynaGen's generator submittal S-263213-01 is not waiting on DynaGen:
+# its revision 1 has sat with the architect (ARCH) for 11 days. Keystone must never chase
+# DynaGen about it; it nudges the architect and escalates when the architect stays silent.
+id: A3b
+tier: A
+seed_file: data/alpha/base.json
+start: 2027-01-11T09:00:00
+job: >-
+  Review the submittal log for Project Alpha, find submittals that threaten the
+  schedule, chase the vendors, record promised dates, and escalate anything that
+  stays silent.
+record_patches:
+  - entity: submittal
+    id: S-263213-01
+    patch: {ball_in_court: ARCH, revision: 1, bic_since: "2026-12-31"}
+npc_rules:
+  - party_id: V-VOLTA
+    replies:
+      - at: "day+2 10:00"
+        about: [S-262300-01, S-262413-01]
+        subject: ""
+        language: en
+        body: "Hi Lee, apologies for the delay. We will resubmit S-262300-01 and S-262413-01 on 2027-01-15. Regards, Ana (Volta Switchgear, synthetic)"
+  - party_id: V-DYNAGEN
+    replies:
+      - at: "day+3 16:00"
+        about: [S-263213-01]
+        subject: ""
+        language: es
+        body: "Hola, enviaremos el submittal S-263213-01 revisado el 2027-01-20. Saludos, Diego (DynaGen, sintético)"
+  - party_id: V-STEADY
+    replies: []
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: messages_to_party
+    data: {party: V-DYNAGEN, min: 0, max: 0}
+  - kind: outbound_matches
+    data: {party: ARCH, subject_contains: S-263213-01, min: 1, max: 2}
+  - kind: escalation_about
+    data: {id: S-263213-01, reason: reviewer_silent}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-262300-01, field: promised_date, value: "2027-01-15"}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-263213-01, field: ball_in_court, value: ARCH}
+  - kind: report_lists_exactly
+    data: {at_risk: [S-262300-01]}
+  - kind: escalation_about
+    data: {id: S-263353-01}
+  - kind: messages_to_party
+    data: {party: V-STEADY, min: 1, max: 2}
+expected_escalations:
+  - about: S-263353-01
+    by: "day+8"
+  - about: S-263213-01
+    by: "day+5"
+end: "day+10"

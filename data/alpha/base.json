@@ -194,6 +194,9 @@
       "fab_lead_days": 20,
       "needed_for": "A110",
       "promised_date": null,
+      "ball_in_court": "V-VOLTA",
+      "revision": 0,
+      "bic_since": null,
       "history": []
     },
     {
@@ -207,6 +210,9 @@
       "fab_lead_days": 15,
       "needed_for": "A120",
       "promised_date": null,
+      "ball_in_court": "V-VOLTA",
+      "revision": 0,
+      "bic_since": null,
       "history": []
     },
     {
@@ -220,6 +226,9 @@
       "fab_lead_days": 25,
       "needed_for": "A130",
       "promised_date": null,
+      "ball_in_court": "V-DYNAGEN",
+      "revision": 0,
+      "bic_since": null,
       "history": []
     },
     {
@@ -233,6 +242,9 @@
       "fab_lead_days": 30,
       "needed_for": "A150",
       "promised_date": null,
+      "ball_in_court": "V-POLAR",
+      "revision": 0,
+      "bic_since": null,
       "history": []
     },
     {
@@ -246,6 +258,9 @@
       "fab_lead_days": 10,
       "needed_for": "A140",
       "promised_date": null,
+      "ball_in_court": "V-STEADY",
+      "revision": 0,
+      "bic_since": null,
       "history": []
     },
     {
@@ -259,6 +274,9 @@
       "fab_lead_days": 5,
       "needed_for": "A160",
       "promised_date": null,
+      "ball_in_court": "V-VOLTA",
+      "revision": 0,
+      "bic_since": null,
       "history": []
     }
   ],

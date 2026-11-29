@@ -146,6 +146,9 @@ def test_missing_docs_asks_only_for_what_is_missing(clean_runs):
         {
             "status": "submitted",
             "docs_received": ["outline drawing", "seismic certificate", "certified vendor data"],
+            # R47: the complete submittal hands the ball to the architect
+            "ball_in_court": "ARCH",
+            "bic_since": "2027-01-14",
         },
     ]
 

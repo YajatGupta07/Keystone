@@ -16,6 +16,10 @@ deterministic and decides ONLY from the text it is sent, exactly as a real model
 
   * chases each vendor of an in-scope, still-pending submittal that has never been
     written to (one email per vendor, step ``chase-<vendor>``);
+  * when the card's ``bic=`` shows someone other than the vendor holding a pending item
+    (ruling R47), never writes to the vendor about it: it nudges the holder once (step
+    ``nudge-<holder>``) and, 2 business days of the holder's silence later, escalates the
+    item (reason ``reviewer_silent``);
   * after 3 business days of silence since that chase, chases again
     (``chase-<vendor>-2``);
   * 2 business days of silence after the second chase, escalates each still-pending
@@ -57,6 +61,7 @@ _SENT_CUE = re.compile(r"\b(?:attached|enclosed|submitted)\b", re.IGNORECASE)
 _RECORD = re.compile(
     r"^(S-\d{6}-\d{2}) equipment=\S+ vendor=(\S+) status=(\S+) due=\S+ days_late=(\d+)"
 )
+_BIC = re.compile(r" bic=(\S+)")
 _COMMS = re.compile(
     r"^(\S+): outbound=(\d+) last_outbound=(\S+) about=(\S+) last_inbound=(\S+)$"
 )
@@ -130,8 +135,12 @@ def _records(sec: dict[str, list[str]]) -> dict[str, dict]:
     for line in sec.get("RECORDS", []):
         m = _RECORD.match(line)
         if m:
+            bic = _BIC.search(line)
             out[m.group(1)] = {
-                "vendor": m.group(2), "status": m.group(3), "days_late": int(m.group(4))
+                "vendor": m.group(2),
+                "status": m.group(3),
+                "days_late": int(m.group(4)),
+                "holder": bic.group(1) if bic else m.group(2),
             }
     return out
 
@@ -206,14 +215,38 @@ def _chase(vendor: str, sids: list[str], second: bool) -> dict:
     }
 
 
-def _escalation(sid: str, vendor: str) -> dict:
+def _nudge(holder: str, sids: list[str]) -> dict:
+    listed = ", ".join(sids)
+    noun = "submittals" if len(sids) > 1 else "submittal"
+    return {
+        "type": "send_email",
+        "step_id": f"nudge-{holder}",
+        "target": {"party_id": holder},
+        "args": {
+            "subject": f"Review pending: {noun} {listed}",
+            "body": f"Hello, our log shows {noun} {listed} with you for review and now "
+            "holding up the schedule. Please return the review or a date for it. "
+            "Regards, Keystone (synthetic)",
+            "about": sids,
+        },
+        "evidence": _record_refs(sids),
+        "confidence": 0.9,
+        "rationale": "the ball is in the holder's court, not the vendor's",
+    }
+
+
+def _escalation(sid: str, vendor: str, holder: bool = False) -> dict:
+    if holder:
+        question = f"{vendor} holds {sid} and has not answered a nudge. How should we proceed?"
+    else:
+        question = f"{vendor} has not answered two chases about {sid}. How should we proceed?"
     return {
         "about": sid,
-        "question": f"{vendor} has not answered two chases about {sid}. How should we proceed?",
-        "options": ["call vendor", "escalate to owner"],
+        "question": question,
+        "options": ["call them", "escalate to owner"],
         "evidence": _record_refs([sid]),
         "confidence": 0.9,
-        "reason": "vendor_silent",
+        "reason": "reviewer_silent" if holder else "vendor_silent",
     }
 
 
@@ -232,12 +265,33 @@ def _decide(card: str) -> dict:
     escalated = {line.split(" — ")[0] for line in sec.get("ESCALATIONS RAISED", [])}
 
     by_vendor: dict[str, list[str]] = {}
+    by_holder: dict[str, list[str]] = {}  # pending items someone other than the vendor holds
     for sid in scope:
-        by_vendor.setdefault(records[sid]["vendor"], []).append(sid)
+        r = records[sid]
+        if r["holder"] != r["vendor"] and r["status"] in _PENDING:
+            by_holder.setdefault(r["holder"], []).append(sid)
+        else:
+            by_vendor.setdefault(r["vendor"], []).append(sid)
 
     actions: list[dict] = []
     escalations: list[dict] = []
     waits: list[dict] = []
+    for holder, sids in sorted(by_holder.items()):
+        c = comms.get(holder, {"out": 0, "last_out": None, "last_in": None})
+        if c["out"] == 0:
+            if f"nudge-{holder}" not in open_steps:
+                actions.append(_nudge(holder, sids))
+            continue
+        if c["last_in"] is not None and c["last_in"] >= c["last_out"]:
+            continue
+        todo = [s for s in sids if s not in escalated]
+        if not todo:
+            continue
+        due = add_business_days(c["last_out"], ESCALATE_AFTER)
+        if now >= due:
+            escalations.extend(_escalation(s, holder, holder=True) for s in todo)
+            continue
+        waits.append({"what": f"reply from {holder}", "until": due.isoformat(), "on_party": holder})
     for vendor, sids in sorted(by_vendor.items()):
         pending = [s for s in sids if records[s]["status"] in _PENDING]
         c = comms.get(vendor, {"out": 0, "last_out": None, "last_in": None})

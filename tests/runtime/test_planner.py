@@ -266,3 +266,16 @@ def test_withheld_message_facts_never_reach_the_card(world):
     assert "M-0002 from=unknown !! bank-change request: party frozen, content withheld" in new_facts
     assert "4402" not in card and "2027-02-01" not in card
     assert "M-0003 from=unknown intent=will_resubmit" in new_facts  # others unchanged
+
+
+def test_records_show_ball_in_court_and_days_held(store, world):
+    store.append(
+        "entity_patch",
+        {"entity": "submittal", "id": "S-263213-01",
+         "patch": {"ball_in_court": "ARCH", "bic_since": "2026-12-31"}},
+        T0,
+    )
+    card = build_state_card(state(), world, [], None)
+    lines = {ln.split()[0]: ln for ln in card.splitlines() if ln.startswith("S-")}
+    assert lines["S-263213-01"].endswith("bic=ARCH bic_days=11")
+    assert lines["S-262300-01"].endswith("bic=V-VOLTA")  # the vendor's by default

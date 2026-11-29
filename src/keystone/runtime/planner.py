@@ -172,6 +172,11 @@ def _record_lines(world: WorldService, now: datetime) -> tuple[list[str], list[s
             f"status={s['status']} due={s['due']} days_late={late} "
             f"promised_date={s.get('promised_date') or 'none'}"
         )
+        # R47: who holds the ball (engine-owned; defaults to the vendor), and for how long
+        line += f" bic={s.get('ball_in_court') or s['vendor_id']}"
+        if s.get("bic_since"):
+            held = (now.date() - datetime.fromisoformat(str(s["bic_since"])).date()).days
+            line += f" bic_days={max(0, held)}"
         required = s.get("required_docs") or []
         if required:  # R46: engine-owned; shown only for submittals that list documents
             received = set(s.get("docs_received") or [])

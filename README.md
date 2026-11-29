@@ -163,6 +163,7 @@ with 0 invariant violations, both clean and with the process killed at a crash p
 | Brief situation | Scenario | What Keystone does | Test |
 |---|---|---|---|
 | Late reply / silent vendor | `A3-late-submittals.yaml` | Chases, chases again after 3 business days, records promised dates from verified quotes, escalates the vendor that stays silent | `tests/harness/test_runner.py::test_a3_clean_run_passes_checkpoints` |
+| Late item held by the reviewer, not the vendor | `A3b-ball-in-court.yaml` | Reads who holds the ball (`bic=`, engine-owned). Never chases the vendor for an item the architect holds (the gate blocks it as `ball_not_in_court`); nudges the architect (awaiting approval) and escalates when the architect stays silent | `tests/harness/test_a3b_ball_in_court.py` |
 | Date slips after a promise | `B-date-slip.yaml` | Records the vendor's later verified date, recomputes schedule risk, and escalates `date_slipped` with the old and new dates quoted | `test_b_scenarios.py::test_date_slip_is_applied_and_escalated_once` |
 | Missing documents (partial submittal) | `B-missing-docs.yaml` | Records the documents the reply names (`docs_received`, engine-owned), asks the vendor for only the missing ones, and marks the submittal `submitted` when nothing is missing | `test_b_scenarios.py::test_missing_docs_asks_only_for_what_is_missing` |
 | Tool failure / outage | `B-tool-outage.yaml` | Each failed send is logged `tool_unavailable` and retried hourly, then goes out exactly once | `test_b_scenarios.py::test_brief_scenario_passes_clean[B-tool-outage]`, `test_runner.py::test_mail_outage_is_retried_without_duplicates` |
@@ -200,6 +201,7 @@ A judge can reach the same behaviours live with `sim_inject` (`date_slip`, `pric
 | Bank-change fraud | `Engine._fraud_guard`: freezes the vendor (`freeze-<party>`), withholds the email from the planner, queues a templated call-back to the contact on file, escalates once per vendor across jobs |
 | Site rules | `runtime/policy.py`: `rate_limit` and `require_before` rules as world `policy` records, evaluated in the gate (`policy_eval`); a block names the rule and the prior mail or intent that triggered it |
 | An approval only holds for the world it was asked about | `runtime/freshness.py`: a Tier-2 intent stores a snapshot; if the vendor wrote again or a named record changed before the send, the outbox voids it (`approval_stale`) and the job re-plans; `approve(id, digest)` refuses a mismatched digest |
+| Chase whoever holds the ball | `Submittal.ball_in_court` / `revision` / `bic_since` are engine-owned (a verified complete `submitted` reply hands the ball to the architect); `runtime/gate.py` `ball_not_in_court` blocks an email to a vendor about an item someone else holds |
 
 ## Models, cost and latency
 

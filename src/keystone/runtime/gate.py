@@ -2,7 +2,8 @@
 
 Tiers: READ=0, INTERNAL=1, EXTERNAL=2. Unknown action types are EXTERNAL (fail safe).
 Reasons are short machine strings: ``ok``, ``unknown_party``, ``self_recipient``,
-``missing_target``, ``out_of_scope_action`` (a type in ``scope.FORBIDDEN_ACTIONS``, checked
+``missing_target``, ``ball_not_in_court`` (an email to a vendor about a submittal that party
+does not hold, ruling R47), ``out_of_scope_action`` (a type in ``scope.FORBIDDEN_ACTIONS``, checked
 before everything else, ruling R43), ``provenance:<class>`` (an EXTERNAL action carrying an untrusted contact,
 bank or amount token, ruling R41), ``no_evidence``, ``policy:<rule_id>`` (the first active
 policy rule that blocks, ruling R44).
@@ -29,11 +30,12 @@ from enum import IntEnum
 from pydantic import BaseModel
 
 from keystone.runtime.decisions import Action
-from keystone.runtime.policy import RuleVerdict, evaluate
+from keystone.runtime.policy import RuleVerdict, action_items, evaluate
 from keystone.runtime.provenance import check_tier2_provenance
 from keystone.runtime.scope import FORBIDDEN_ACTIONS
 from keystone.runtime.state import IntentRecord, JobState
 from keystone.world.service import AGENT_ID, UnknownParty, WorldService
+from keystone.world.store import WorldStore
 
 
 class Tier(IntEnum):
@@ -70,6 +72,37 @@ def idempotency_key(job_id: str, step_id: str, action_type: str, target: dict, a
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+def ball_not_in_court(action: Action, world: WorldService | WorldStore) -> list[str]:
+    """Ruling R47: the submittals a ``send_email`` to a vendor is about whose ball is NOT in
+    that vendor's court (someone else, e.g. the architect, must act next). Chasing the
+    vendor for those is pointless and is blocked; nudge the holder or escalate instead.
+
+    The items are ``args.about`` plus known ids named in the subject or body. A recipient
+    that is not a vendor (the architect, the PM) is never blocked here, and neither is a
+    recipient of the same org as the holder (a delegate on file of the vendor's own firm,
+    R46 re-route). Reads go to the store directly, so an injected tool fault never applies.
+    """
+    store = world.store if isinstance(world, WorldService) else world
+    party_id = action.target.get("party_id")
+    recipient = store.get("party", party_id) if isinstance(party_id, str) else None
+    if action.type != "send_email" or recipient is None or recipient.get("role") != "vendor":
+        return []
+    subs = {str(s["id"]): s for s in store.query("submittal")}
+    blocked = []
+    for sid in sorted(action_items(action, set(subs))):
+        sub = subs.get(sid)
+        if sub is None:
+            continue
+        holder = sub.get("ball_in_court") or sub.get("vendor_id")
+        if holder == party_id:
+            continue
+        held_by = store.get("party", holder) if isinstance(holder, str) else None
+        if held_by is not None and held_by.get("org") == recipient.get("org"):
+            continue
+        blocked.append(sid)
+    return blocked
+
+
 class Gate:
     def check(
         self,
@@ -101,6 +134,8 @@ class Gate:
                 world.contacts_get(party_id)
             except UnknownParty:
                 return result(False, "unknown_party")
+            if ball_not_in_court(action, world):  # R47: chase whoever holds the ball
+                return result(False, "ball_not_in_court")
         elif action.type in ("update_record", "read"):
             entity, id_ = action.target.get("entity"), action.target.get("id")
             if not isinstance(entity, str) or not isinstance(id_, str):

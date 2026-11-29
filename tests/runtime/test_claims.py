@@ -137,3 +137,13 @@ def test_record_quote_in_card_format_with_wrong_value_fails(ctx):
         rec("S-262300-01", quote="S-263213-01 equipment=GEN-2A vendor=V-DYNAGEN")
     )
     assert not resolver.resolves(rec("S-262300-01", quote="S-262300-01 days_late=21"))
+
+
+def test_card_quote_checks_ball_in_court():
+    from keystone.runtime.claims import card_quote_matches
+
+    data = {"id": "S-1", "vendor_id": "V-A", "status": "pending", "ball_in_court": "ARCH"}
+    assert card_quote_matches("status=pending bic=ARCH bic_days=11", "S-1", data)
+    assert not card_quote_matches("status=pending bic=V-A", "S-1", data)
+    legacy = {"id": "S-1", "vendor_id": "V-A", "status": "pending"}  # no field: the vendor
+    assert card_quote_matches("bic=V-A", "S-1", legacy)

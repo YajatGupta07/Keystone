@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class Party(BaseModel):
@@ -58,7 +58,19 @@ class Submittal(BaseModel):
     # never write them, and the status becomes "submitted" only once nothing is missing.
     required_docs: list[str] = Field(default_factory=list)
     docs_received: list[str] = Field(default_factory=list)
+    # Ruling R47 (ball in court): the party who must act next on the submittal, the revision
+    # it is on, and since when that party has held it. All engine-owned: a verified
+    # ``submitted`` reply moves the ball to the reviewer. Defaults to the vendor.
+    ball_in_court: str | None = None
+    revision: int = 0
+    bic_since: date | None = None
     history: list[dict] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _default_ball_in_court(self) -> Submittal:
+        if self.ball_in_court is None:
+            self.ball_in_court = self.vendor_id
+        return self
 
 
 class Activity(BaseModel):

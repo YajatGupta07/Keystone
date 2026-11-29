@@ -153,6 +153,7 @@ _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
 _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
 _LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-owned
+_REVIEWER_ROLES = frozenset({"architect", "engineer"})  # who reviews a submittal (R47)
 _SETTLED = frozenset({"executed", "confirmed"})
 # Step-id prefixes only the engine may use; ``_apply_facts`` re-derives the first two.
 _ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-")
@@ -1210,11 +1211,30 @@ class Engine:
         sub = self.world.records_get("submittal", sid)
         required = list(sub.get("required_docs") or [])
         if not required:
-            return {"status": "submitted"}
+            return {"status": "submitted", **self._ball_to_reviewer(mid, observed)}
         received = self._docs_named(job_id, sid, sender, observed.get(mid))
         if len(received) == len(required):
-            return {"status": "submitted", "docs_received": received}
+            return {
+                "status": "submitted",
+                "docs_received": received,
+                **self._ball_to_reviewer(mid, observed),
+            }
         return {"docs_received": received}
+
+    def _ball_to_reviewer(self, mid: str, observed: dict[str, tuple[datetime, str]]) -> dict:
+        """R47: a verified, complete ``submitted`` reply hands the ball to the reviewer (the
+        architect or engineer on file, lowest id first), held since the reply was sent. The
+        patch depends only on the seed and the observation, so a re-derivation after a crash
+        gives the same idempotency key. With no reviewer on file the ball is not moved."""
+        reviewers = sorted(
+            p["id"]
+            for p in self.world.store.query("party")
+            if p.get("role") in _REVIEWER_ROLES
+        )
+        sent = observed.get(mid)
+        if not reviewers or sent is None:
+            return {}
+        return {"ball_in_court": reviewers[0], "bic_since": sent[0].date().isoformat()}
 
     def _request_missing_docs(
         self,

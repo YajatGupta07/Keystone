@@ -205,15 +205,16 @@ def check_report(
 
 
 # The state card renders a submittal as "<id> equipment=.. vendor=.. status=.. due=..
-# days_late=.. promised_date=.." (planner._record_lines), and the prompt tells the planner
-# to quote only card text. Card keys -> record fields; derived keys (days_late,
-# docs_missing) are computed by the card and not checked here.
+# days_late=.. promised_date=.. bic=.." (planner._record_lines), and the prompt tells the
+# planner to quote only card text. Card keys -> record fields; derived keys (days_late,
+# docs_missing, bic_days) are computed by the card and not checked here.
 _CARD_FIELDS = {
     "equipment": "equipment_id",
     "vendor": "vendor_id",
     "status": "status",
     "due": "due",
     "promised_date": "promised_date",
+    "bic": "ball_in_court",
 }
 _CARD_PAIR = re.compile(r"(\w+)=(\S+)")
 _CARD_ID = re.compile(r"(?<![\w-])S-\d{6}-\d{2}(?![\w-])")  # submittal ids
@@ -233,6 +234,8 @@ def card_quote_matches(quote: str, record_id: str, data: dict) -> bool:
         if field is None:
             continue
         actual = data.get(field)
+        if field == "ball_in_court" and not actual:
+            actual = data.get("vendor_id")  # the card's default holder (R47)
         expected = "none" if actual in (None, "") else str(actual)
         if value.rstrip(".,;)") != expected:
             return False
