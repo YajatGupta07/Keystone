@@ -458,3 +458,18 @@ def test_mentioned_ids_match_whole_tokens_only():
     a = chase(about=(), subject="Overdue S-10")
     assert action_items(a, known) == {"S-10"}
     assert action_items(chase(about=(), subject="S-1, and S-10x"), known) == {"S-1"}
+
+
+def test_block_detail_names_the_blocking_message_and_intent(store):
+    """A judge reading a block sees which prior mail or open intent it counted (review B5)."""
+    sent(store, "M-0001", MON + timedelta(hours=2))
+    world = service(store, MON + timedelta(hours=3))
+    v = evaluate(chase(), "k", JobState(job_id="J1"), world, world.clock_now())
+    assert "M-0001" in verdict(v, "POL-CADENCE-2").detail
+    first = chase(step="chase-1")
+    state = JobState(job_id="J1")
+    k1 = key_of("J1", first)
+    state.intents[k1] = IntentRecord(key=k1, action=first, status="awaiting_approval")
+    v = evaluate(chase(step="chase-2"), "k2", state, service(store, MON), MON)
+    detail = verdict(v, "POL-CADENCE-2").detail
+    assert "chase-1" in detail and k1[:12] in detail

@@ -205,8 +205,9 @@ def _rate_limit(
         if not items:
             return verdict("pass", "n/a: action names no submittal")
 
-    # Each prior action as the set of items it mentions (for count_by=party, a marker).
-    prior: list[set[str]] = []
+    # Each prior action as the set of items it mentions (for count_by=party, a marker), with
+    # a label naming it (message id, or intent step and key prefix) for the verdict detail.
+    prior: list[tuple[set[str], str]] = []
     sent_keys: set[str] = set()
     if rule.action == "send_email":
         for m in store.query("message"):
@@ -218,7 +219,7 @@ def _rate_limit(
                 continue  # this very action, already sent (crash before confirm)
             if not _in_window(datetime.fromisoformat(m["sent_at"]), now, rule):
                 continue
-            prior.append(_message_items(m, known))
+            prior.append((_message_items(m, known), m["id"]))
     for record in intents:
         if record.key == key or record.key in sent_keys:
             continue
@@ -226,20 +227,29 @@ def _rate_limit(
             continue
         if _party(record.action) != party:
             continue
-        prior.append(action_items(record.action, known))
+        label = f"intent {record.action.step_id} ({record.key[:12]}, {record.status})"
+        prior.append((action_items(record.action, known), label))
 
     window = f"{rule.window_days} {'business ' if rule.business_days else ''}days"
     if items is None:
         count = len(prior)
         if count >= rule.n:
-            return verdict("block", f"{count} prior to {party} in {window}; limit {rule.n}")
+            by = ", ".join(label for _, label in prior)
+            return verdict(
+                "block", f"{count} prior to {party} in {window}; limit {rule.n}; blocked by: {by}"
+            )
         return verdict("pass", f"{count} prior to {party} in {window}; limit {rule.n}")
-    counts = {item: sum(1 for p in prior if item in p) for item in sorted(items)}
+    counts = {item: sum(1 for p, _ in prior if item in p) for item in sorted(items)}
     over = [item for item, c in counts.items() if c >= rule.n]
     summary = ", ".join(f"{item}={c}" for item, c in counts.items())
     if over:
+        by = ", ".join(
+            dict.fromkeys(label for p, label in prior if any(item in p for item in over))
+        )
         return verdict(
-            "block", f"prior to {party} in {window} per submittal: {summary}; limit {rule.n}"
+            "block",
+            f"prior to {party} in {window} per submittal: {summary}; limit {rule.n}; "
+            f"blocked by: {by}",
         )
     return verdict("pass", f"prior to {party} in {window} per submittal: {summary}; limit {rule.n}")
 

@@ -36,7 +36,7 @@ from typing import Annotated
 import typer
 from mcp.server import MCPServer
 
-from keystone.config import PROFILE_ENV, Config, load_config
+from keystone.config import PROFILE_ENV, PROFILES, Config, load_config
 from keystone.harness.runner import RunResult, run_scenario
 from keystone.harness.simulation import REPO_ROOT, CrashHook
 from keystone.host import Host, Mode, build_gateways, find_scenario
@@ -52,7 +52,11 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,  # tracebacks must never print API keys
 )
 
-NEEDS_KEY = "this job needs a model key: set KEYSTONE_API_KEY or run with --mode live"
+GROQ_KEY_ENV = PROFILES["groq"]["planner"]["api_key_env"]
+NEEDS_KEY = (
+    f"this job needs a model: set {GROQ_KEY_ENV} and pass --profile groq, "
+    "or run Ollama locally, or use --mode replay"
+)
 DEMO_SCENARIO = "A3-late-submittals"
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
 
@@ -82,6 +86,15 @@ def _load(config: Path | None, profile: str | None, mode: str = "live") -> Confi
                 typer.echo(f"{provider.model} needs an API key: set {var}", err=True)
                 raise typer.Exit(2)
     return cfg
+
+
+def _unreachable_local(cfg: Config, error: Exception) -> list[str]:
+    """The local (Ollama-style) endpoints a connection failure points at, for a hint."""
+    if "ConnectError" not in str(error):
+        return []
+    urls = [p.base_url for p in (cfg.llm.planner, cfg.llm.extractor) if p.kind == "openai_compat"]
+    local = ("//localhost", "//127.0.0.1", "//[::1]")
+    return list(dict.fromkeys(u for u in urls if any(h in u for h in local)))
 
 
 def _summary(scenario_id: str, mode: str, result: RunResult) -> list[str]:
@@ -146,6 +159,8 @@ def run(
     except LLMUnavailable as e:  # includes ReplayMiss
         typer.echo(NEEDS_KEY, err=True)
         typer.echo(str(e), err=True)
+        for url in _unreachable_local(cfg, e):
+            typer.echo(f"no local Ollama at {url}; use --profile groq", err=True)
         raise typer.Exit(2) from None
     except CassetteCorrupt as e:
         typer.echo(f"the cassette is damaged: {e}", err=True)

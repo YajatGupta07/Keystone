@@ -85,6 +85,7 @@ class Ledger:
         self.db_path = Path(db_path)
         self.branch_id = branch_id
         self._cache: list[LedgerEvent] = []  # every event read so far, in seq order
+        self._by_job: dict[str, list[LedgerEvent]] = {}  # the same events, per job (B8)
         # isolation_level=None: we issue BEGIN/COMMIT ourselves.
         self._conn = sqlite3.connect(self.db_path, isolation_level=None)
         _tune(self._conn)
@@ -133,11 +134,10 @@ class Ledger:
         read-only: they are shared between calls.
         """
         self._read_new()
-        return [
-            e
-            for e in self._cache
-            if (job_id is None or e.job_id == job_id) and (upto_seq is None or e.seq <= upto_seq)
-        ]
+        source = self._cache if job_id is None else self._by_job.get(job_id, [])
+        if upto_seq is None:
+            return list(source)
+        return [e for e in source if e.seq <= upto_seq]
 
     def _read_new(self) -> None:
         last = self._cache[-1].seq if self._cache else 0
@@ -146,7 +146,7 @@ class Ledger:
             " FROM ledger_events WHERE branch_id = ? AND seq > ? ORDER BY seq",
             (self.branch_id, last),
         ).fetchall()
-        self._cache.extend(
+        new = [
             LedgerEvent(
                 seq=seq,
                 branch_id=branch,
@@ -158,7 +158,10 @@ class Ledger:
                 parent_seq=parent,
             )
             for seq, branch, job, sim, wall, kind, payload, parent in rows
-        )
+        ]
+        self._cache.extend(new)
+        for e in new:
+            self._by_job.setdefault(e.job_id, []).append(e)
 
     def fork(self, new_branch_id: str, upto_seq: int) -> Ledger:
         """Copy events 1..upto_seq into a new branch (same seqs) and return its ledger."""

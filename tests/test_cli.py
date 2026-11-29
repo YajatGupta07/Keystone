@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import httpx
+import pytest
 from typer.testing import CliRunner
 
 from keystone import cli
@@ -28,8 +30,28 @@ cassette_dir = "{cassettes}"
 """
 
 REAL_TOML = FAKE_TOML.replace('"fake"', '"openai_compat"').replace(
-    'base_url = ""', 'base_url = "http://127.0.0.1:9/v1"'
+    'base_url = ""', 'base_url = "http://model.test/v1"'
 )
+OLLAMA_TOML = REAL_TOML.replace("http://model.test/v1", cli.DEFAULT_BASE_URL)
+
+
+def _refused(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused", request=request)
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Rule 9: every real provider built in these tests talks to a MockTransport that refuses
+    the connection, so no test can open a socket."""
+    from keystone.llm import gateway
+
+    real_init = gateway.OpenAICompatProvider.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(_refused)
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(gateway.OpenAICompatProvider, "__init__", init)
 
 
 def write_config(tmp_path: Path, toml: str = FAKE_TOML) -> Path:
@@ -67,8 +89,11 @@ def test_cli_replay_miss_exits_2(tmp_path, monkeypatch):
     )
     assert result.exit_code == 2
     lines = result.output.splitlines()
-    assert lines[0] == "this job needs a model key: set KEYSTONE_API_KEY or run with --mode live"
-    assert NEEDS_KEY == lines[0]
+    assert lines[0] == (
+        "this job needs a model: set GROQ_API_KEY and pass --profile groq, "
+        "or run Ollama locally, or use --mode replay"
+    )
+    assert NEEDS_KEY == lines[0] and "KEYSTONE_API_KEY" not in result.output
     assert "no cassette entry" in lines[1]  # the underlying cause
 
 
@@ -296,3 +321,21 @@ def test_bench_models_bad_cases_dir_is_a_usage_error(tmp_path):
 
 def test_typer_app_hides_locals_in_tracebacks():
     assert app.pretty_exceptions_show_locals is False
+
+
+def test_no_local_ollama_prints_a_hint(tmp_path):
+    result = runner.invoke(
+        app, ["run", "A3", "--mode", "live", "--workdir", str(tmp_path / "w"),
+              "--config", str(write_config(tmp_path, OLLAMA_TOML))],
+    )  # fmt: skip
+    assert result.exit_code == 2
+    assert NEEDS_KEY in result.output and "ConnectError" in result.output
+    assert f"no local Ollama at {cli.DEFAULT_BASE_URL}; use --profile groq" in result.output
+
+
+def test_unreachable_remote_endpoint_gets_no_ollama_hint(tmp_path):
+    result = runner.invoke(
+        app, ["run", "A3", "--mode", "live", "--workdir", str(tmp_path / "w"),
+              "--config", str(write_config(tmp_path, REAL_TOML))],
+    )  # fmt: skip
+    assert result.exit_code == 2 and "no local Ollama" not in result.output

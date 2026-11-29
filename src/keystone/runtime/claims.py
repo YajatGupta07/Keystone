@@ -23,7 +23,7 @@ Everything here is deterministic: no model is consulted.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 
 from pydantic import BaseModel, Field
 
@@ -168,13 +168,20 @@ def check_report(
     resolver: EvidenceResolver,
     risk: list[RiskItem],
     entity_ids: set[str],
+    withheld: Collection[str] = (),
 ) -> ClaimCheckResult:
+    """``withheld``: message ids whose content the planner never saw (R42: bank-change
+    requests and later mail from a frozen sender); a ref to one is dropped like an
+    unresolvable one, and a line left with no evidence because of it is dropped as
+    ``withheld``."""
     lines = []
     dropped: list[DroppedClaim] = []
     for line in report.lines:
-        kept = [e for e in line.evidence if resolver.resolves(e)]
+        hidden = [e for e in line.evidence if e.kind == "message" and e.id in withheld]
+        kept = [e for e in line.evidence if e not in hidden and resolver.resolves(e)]
         if not kept:
-            dropped.append(DroppedClaim(text=line.text, reason="no_evidence"))
+            reason = "withheld" if hidden else "no_evidence"
+            dropped.append(DroppedClaim(text=line.text, reason=reason))
             continue
         texts = [resolver.text_of(e) or "" for e in kept]
         ids = {e.id for e in kept}

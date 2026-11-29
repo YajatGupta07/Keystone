@@ -2029,3 +2029,186 @@ def test_planner_escalation_about_known_id_kept_and_unknown_left(tmp_path):
     env.engine.wake(job, "start")
     abouts = sorted(e.about for e in env.engine.state(job).escalations)
     assert abouts == ["V-VOLTA", "the weather"]
+
+
+# ---- whole-project review fixes (2026-11-29) ------------------------------------------
+
+
+def all_intents(env):
+    return [e.payload for e in env.ledger.events() if e.kind is EventKind.intent]
+
+
+def all_escalations(env):
+    return [
+        (e.job_id, e.payload["escalation"]["about"], e.payload["escalation"]["reason"])
+        for e in env.ledger.events()
+        if e.kind is EventKind.escalation
+    ]
+
+
+def test_fraud_guard_acts_once_across_two_jobs(tmp_path):
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": NO_INFO}))
+    job1 = env.engine.start_job(GOAL)
+    job2 = env.engine.start_job(GOAL + " (second job)")
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
+
+    env.engine.wake(job1, "inbound")
+    env.engine.wake(job2, "inbound")
+    env.clock.advance_to(T0 + timedelta(hours=1))
+    env.engine.wake(job2, "timer")
+    env.engine.wake(job1, "timer")
+
+    steps = sorted(p["action"]["step_id"] for p in all_intents(env))
+    assert steps == ["callback-V-VOLTA", "freeze-V-VOLTA"]
+    assert all_escalations(env) == [(job1, "V-VOLTA", "fraud_guard:bank_change")]
+    assert len(env.world.records_get("party", "V-VOLTA")["history"]) == 1
+    # the second job still never sees the content
+    assert env.engine._withheld(job2) == env.engine._withheld(job1) != set()
+
+
+def test_fraud_guard_refreezes_after_a_human_lifts_the_freeze(tmp_path):
+    env, job = fraud_env(tmp_path)
+    first = env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
+    [approval] = env.engine.wake(job, "inbound").awaiting
+    env.engine.approve(approval)  # the first call-back is sent
+    # a human verifies and lifts the freeze in the world
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    env.world.records_update("party", "V-VOLTA", {"remit_status": "active"}, "human-unfreeze", [])
+    env.engine.wake(job, "timer")  # re-derivation never re-freezes on the old email
+    assert env.world.records_get("party", "V-VOLTA")["remit_status"] == "active"
+
+    env.clock.advance_to(T0 + timedelta(hours=4))
+    second = env.deliver("V-VOLTA", "Reminder: our banking details changed, new account 5512 0098 7766.")
+    result = env.engine.wake(job, "inbound")
+
+    assert env.world.records_get("party", "V-VOLTA")["remit_status"] == "frozen"
+    steps = intents_by_step(env.engine, job)
+    assert f"freeze-V-VOLTA@{second.id}" in steps and f"callback-V-VOLTA@{second.id}" in steps
+    assert steps[f"freeze-V-VOLTA@{second.id}"].action.evidence[0].id == second.id
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert reasons == [
+        ("V-VOLTA", "fraud_guard:bank_change"),
+        ("V-VOLTA", f"fraud_guard:bank_change:{second.id}"),
+    ]
+    assert len(result.awaiting) == 1  # one open call-back for the sender
+    assert second.id in env.engine._withheld(job) and first.id in env.engine._withheld(job)
+
+    env.clock.advance_to(T0 + timedelta(hours=5))
+    again = env.engine.wake(job, "timer")  # idempotent
+    assert again.escalations == 0 and len(all_intents(env)) == 4
+
+
+def test_refreeze_keeps_one_open_callback_per_sender(tmp_path):
+    env, job = fraud_env(tmp_path)
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
+    env.engine.wake(job, "inbound")  # call-back awaiting approval, not sent
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    env.world.records_update("party", "V-VOLTA", {"remit_status": "active"}, "human-unfreeze", [])
+    env.clock.advance_to(T0 + timedelta(hours=4))
+    second = env.deliver("V-VOLTA", "Reminder: our banking details changed, new account 5512 0098 7766.")
+
+    result = env.engine.wake(job, "inbound")
+
+    assert env.world.records_get("party", "V-VOLTA")["remit_status"] == "frozen"
+    steps = intents_by_step(env.engine, job)
+    assert f"freeze-V-VOLTA@{second.id}" in steps
+    assert f"callback-V-VOLTA@{second.id}" not in steps  # the first one is still open
+    assert len(result.awaiting) == 1
+    assert ("V-VOLTA", f"fraud_guard:bank_change:{second.id}") in [
+        (e.about, e.reason) for e in env.engine.state(job).escalations
+    ]
+
+
+def test_observe_confidence_note_backfilled_after_crash(tmp_path, monkeypatch):
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    msg = env.deliver("V-VOLTA", VOLTA_BODY)
+    real = Engine._note_confidence
+
+    def crash_on_observe(self, ctx, step_id, *args, **kwargs):
+        if step_id.startswith("observe-"):
+            raise SimulatedCrash("after observation, before its note")
+        return real(self, ctx, step_id, *args, **kwargs)
+
+    monkeypatch.setattr(Engine, "_note_confidence", crash_on_observe)
+    with pytest.raises(SimulatedCrash):
+        env.engine.wake(job, "inbound")
+    monkeypatch.setattr(Engine, "_note_confidence", real)
+    env.clock.advance_to(T0 + timedelta(hours=1))
+    env.engine.wake(job, "restart")
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    env.engine.wake(job, "timer")
+
+    notes = [
+        e.payload["confidence"] for e in env.events(job, EventKind.engine_note)
+        if "confidence" in e.payload and e.payload["confidence"]["step_id"] == f"observe-{msg.id}"
+    ]  # fmt: skip
+    [obs] = env.events(job, EventKind.observation)
+    assert len(notes) == 1 and notes[0]["value"] == obs.payload["confidence"]["value"]
+    assert notes[0]["message_id"] == msg.id
+
+
+def test_approved_intent_blocked_on_resubmit_is_closed_out_once(tmp_path, monkeypatch):
+    from keystone.runtime.gate import GateResult
+
+    env = Env(tmp_path, planner(sequence(chase_late, wait_only)))
+    job = env.engine.start_job(GOAL)
+    result = env.engine.wake(job, "start")
+    aid = result.awaiting[0]
+    record = next(i for i in env.engine.state(job).intents.values() if i.approval_id == aid)
+    # the grant lands, then the process dies before executing it
+    env.ledger.append(job, EventKind.approval_granted, {"approval_id": aid, "by": "pm"}, T0)
+    real_check = Gate.check
+
+    def refuse(self, action, state, world, other_intents=()):
+        if action.step_id == record.action.step_id:
+            return GateResult(allowed=False, needs_approval=False, reason="unknown_party", tier=2)
+        return real_check(self, action, state, world, other_intents)
+
+    monkeypatch.setattr(Gate, "check", refuse)
+    env.clock.advance_to(T0 + timedelta(hours=1))
+    env.engine.wake(job, "restart")
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    second = env.engine.wake(job, "timer")
+
+    closes = [
+        e.payload for e in env.events(job, EventKind.engine_note)
+        if e.payload.get("key") == record.key
+    ]  # fmt: skip
+    assert closes == [{"key": record.key, "outcome": "blocked_on_resubmit"}]
+    blocked = [e for e in env.engine.state(job).escalations if e.reason == "gate:unknown_party"]
+    assert len(blocked) == 1 and second.escalations == 0
+    assert env.outbound() == []
+
+
+def test_report_refs_to_withheld_messages_are_dropped(tmp_path):
+    def report(card):
+        return {
+            "done": True,
+            "report": {
+                "lines": [
+                    {"text": "Volta wrote about payment", "confidence": 0.9,
+                     "evidence": [{"kind": "message", "id": "M-0001"}]},
+                    {"text": "S-262300-01: status pending", "confidence": 0.9,
+                     "evidence": [{"kind": "record", "id": "S-262300-01"},
+                                  {"kind": "message", "id": "M-0001"}]},
+                ],
+            },
+        }  # fmt: skip
+
+    env = Env(tmp_path, planner(report), extractor({"V-VOLTA": NO_INFO}))
+    job = env.engine.start_job(GOAL)
+    # no call-back to wait for, so the job can report in this wake
+    env.world.records_update(
+        "party", "V-VOLTA", {"trusted_contact_on_file": False}, "seed-untrusted", []
+    )
+    env.deliver("V-VOLTA", FRAUD_EMAIL_BODY, msg_id="M-0001")
+    env.engine.wake(job, "inbound")
+
+    [event] = env.events(job, EventKind.report)
+    lines = event.payload["report"]["lines"]
+    assert [ln["text"] for ln in lines] == ["S-262300-01: status pending"]
+    assert [e["id"] for e in lines[0]["evidence"]] == ["S-262300-01"]
+    assert event.payload["claims_dropped"] == [
+        {"text": "Volta wrote about payment", "reason": "withheld"}
+    ]

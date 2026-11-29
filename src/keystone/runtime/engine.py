@@ -55,7 +55,9 @@ freezes the sender (a Tier-1 ``update_record party.remit_status=frozen``, step
 ``freeze-<party>``), queues a templated Tier-2 call-back to the party's contact on file
 (step ``callback-<party>``, built only from the party record, so it carries nothing from
 the email) and escalates ``fraud_guard:bank_change`` about the party. Both steps are keyed
-per party, not per message, so repeated emails freeze once and queue one call-back. With
+per party, not per message, and the guard acts once per party across all jobs, so repeated
+emails freeze once and queue one call-back. After a human lifts the freeze, a new request
+freezes again under steps keyed by its message id (``freeze-<party>@<mid>``). With
 no trusted contact on file there is no call-back and the reason is
 ``fraud_guard:no_trusted_contact``. The planner can never propose an engine step
 (``apply-``, ``freeze-``, ``callback-``) or write a party record.
@@ -98,7 +100,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from pydantic import BaseModel, Field
 
@@ -221,6 +223,22 @@ _REFUSALS: dict[str, tuple[str, list[str]]] = {
 }
 
 
+def _episode_step(step_id: str, kind: str, party: str) -> bool:
+    """``<kind>-<party>`` or a re-freeze episode's ``<kind>-<party>@<mid>`` (review B2)."""
+    base = f"{kind}-{party}"
+    return step_id == base or step_id.startswith(base + "@")
+
+
+def _trigger_of(record: IntentRecord) -> str | None:
+    """The message a freeze intent cites (the bank-change request that triggered it)."""
+    return next((e.id for e in record.action.evidence if e.kind == "message"), None)
+
+
+def _instant(value: object) -> datetime:
+    at = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+
+
 def _is_permanent_failure(outcome: Outcome) -> bool:
     """The world refused the effect for a reason a retry cannot fix (not an outage)."""
     return outcome.status == "failed" and outcome.error not in (None, "tool_unavailable")
@@ -245,6 +263,9 @@ class _Wake:
     executed: list[str] = field(default_factory=list)
     escalations: int = 0
     error: str | None = None  # the wake_error this wake stopped early with, if any
+    # every other job's intents, folded once per wake (review B8): only this job appends
+    # while the wake runs, so they cannot change under it
+    other_intents: list[IntentRecord] | None = None
 
 
 class Engine:
@@ -267,6 +288,7 @@ class Engine:
         self.outbox = outbox
         self.gate = gate
         self.day0 = day0
+        self._fold_cache: dict[str, tuple[int, JobState]] = {}
 
     # ---- public API -----------------------------------------------------
 
@@ -277,7 +299,17 @@ class Engine:
         return job_id
 
     def state(self, job_id: str) -> JobState:
-        return fold(self.ledger.events(job_id))
+        """``fold`` of the job's events, memoized on the job's last seq (review B8): the log is
+        append-only, so the same last seq means the same events. Treat the result as
+        read-only; it is shared until the job's next event."""
+        events = self.ledger.events(job_id)
+        last = events[-1].seq if events else 0
+        hit = self._fold_cache.get(job_id)
+        if hit is not None and hit[0] == last:
+            return hit[1]
+        state = fold(events)
+        self._fold_cache[job_id] = (last, state)
+        return state
 
     def wake(self, job_id: str, reason: str) -> WakeResult:
         events = self.ledger.events(job_id)
@@ -675,6 +707,11 @@ class Engine:
             observed[p["message_id"]] = (datetime.fromisoformat(p["sent_at"]), p["message_id"])
             if ev.job_id == ctx.job_id:
                 mine.append(p)
+        noted = {
+            ev.payload["confidence"].get("step_id")
+            for ev in self.ledger.events(ctx.job_id)
+            if ev.kind is EventKind.engine_note and "confidence" in ev.payload
+        }
         for p in mine:
             if self._fraud_guard(ctx, p):
                 continue  # nothing from a bank-change request is ever applied (R42)
@@ -687,6 +724,13 @@ class Engine:
             facts = ReplyFacts.model_validate(p["facts"])
             if p.get("confidence") is not None:
                 score = ConfidenceScore.model_validate(p["confidence"])
+                # review B4: a crash between the observation and its confidence note lost
+                # the note; back-fill it once from the stored score (never re-scored)
+                if f"observe-{p['message_id']}" not in noted:
+                    self._note_confidence(
+                        ctx, f"observe-{p['message_id']}", None, score, facts.confidence,
+                        message_id=p["message_id"],
+                    )
             else:  # observed before R40: score as of its sending, never a moving now
                 sent_at = datetime.fromisoformat(p["sent_at"])
                 body = self.world.mail_read(p["message_id"]).body
@@ -698,74 +742,155 @@ class Engine:
         """H4 (ruling R42): True if the observed message asks to change bank or remittance
         details. Then its facts are never applied; instead the sender is frozen, a
         templated call-back to its contact on file is queued for approval, and the case is
-        escalated. Every step is keyed per party and idempotent, so this re-runs safely on
-        every wake and for every such message."""
+        escalated. Every step is idempotent, so this re-runs safely on every wake and for
+        every such message.
+
+        Freeze episodes (review B1/B2). Every job observes every inbound message, so the
+        guard acts once per party across ALL jobs: a message whose episode is owned by
+        another job's freeze intent is only withheld here. The first bank-change request
+        for a party opens the episode ``freeze-<party>`` / ``callback-<party>`` /
+        ``fraud_guard:bank_change``; later requests while it is open (frozen, or the freeze
+        still pending) collapse onto it. Once a human has lifted the freeze in the world, a
+        request DELIVERED AFTER that lift opens a new episode keyed by its message id
+        (``freeze-<party>@<mid>``, ``callback-<party>@<mid>``,
+        ``fraud_guard:bank_change:<mid>``): the party is frozen again and escalated again,
+        and a call-back is queued unless one for the party is still open (one open call-back
+        per party)."""
         spans = (obs.get("signals") or {}).get("bank_change") or []
         if not spans:
             return False
         mid, sender = obs["message_id"], obs["from_party"]
-        msg_ref = EvidenceRef(kind="message", id=mid, quote=spans[0])
         try:
             party = self.world.contacts_get(sender)
         except UnknownParty:
             party = None
-        intents = self.state(ctx.job_id).intents
-        if party is not None:
-            freeze = Action(
-                type="update_record",
-                step_id=f"freeze-{sender}",
-                target={"entity": "party", "id": sender},
-                args={"patch": {"remit_status": "frozen"}},
-                evidence=[msg_ref],
-                confidence=1.0,
-                rationale="fraud guard: remittance change requested by email",
+        own = self.state(ctx.job_id).intents
+        everyone = [*own.values(), *self._other_intents_cached(ctx)]
+        freezes = [i for i in everyone if _episode_step(i.action.step_id, "freeze", sender)]
+        episode = self._freeze_episode(mid, sender, freezes)
+        if episode is not None and episode.key not in own:
+            return True  # another job owns this episode: withheld here, acted on there
+        if episode is not None:
+            trigger = _trigger_of(episode) or mid
+            first = episode.action.step_id == f"freeze-{sender}"
+        else:
+            trigger, first = mid, not freezes
+        suffix = "" if first else f"@{trigger}"
+        trigger_spans = spans
+        if trigger != mid:
+            trigger_spans = self._bank_spans(ctx.job_id, trigger) or spans
+        msg_ref = EvidenceRef(kind="message", id=trigger, quote=trigger_spans[0])
+        if episode is not None and episode.status not in _SETTLED:
+            self._submit(ctx, episode.action)  # finish the recorded freeze (re-derived)
+        elif episode is None and party is not None:
+            self._submit(
+                ctx,
+                Action(
+                    type="update_record",
+                    step_id=f"freeze-{sender}{suffix}",
+                    target={"entity": "party", "id": sender},
+                    args={"patch": {"remit_status": "frozen"}},
+                    evidence=[msg_ref],
+                    confidence=1.0,
+                    rationale="fraud guard: remittance change requested by email",
+                ),
             )
-            existing = intents.get(self._key(ctx.job_id, freeze))
-            if existing is None or existing.status not in _SETTLED:
-                self._submit(ctx, freeze)
         trusted = party is not None and party.trusted_contact_on_file
+        open_elsewhere = False
         if trusted:
             callback = Action(
                 type="send_email",
-                step_id=f"callback-{sender}",
+                step_id=f"callback-{sender}{suffix}",
                 target={"party_id": sender},
                 args={
                     "subject": CALLBACK_SUBJECT.format(party_id=sender),
-                    "body": CALLBACK_TEMPLATE.format(name=party.name, org=party.org, mid=mid),
+                    "body": CALLBACK_TEMPLATE.format(
+                        name=party.name, org=party.org, mid=trigger
+                    ),
                     "about": [],
                 },
                 evidence=[
                     EvidenceRef(kind="record", id=sender),
-                    EvidenceRef(kind="message", id=mid),
+                    EvidenceRef(kind="message", id=trigger),
                 ],
                 confidence=1.0,
                 rationale="fraud guard: verify via the contact on file",
             )
-            # one call-back per party: later requests collapse onto the same key, and an
-            # unfinished one is finished by _resubmit_open_intents / _retry_outage_failures
-            if self._key(ctx.job_id, callback) not in intents:
+            # one call-back per episode, and at most one open per party: an unfinished one is
+            # finished by _resubmit_open_intents / _retry_outage_failures
+            key = self._key(ctx.job_id, callback)
+            open_elsewhere = any(
+                _episode_step(i.action.step_id, "callback", sender)
+                and i.status in ("recorded", "awaiting_approval", "approved")
+                and i.key != key
+                for i in everyone
+            )
+            if key not in own and not open_elsewhere:
                 self._submit(ctx, callback)
         reason = "fraud_guard:bank_change" if trusted else "fraud_guard:no_trusted_contact"
-        follow_up = (
-            "a call-back to the contact on file awaits approval"
-            if trusted
-            else "there is no trusted contact on file to call back"
-        )
+        if open_elsewhere:
+            follow_up = "a call-back to the contact on file already awaits approval"
+        elif trusted:
+            follow_up = "a call-back to the contact on file awaits approval"
+        else:
+            follow_up = "there is no trusted contact on file to call back"
+        again = "" if first else " again, after the earlier freeze was lifted"
         self._escalate(
             ctx,
             Escalation(
                 about=sender,
-                question=f"Message {mid} from {sender} asks to change bank or remittance "
-                f"details. Remittances to {sender} are frozen and {follow_up}. Nothing "
-                "from the message was applied. How should we proceed?",
+                question=f"Message {trigger} from {sender} asks to change bank or remittance "
+                f"details. Remittances to {sender} are frozen{again} and {follow_up}. "
+                "Nothing from the message was applied. How should we proceed?",
                 options=["keep details on file", "change only after verified call-back"],
                 evidence=[msg_ref],
                 confidence=deterministic("fraud_guard").value,
-                reason=reason,
+                reason=f"{reason}{suffix.replace('@', ':')}",
             ),
             score=deterministic("fraud_guard"),
         )
         return True
+
+    def _freeze_episode(
+        self, mid: str, sender: str, freezes: list[IntentRecord]
+    ) -> IntentRecord | None:
+        """The freeze intent (any job) whose episode message ``mid`` belongs to, or None when
+        ``mid`` opens a new one: no freeze for the party exists yet, or a human lifted the
+        last freeze in the world and ``mid`` was delivered after that lift."""
+        for record in freezes:
+            if _trigger_of(record) == mid:
+                return record
+        if not freezes:
+            return None
+        latest = max(freezes, key=self._trigger_time)
+        party = self.world.store.get("party", sender) or {}
+        if party.get("remit_status") == "frozen":
+            return latest
+        delivered, lifted, frozen_once = None, None, False
+        for ev in self.world.store.events():
+            p = ev.payload
+            if ev.kind == "message_delivered" and p["message"]["id"] == mid:
+                delivered = ev.seq
+            elif ev.kind == "entity_patch" and p["entity"] == "party" and p["id"] == sender:
+                status = (p.get("patch") or {}).get("remit_status")
+                if status == "frozen":
+                    frozen_once = True
+                elif status is not None and frozen_once:
+                    lifted = ev.seq
+        if lifted is not None and delivered is not None and delivered > lifted:
+            return None
+        return latest  # still pending (e.g. the freeze failed on an outage), or older mail
+
+    def _trigger_time(self, record: IntentRecord) -> tuple[datetime, str]:
+        mid = _trigger_of(record) or ""
+        sent = (self.world.store.get("message", mid) or {}).get("sent_at")
+        return (_instant(sent) if sent else datetime.min.replace(tzinfo=UTC), mid)
+
+    def _bank_spans(self, job_id: str, mid: str) -> list[str]:
+        for ev in self.ledger.events(job_id):
+            if ev.kind is EventKind.observation and ev.payload["message_id"] == mid:
+                return list((ev.payload.get("signals") or {}).get("bank_change") or [])
+        return []
 
     def _frozen_since(self, party_id: str) -> tuple[datetime, str] | None:
         """``(sent_at, id)`` of the message that froze the party, if it is frozen now
@@ -1451,12 +1576,16 @@ class Engine:
         ``apply-`` and ``freeze-`` updates are left to ``_apply_facts``, which re-derives
         them first.
         """
+        closed = self._closed(ctx.job_id)
         for record in self.state(ctx.job_id).intents.values():
-            if record.status not in ("recorded", "approved"):
+            if record.status not in ("recorded", "approved") or record.key in closed:
                 continue
             if record.action.step_id.startswith(_REDERIVED_STEPS):
                 continue
-            self._submit(ctx, record.action)
+            if not self._submit(ctx, record.action):
+                # review B6: the gate now refuses it (escalated once by _block); close it
+                # out so it is settled and never resubmitted or a reason to wake
+                self._close_out(ctx, record, "blocked_on_resubmit")
 
     @staticmethod
     def _key(job_id: str, action: Action) -> str:
@@ -1494,9 +1623,10 @@ class Engine:
             score=deterministic(f"gate:{reason}"),
         )
 
-    def _submit(self, ctx: _Wake, action: Action) -> None:
+    def _submit(self, ctx: _Wake, action: Action) -> bool:
+        """Gate and submit; False if the gate blocked it (and escalated), else True."""
         state = self.state(ctx.job_id)
-        result = self.gate.check(action, state, self.world, self._other_intents(ctx.job_id))
+        result = self.gate.check(action, state, self.world, self._other_intents_cached(ctx))
         if result.policy:  # R44: every real policy evaluation is logged, pass or block
             self._append(
                 ctx,
@@ -1510,7 +1640,7 @@ class Engine:
             )
         if not result.allowed:
             self._block(ctx, action, result.reason)
-            return
+            return False
         outcome = self.outbox.submit(ctx.job_id, action, result, ctx.now)
         if outcome.status == "executed":
             ctx.executed.append(outcome.key)
@@ -1520,13 +1650,19 @@ class Engine:
             self._escalate(
                 ctx, self._failure_escalation(action, outcome), score=deterministic("effect_failed")
             )
+        return True
+
+    def _other_intents_cached(self, ctx: _Wake) -> list[IntentRecord]:
+        if ctx.other_intents is None:
+            ctx.other_intents = self._other_intents(ctx.job_id)
+        return ctx.other_intents
 
     def _other_intents(self, job_id: str) -> list[IntentRecord]:
         """Every other job's intents (R44 review): policy rules count open intents across
         jobs, so two jobs cannot each admit a chase that together break a rule. The ledger
         caches its events, so this is a fold per other job, with no extra reads."""
         jobs = sorted({e.job_id for e in self.ledger.events()} - {job_id})
-        return [r for j in jobs for r in fold(self.ledger.events(j)).intents.values()]
+        return [r for j in jobs for r in self.state(j).intents.values()]
 
     def _retry_outage_failures(self, ctx: _Wake) -> None:
         """Re-run intents whose last failure was a tool outage (after reconcile, so safe).
@@ -1568,7 +1704,8 @@ class Engine:
             for entity in ("submittal", "party", "equipment")
             for r in self.world.records_query(entity)
         } | {a.id for a in self.world.schedule_get()}
-        return check_report(report, resolver, risk, entity_ids)
+        # review B7: a report may not cite what the planner was never shown (R42)
+        return check_report(report, resolver, risk, entity_ids, self._withheld(job_id))
 
     def _all_computation_ids(self) -> set[str]:
         return {f"cpm-risk:{s['id']}" for s in self.world.records_query("submittal")}
