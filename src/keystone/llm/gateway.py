@@ -136,7 +136,12 @@ class OpenAICompatProvider:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
                 resp = self._post_with_backoff(client, body, headers)
             if not resp.is_success:
-                raise LLMUnavailable(f"provider returned HTTP {resp.status_code}")
+                failed = _failed_generation(resp)
+                if failed is not None:  # the repair loop validates it and asks again
+                    return RawCompletion(failed, None, None)
+                raise LLMUnavailable(
+                    f"provider returned HTTP {resp.status_code}{_error_detail(resp)}"
+                )
             data = resp.json()
             text = data["choices"][0]["message"]["content"]
             if not isinstance(text, str):
@@ -149,6 +154,36 @@ class OpenAICompatProvider:
             raise LLMUnavailable(f"malformed provider response: {type(e).__name__}") from e
         usage = data.get("usage") or {}
         return RawCompletion(text, usage.get("prompt_tokens"), usage.get("completion_tokens"))
+
+
+def _provider_error(resp: httpx.Response) -> dict:
+    try:
+        err = resp.json().get("error")
+    except (ValueError, AttributeError):
+        return {}
+    return err if isinstance(err, dict) else {}
+
+
+def _failed_generation(resp: httpx.Response) -> str | None:
+    """Groq answers HTTP 400 ``json_validate_failed`` when the model's JSON misses the
+    schema, with the model's text in ``error.failed_generation``. That is invalid model
+    output (repairable), not an unavailable provider (first live run of A3c/B-missing-docs)."""
+    err = _provider_error(resp)
+    text = err.get("failed_generation")
+    if (
+        resp.status_code == 400
+        and err.get("code") == "json_validate_failed"
+        and isinstance(text, str)
+    ):
+        return text
+    return None
+
+
+def _error_detail(resp: httpx.Response) -> str:
+    """The provider's error code and message (never the request), so a failure says why."""
+    err = _provider_error(resp)
+    detail = " ".join(str(err[k]) for k in ("code", "message") if err.get(k))
+    return f": {detail[:200]}" if detail else ""
 
 
 class FakeProvider:
@@ -164,7 +199,9 @@ class FakeProvider:
         return RawCompletion(self.responder(messages), None, None)
 
 
-def make_provider(cfg: ProviderConfig, responder: Callable[[list[dict]], str] | None = None) -> LLMProvider:
+def make_provider(
+    cfg: ProviderConfig, responder: Callable[[list[dict]], str] | None = None
+) -> LLMProvider:
     if cfg.kind == "fake":
         if responder is None:
             raise ValueError("kind 'fake' requires a responder")
@@ -223,7 +260,9 @@ class Gateway:
         self.cassette = cassette
         self.pricing = pricing
 
-    def _attempt(self, messages: list[dict], schema: dict) -> tuple[RawCompletion, float, bool, float | None]:
+    def _attempt(
+        self, messages: list[dict], schema: dict
+    ) -> tuple[RawCompletion, float, bool, float | None]:
         """One provider round. Returns (completion, latency_ms, cassette_hit, cost_usd)."""
         completion: RawCompletion | None = None
         latency_ms = 0.0
@@ -231,10 +270,14 @@ class Gateway:
         key = None
         if self.mode != "live":
             assert self.cassette is not None
-            key = self.cassette.key(self.provider.name, self.provider.model, messages, schema, PARAMS)
+            key = self.cassette.key(
+                self.provider.name, self.provider.model, messages, schema, PARAMS
+            )
             entry = self.cassette.get_entry(key)
             if entry is not None:
-                completion = RawCompletion(entry["text"], entry["input_tokens"], entry["output_tokens"])
+                completion = RawCompletion(
+                    entry["text"], entry["input_tokens"], entry["output_tokens"]
+                )
                 latency_ms = float(entry["latency_ms"])
                 hit = True
             elif self.mode == "replay":
@@ -252,7 +295,9 @@ class Gateway:
         price = self.pricing.get(self.provider.model)
         if price is None or rc.input_tokens is None or rc.output_tokens is None:
             return None
-        return (rc.input_tokens * price.input_per_mtok + rc.output_tokens * price.output_per_mtok) / 1e6
+        return (
+            rc.input_tokens * price.input_per_mtok + rc.output_tokens * price.output_per_mtok
+        ) / 1e6
 
     def complete_json(
         self, role: str, messages: list[dict], schema_model: type[T], max_repairs: int = 2
@@ -276,7 +321,9 @@ class Gateway:
             try:
                 parsed = schema_model.model_validate_json(_clean(rc.text))
             except ValidationError as e:
-                errors = "; ".join(f"{'.'.join(map(str, d['loc'])) or '<root>'}: {d['msg']}" for d in e.errors())
+                errors = "; ".join(
+                    f"{'.'.join(map(str, d['loc'])) or '<root>'}: {d['msg']}" for d in e.errors()
+                )
             else:
                 record = CallRecord(
                     role=role,

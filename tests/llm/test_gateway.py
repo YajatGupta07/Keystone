@@ -88,7 +88,9 @@ def test_openai_compat_no_key_no_auth_header_and_missing_usage():
 
 def test_openai_compat_errors_become_unavailable_without_key():
     p = OpenAICompatProvider(
-        "http://x.test/v1", "m", "topsecret",
+        "http://x.test/v1",
+        "m",
+        "topsecret",
         transport=httpx.MockTransport(lambda r: httpx.Response(500, text="down")),
     )
     with pytest.raises(LLMUnavailable) as e:
@@ -105,7 +107,9 @@ def test_openai_compat_errors_become_unavailable_without_key():
 
 def test_make_provider(monkeypatch):
     monkeypatch.setenv("K_ENV", "abc")
-    cfg = ProviderConfig(kind="openai_compat", base_url="http://x/v1", model="m", api_key_env="K_ENV")
+    cfg = ProviderConfig(
+        kind="openai_compat", base_url="http://x/v1", model="m", api_key_env="K_ENV"
+    )
     p = make_provider(cfg)
     assert isinstance(p, OpenAICompatProvider) and p.api_key == "abc"
     monkeypatch.delenv("K_ENV")
@@ -366,3 +370,33 @@ def test_nan_and_garbage_retry_after_fall_back_to_backoff():
         p, _ = _retrying([httpx.Response(429, headers={"retry-after": bad}), OK], sleeps)
         p.complete(MSGS, {}, 0.0)
         assert sleeps == [2.0]
+
+
+def test_groq_json_validate_failed_goes_to_the_repair_loop():
+    """Live-run fix: Groq's 400 json_validate_failed is invalid model output, not an outage."""
+    bad = {
+        "error": {
+            "code": "json_validate_failed",
+            "message": "Failed to validate JSON",
+            "failed_generation": '{"actions": "oops"}',
+        }
+    }
+    p = OpenAICompatProvider(
+        "http://x.test/v1",
+        "m",
+        None,
+        transport=httpx.MockTransport(lambda r: httpx.Response(400, json=bad)),
+    )
+    assert p.complete([{"role": "user", "content": "x"}], {}, 0).text == '{"actions": "oops"}'
+
+
+def test_other_http_400_says_why():
+    err = {"error": {"code": "context_length_exceeded", "message": "too long"}}
+    p = OpenAICompatProvider(
+        "http://x.test/v1",
+        "m",
+        None,
+        transport=httpx.MockTransport(lambda r: httpx.Response(400, json=err)),
+    )
+    with pytest.raises(LLMUnavailable, match="HTTP 400: context_length_exceeded too long"):
+        p.complete([{"role": "user", "content": "x"}], {}, 0)
