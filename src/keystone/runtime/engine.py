@@ -127,6 +127,7 @@ from keystone.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idem
 from keystone.runtime.ledger import EventKind, Ledger
 from keystone.runtime.outbox import Outbox, Outcome
 from keystone.runtime.planner import build_state_card, decide, plan_job
+from keystone.runtime.policy import active_rules
 from keystone.runtime.provenance import (
     auto_reply_signals,
     bank_change_signals,
@@ -516,6 +517,9 @@ class Engine:
         candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
         candidates += [  # R53: the moment a twice-chased item becomes "silent"
             due for _, _, _, due in self._silent_items() if not wakes or due > wakes[-1]
+        ]
+        candidates += [  # R56: the next follow-up the spacing rule allows
+            due for due in self._follow_up_wakes() if not wakes or due > wakes[-1]
         ]
         # R52: an empty decision's engine wait (only the latest decision's counts)
         last_decision = max((e.seq for e in events if e.kind is EventKind.decision), default=-1)
@@ -1025,6 +1029,18 @@ class Engine:
         business days. Read from the store directly, so a tool fault never hides one.
         Escalating a silent party is the engine's job, not a prompt rule the model may skip
         (first live run of A3b: the model kept waiting past the scenario's end)."""
+        out = []
+        for sid, holder, vendor, chases, last_in in self._open_holders():
+            need = 2
+            if len(chases) < need or (last_in is not None and last_in > max(chases)):
+                continue
+            reason = "vendor_silent" if holder == vendor else "reviewer_silent"
+            out.append((sid, holder, reason, add_business_days(max(chases), 2)))
+        return out
+
+    def _open_holders(self) -> list[tuple[str, str, str, list[datetime], datetime | None]]:
+        """(submittal, holder, vendor, our chase times to the holder about it, the holder's
+        latest message time) for every open submittal. Read from the store directly."""
         store = self.world.store
         msgs = store.query("message")
         out = []
@@ -1040,16 +1056,39 @@ class Engine:
                 and m["to_party"] == holder
                 and (sid in (m.get("about") or []) or sid in f"{m['subject']} {m['body']}")
             ]
-            if len(chases) < 2:
+            heard = [datetime.fromisoformat(m["sent_at"]) for m in msgs if m["from_party"] == holder]
+            out.append((sid, holder, sub["vendor_id"], chases, max(heard, default=None)))
+        return out
+
+    def _follow_up_wakes(self) -> list[datetime]:
+        """R56: when the next chase becomes allowed, for each open item whose holder has
+        been chased fewer times than the active cap and has not written since. Cap and
+        spacing come from the active rate_limit rules (n>=2 caps; n=1 spaces), never from
+        code. No spacing rule in force: no wake."""
+        rules = [
+            r
+            for r in active_rules(self.world)
+            if r.kind == "rate_limit" and r.action == "send_email" and r.count_by == "party_item"
+        ]
+        spacing = next((r for r in rules if r.n == 1), None)
+        if spacing is None:
+            return []
+        cap = min((r.n for r in rules if r.n >= 2), default=None)
+        out = []
+        for _, _, _, chases, last_in in self._open_holders():
+            if not chases or (cap is not None and len(chases) >= cap):
                 continue
             last = max(chases)
-            if any(
-                m["from_party"] == holder and datetime.fromisoformat(m["sent_at"]) > last
-                for m in msgs
-            ):
+            if last_in is not None and last_in > last:
                 continue
-            reason = "vendor_silent" if holder == sub["vendor_id"] else "reviewer_silent"
-            out.append((sid, holder, reason, add_business_days(last, 2)))
+            due = (
+                add_business_days(last, spacing.window_days)
+                if spacing.business_days
+                else last + timedelta(days=spacing.window_days)
+            )
+            if due.weekday() >= 5:  # a weekend moves to the next business day, 09:00
+                due = (due + timedelta(days=7 - due.weekday())).replace(hour=9, minute=0)
+            out.append(due)
         return out
 
     def _silence_guard(self, ctx: _Wake) -> None:

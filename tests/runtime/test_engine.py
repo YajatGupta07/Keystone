@@ -2960,3 +2960,59 @@ def test_party_that_replied_after_the_last_chase_is_not_silent(tmp_path):
     env.clock.advance_to(T0 + timedelta(days=7))
     env.engine.wake(job, "timer")
     assert not any(e.reason == "vendor_silent" for e in env.engine.state(job).escalations)
+
+
+def _far_wait(card):
+    return {"waits": [{"what": "later", "until": "2027-02-01T09:00:00"}]}
+
+
+def _chased_once(tmp_path, to="V-STEADY", sid="S-263353-01"):
+    facts = extractor({"V-STEADY": {**VOLTA_FACTS, "submittal_ids": []}})
+    env = Env(tmp_path, planner(_far_wait), facts)
+    job = env.engine.start_job(GOAL)
+    env.clock.advance_to(T0 + timedelta(hours=2))  # Monday 11:00
+    env.world.mail_send(to, f"Chase {sid}", "Date?", None, "k-1", about=[sid])
+    env.engine.wake(job, "start")
+    return env, job
+
+
+def test_next_wake_includes_the_next_allowed_follow_up(tmp_path):
+    """R56: the engine wakes when the spacing rule allows the next chase, not at the
+    model's own (later) wait."""
+    env, job = _chased_once(tmp_path)
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 11, 0)  # Thursday
+
+
+def test_no_follow_up_wake_after_a_reply(tmp_path):
+    env, job = _chased_once(tmp_path)
+    env.clock.advance_to(T0 + timedelta(hours=3))
+    env.deliver("V-STEADY", "On it.")
+    env.engine.wake(job, "inbound")
+    assert env.engine.next_wake_at(job) == datetime(2027, 2, 1, 9, 0)
+
+
+def test_no_follow_up_wake_without_a_spacing_rule(tmp_path):
+    env, job = _chased_once(tmp_path)
+    env.store.append(
+        "entity_patch",
+        {"entity": "policy", "id": "POL-CADENCE-2", "patch": {"status": "rejected"}},
+        env.clock.now(),
+    )
+    assert env.engine.next_wake_at(job) == datetime(2027, 2, 1, 9, 0)
+
+
+def test_follow_up_wake_follows_the_active_spacing_and_skips_weekends(tmp_path):
+    env = Env(tmp_path, planner(_far_wait))
+    job = env.engine.start_job(GOAL)
+    env.clock.advance_to(datetime(2027, 1, 14, 11, 0))  # Thursday
+    env.world.mail_send("V-STEADY", "Chase", "Date?", None, "k-1", about=["S-263353-01"])
+    env.engine.wake(job, "start")
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 19, 11, 0)  # 3 business days
+    # a 2-business-day rule instead of 3 reads the number from the policy, not the code
+    rule = {**env.store.get("policy", "POL-CADENCE-2")["rule"], "window_days": 2}
+    env.store.append(
+        "entity_patch",
+        {"entity": "policy", "id": "POL-CADENCE-2", "patch": {"rule": rule}},
+        env.clock.now(),
+    )
+    assert env.engine.next_wake_at(job) == datetime(2027, 1, 18, 11, 0)
