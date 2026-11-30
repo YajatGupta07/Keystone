@@ -17,7 +17,7 @@ Common theme: the deterministic engine already knows *when* the next step is due
 ### Task L1 (R54): LLM call observability
 **Why:** we could not prove the 400 cause; the next live run must show it.
 - `llm/gateway.py`: `OpenAICompatProvider` records, per `complete()` call, `provider_error` (the provider's `error.code`, or None) on the returned `RawCompletion` (add an optional field). `Gateway.complete_json` counts `repairs` (attempts − 1) and the provider error codes seen, and puts both into the `LLMCallRecord` that goes into the ledger's `llm` list.
-- When `BUZZERS_BLASTER_LLM_DEBUG_DIR` is set, append each rejected attempt (`failed_generation` text, schema validation errors, provider error code) as one JSON line to `<dir>/llm_debug.jsonl`. Never write the API key or the request headers. Off by default; tests use `tmp_path`.
+- When `KEYSTONE_LLM_DEBUG_DIR` is set, append each rejected attempt (`failed_generation` text, schema validation errors, provider error code) as one JSON line to `<dir>/llm_debug.jsonl`. Never write the API key or the request headers. Off by default; tests use `tmp_path`.
 - Tests (MockTransport only): a 400 `json_validate_failed` then a valid response → one record with `repairs == 1` and `provider_errors == ["json_validate_failed"]`; debug file written only when the env var is set; key never in the file.
 - Must not change any cassette key (the record is metadata, not part of the key).
 

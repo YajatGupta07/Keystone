@@ -1,4 +1,4 @@
-# Buzzers Blaster: design document
+# Keystone: design document
 
 **Status:** draft for Yajat's approval (builder check done; open items in §17, Claude's calls in §18) · **Date:** 2026-11-27
 **Event:** Kaya AI Grand Challenge (Edition 2), **Track 01, submitted under challenge 1.3 "Work that takes days"**, Students division
@@ -14,7 +14,7 @@
 
 Kaya's agent, Amber, coordinates procurement, supply chain and last-mile delivery for data-center construction. The hackathon asks teams to build an agent Amber can rely on. Track 01 asks for the general agent that **owns long-running work**: it takes a job in plain English and carries it through weeks of replies, delays, failures and restarts.
 
-**Buzzers Blaster** is that agent, scoped to Kaya's own world. It is a durable job owner for **long-lead equipment across Kaya's six OFCI phases**:
+**Keystone** is that agent, scoped to Kaya's own world. It is a durable job owner for **long-lead equipment across Kaya's six OFCI phases**:
 
 > Program Design → Procurement Intelligence → Production Visibility → Middle Mile → Warehousing → Last Mile
 
@@ -27,7 +27,7 @@ Kaya's agent, Amber, coordinates procurement, supply chain and last-mile deliver
 
 **Success looks like**
 - Top 10 in Round 1.
-- A live finale demo where Buzzers Blaster survives a kill mid-cascade with zero duplicates.
+- A live finale demo where Keystone survives a kill mid-cascade with zero duplicates.
 - Measurable improvement in Round 2.
 - Interview offers from Kaya for the team.
 
@@ -43,7 +43,7 @@ Kaya's agent, Amber, coordinates procurement, supply chain and last-mile deliver
 **Non-goals (Round 1)**
 - Real integrations with Procore, ACC, Outlook or Twilio. The world server is shaped so these could replace it later.
 - Real vendors, real people, real phone numbers.
-- Engineering design, estimating, payments, legal, site safety. These are explicitly out of scope, and Buzzers Blaster routes them to humans.
+- Engineering design, estimating, payments, legal, site safety. These are explicitly out of scope, and Keystone routes them to humans.
 - Track 03-grade specialists (deep bid leveling, spec compliance). Light versions only.
 
 **Anti-goals (a failure even if it "works")**
@@ -70,11 +70,11 @@ Kaya's agent, Amber, coordinates procurement, supply chain and last-mile deliver
 
 **Environment:** Python 3.12 on macOS and Linux.
 
-**Keys and replay (Claude's call).** Every *shipped* scenario (the hero, Tier A/B/C, the demo) runs with **no API keys** from recorded cassettes, via `uv run buzzers-blaster demo` or `buzzers-blaster judge`. Anything *new* (a judge's own job typed in free play, new data, changed prompts) needs a model key.
+**Keys and replay (Claude's call).** Every *shipped* scenario (the hero, Tier A/B/C, the demo) runs with **no API keys** from recorded cassettes, via `uv run keystone demo` or `keystone judge`. Anything *new* (a judge's own job typed in free play, new data, changed prompts) needs a model key.
 
-Buzzers Blaster is **bring-your-own-key**: Anthropic by default, with any OpenAI-compatible endpoint also accepted. On a replay miss with no key, it fails clearly ("this job needs a model key, set `BUZZERS_BLASTER_API_KEY`"). It never falls back to canned answers, because that would break "no hard-coded answers." A local open-weight model (via Ollama) stays a Moonshot.
+Keystone is **bring-your-own-key**: Anthropic by default, with any OpenAI-compatible endpoint also accepted. On a replay miss with no key, it fails clearly ("this job needs a model key, set `KEYSTONE_API_KEY`"). It never falls back to canned answers, because that would break "no hard-coded answers." A local open-weight model (via Ollama) stays a Moonshot.
 
-**Judges' own data (Plus).** Judges may want to load their own project. Buzzers Blaster supports this through `buzzers-blaster world import <dir>`, which reads JSON or CSV templates (one file per entity, documented in `data/templates/`) into the world. Whether judges actually bring data is a mentor question (see §17).
+**Judges' own data (Plus).** Judges may want to load their own project. Keystone supports this through `keystone world import <dir>`, which reads JSON or CSV templates (one file per entity, documented in `data/templates/`) into the world. Whether judges actually bring data is a mentor question (see §17).
 
 ## 4. Approaches considered
 
@@ -92,7 +92,7 @@ Buzzers Blaster is **bring-your-own-key**: Anthropic by default, with any OpenAI
                └───────────┬───────────────────────────────┬───────────────────────────┘
                            │ world events                    │ wake signals
 ┌──────────────────────────▼──────────┐        ┌─────────────▼───────────────────────────┐
-│  Project Alpha WORLD  (MCP server)   │◄──────►│  BUZZERS_BLASTER runtime        (MCP server)     │
+│  Project Alpha WORLD  (MCP server)   │◄──────►│  KEYSTONE runtime        (MCP server)     │
 │  SQLite world.db                     │  tool   │  SQLite ledger.db (append-only events)  │
 │  mail · sms · calls · logs · POs ·   │  calls  │  planner · wake loop · executor          │
 │  schedule · docs · bookings · storage│        │  outbox + policy gate + provenance       │
@@ -109,31 +109,31 @@ Buzzers Blaster is **bring-your-own-key**: Anthropic by default, with any OpenAI
 
 **Two MCP servers.**
 - `alpha-world`: the project's systems of record and channels.
-- `buzzers-blaster`: the agent's job API, the one Amber calls.
+- `keystone`: the agent's job API, the one Amber calls.
 
-Buzzers Blaster talks to the world *only* through `alpha-world` tools. That keeps the boundary honest and swappable for real Procore or ACC later.
+Keystone talks to the world *only* through `alpha-world` tools. That keeps the boundary honest and swappable for real Procore or ACC later.
 
 **Two run modes.**
 - **Sim mode (default):** the harness owns the virtual clock and drives everything deterministically. Used for the judge, chaos and demo.
-- **Live mode:** a wall clock. Amber, or a person through the UI, drives Buzzers Blaster over MCP, and the world NPCs respond on a timer.
+- **Live mode:** a wall clock. Amber, or a person through the UI, drives Keystone over MCP, and the world NPCs respond on a timer.
 
-**Who owns the clock (Claude's call).** In sim mode, one **host process** (`buzzers-blaster serve`) contains the harness, the runtime and the world. It exposes both MCP servers and the UI.
+**Who owns the clock (Claude's call).** In sim mode, one **host process** (`keystone serve`) contains the harness, the runtime and the world. It exposes both MCP servers and the UI.
 - The clock moves only when told: through the `sim.*` MCP tools (§12.1), the UI's fast-forward control, or the CLI.
 - So a judge connecting from Claude Desktop or Amber can load a scenario, start a job, advance "3 days", and watch replies arrive, all in a 10-minute session.
 - Wake timers are entries in the ledger, fired by the harness as the virtual clock passes them.
 - In live mode, a timer thread advances the clock at real speed, or at a speed multiplier such as 1 sim-hour per wall-second.
 
-**Transport.** MCP over stdio by default, plus streamable HTTP on localhost (`buzzers-blaster serve --http`). There's no hosted deployment in Round 1. Whether Kaya wants a hosted endpoint is a mentor question (§17).
+**Transport.** MCP over stdio by default, plus streamable HTTP on localhost (`keystone serve --http`). There's no hosted deployment in Round 1. Whether Kaya wants a hosted endpoint is a mentor question (§17).
 
 ## 6. The Project Alpha world
 
 A synthetic hyperscale data-center campus: **Project Alpha, Hall 1 and Hall 2**. Every vendor, person and email is synthetic and labelled. Specs, storage rules, lead-time ranges and price indices come from cited public sources (see the feature catalog).
 
 ### 6.0 The world is event-sourced too (Claude's call, decided in Phase 0)
-`world.db` keeps an append-only `world_events(seq, sim_time, kind, payload, cause)` table. Every change goes through it: seed load, NPC messages, record updates, bookings, effects caused by Buzzers Blaster, and scripted events. The entity tables below are a **projection**, rebuilt by folding over `world_events`, with optional snapshots every N events for speed.
+`world.db` keeps an append-only `world_events(seq, sim_time, kind, payload, cause)` table. Every change goes through it: seed load, NPC messages, record updates, bookings, effects caused by Keystone, and scripted events. The entity tables below are a **projection**, rebuilt by folding over `world_events`, with optional snapshots every N events for speed.
 
 This is what makes **H3 forks real**:
-1. A fork at simulated time T copies the Buzzers Blaster ledger *and* the world events up to T into a new branch.
+1. A fork at simulated time T copies the Keystone ledger *and* the world events up to T into a new branch.
 2. It rebuilds both projections.
 3. It applies the changed event, then re-runs the NPC script and the agent forward from T.
 
@@ -177,7 +177,7 @@ Both futures then run for real, side by side. It also makes chaos replay and inv
 
 **Every write tool accepts an `idempotency_key`.** The world rejects or no-ops repeats and exposes `effects.lookup(key)` for reconciliation. Every read returns object IDs, so citations can point at them.
 
-## 7. Buzzers Blaster runtime
+## 7. Keystone runtime
 
 ### 7.1 Ledger (ledger.db, append-only)
 `events(seq PK, job_id, sim_time, wall_time, kind, payload JSON, parent_seq)`
@@ -203,19 +203,19 @@ A job holds a goal, constraints, definition-of-done checks, a plan (a DAG of typ
 The idempotency key is `sha256(job_id, step_id, action_type, canonical_target, canonical_args)`. Re-planning keeps step ids stable for the same intent, so retries collapse onto one key.
 
 ### 7.4 LLM roles and gateway (zero-budget design)
-The team has **no AI budget**, so Buzzers Blaster is built to run well on **free models**. Every hard guarantee is enforced in code, not trusted to the model.
+The team has **no AI budget**, so Keystone is built to run well on **free models**. Every hard guarantee is enforced in code, not trusted to the model.
 
 **Roles**
 - **Planner / judge:** plans, decides and writes reports.
 - **Extractor:** turns *untrusted* text (emails, transcripts, documents) into schema fields with quoted spans. **It has no tools.** This is the CaMeL "quarantined" role.
 
-**Provider ladder** (one gateway, configured in `buzzers_blaster.toml`):
+**Provider ladder** (one gateway, configured in `keystone.toml`):
 1. **Local, default, $0:** Ollama on Yajat's Mac (Apple M5, 24 GB). The planner is a 14B–20B open-weight model (candidates: Qwen3-14B, gpt-oss-20b) and the extractor a small 4B–8B model. This also delivers Kaya's "private deployment" idea: no data leaves the machine.
 2. **Free hosted, faster:** Groq, Gemini or OpenRouter free tiers, behind the same OpenAI-compatible interface. Rate-limited. Gemini's free tier may use prompts for training, which is acceptable only because all data is synthetic.
 3. **Bring-your-own frontier key (optional):** Claude Sonnet 5.5 / Haiku 5.5 or any OpenAI-compatible model, for judges or if a budget appears.
 
 **Portability rules**
-- **No reliance on native tool calling.** Every model call returns **JSON constrained by a schema** (Ollama's `format`, or OpenAI-style `response_format`). Code validates it with Pydantic and runs a parse–repair–retry loop (max 2). On final failure, Buzzers Blaster escalates to a human and never guesses.
+- **No reliance on native tool calling.** Every model call returns **JSON constrained by a schema** (Ollama's `format`, or OpenAI-style `response_format`). Code validates it with Pydantic and runs a parse–repair–retry loop (max 2). On final failure, Keystone escalates to a human and never guesses.
 - **Keep the LLM light.** Deterministic specialists do the math, scheduling and checking. The LLM only plans, decides between options, extracts and writes. The target is a small number of calls per wake, with short state cards so small models stay accurate.
 - **Pick models by measurement.** A Phase 0 spike runs the candidate models on about 20 recorded decision and extraction prompts. The best accuracy/speed trade-off becomes the default, and the results go in the README.
 
@@ -320,14 +320,14 @@ invariants: default
 - No contact or vendor referenced outside world.db.
 
 ### 11.3 Chaos (deterministic simulation testing)
-`buzzers-blaster chaos --scenarios A* --seeds 1..N` randomises fault timing, crash points, duplicate and out-of-order delivery, and tool outages from the seed. LLM calls go through the cassette:
+`keystone chaos --scenarios A* --seeds 1..N` randomises fault timing, crash points, duplicate and out-of-order delivery, and tool outages from the seed. LLM calls go through the cassette:
 - On the first run of a (scenario, seed) pair: `record`.
 - On re-runs: `replay`, which is exact.
-- On a failure: the seed and its cassette are saved, and `buzzers-blaster replay <scenario> <seed>` reproduces it bit-for-bit.
+- On a failure: the seed and its cassette are saved, and `keystone replay <scenario> <seed>` reproduces it bit-for-bit.
 
 Report: runs, invariant violations, a failing-seed list. Optionally, shrink a failing case to the fewest faults that still fail.
 
-### 11.4 Scorecard (`buzzers-blaster judge`)
+### 11.4 Scorecard (`keystone judge`)
 Per tier:
 - Checkpoint score (partial credit), **pass^k** (each scenario run k times on different seeds)
 - Ask-F1 (expected vs actual escalations)
@@ -340,7 +340,7 @@ Output is JSON plus an HTML page, and the README carries the latest numbers.
 
 ## 12. Interfaces
 
-### 12.1 `buzzers-blaster` MCP tools (the contract Amber uses)
+### 12.1 `keystone` MCP tools (the contract Amber uses)
 `start_job(goal, constraints?, project_id) → job_id` · `job_status(job_id) → {state, plan, waits, next_actions, confidence}` · `list_approvals(job_id?)` · `approve(approval_id, note?)` / `reject(...)` · `get_trail(job_id, from_seq?, to_seq?)` · `get_report(job_id)` · `set_policy(text) → draft` / `confirm_policy(id)` · `fork(job_id, at_seq, change)` · `explain(decision_id)`
 
 **Simulation control (sim mode only):** `sim.list_scenarios` · `sim.load_scenario(id, seed?)` · `sim.advance(by | until_event | until_quiet)` · `sim.status() → {sim_time, pending_events, open_jobs}` · `sim.kill_and_restart()`. Kill and restart is for demos: it kills the runtime worker subprocess and restarts it from the ledger.
@@ -362,7 +362,7 @@ All tools are JSON-schema typed, and every response carries `evidence` and `conf
 Views: jobs list · plan + plan diffs · timeline scrubber + fork compare · approvals inbox · rules · risk (Gantt heat, Monte Carlo, tornado) · project graph (H8) · world view (inbox, logs) · scorecard. Plus a kill button.
 
 ### 12.3 CLI
-`buzzers-blaster demo [--live]` · `buzzers-blaster judge [--tier A|B|C] [--k 3]` · `buzzers-blaster chaos --seeds 1..N` · `buzzers-blaster replay <scenario> <seed>` · `buzzers-blaster fork ...` · `buzzers-blaster world seed`
+`keystone demo [--live]` · `keystone judge [--tier A|B|C] [--k 3]` · `keystone chaos --seeds 1..N` · `keystone replay <scenario> <seed>` · `keystone fork ...` · `keystone world seed`
 
 ## 13. Hero features: where each one lives
 | Hero | Built from | Must-ship? |
@@ -379,7 +379,7 @@ Views: jobs list · plan + plan diffs · timeline scrubber + fork compare · app
 ## 14. Build order (phases; each ends with something demoable)
 The must-ship heroes (H1–H4) are all reachable through the **CLI and MCP** by the end of Phase 4. The web UI makes them visible, but no must-ship hero depends on it.
 
-0. **Skeleton:** repo, uv, both MCP servers stubbed, event-sourced world schema (with `branch_id`), seed generator, LLM gateway with cassettes, `buzzers-blaster serve` host process.
+0. **Skeleton:** repo, uv, both MCP servers stubbed, event-sourced world schema (with `branch_id`), seed generator, LLM gateway with cassettes, `keystone serve` host process.
 1. **Durable core:** ledger, wake loop, outbox, reconcile, harness and virtual clock, `sim.*` tools, one job (A3 late submittals) end to end. Includes `sim.kill_and_restart` (the core of **H2**).
 2. **Trust:** tiers, approvals, **provenance + fraud guard (H4)**, claim checker, confidence, out-of-scope detection, **policy DSL (H7 backend)**.
 3. **Domain:** specialists (cpm, orderby, logistics, preservation, disagree), all six Tier-A jobs, **H1 cascade**.
@@ -402,7 +402,7 @@ Round 2 (Dec 12–17): improve scores, multi-campus factory-slot reallocation, S
 
 ## 15. Repo layout (proposed)
 ```
-buzzers_blaster/
+keystone_agent/
   world/        # alpha-world MCP server, schema, NPC engine, events
   runtime/      # ledger, wake loop, outbox, gate, provenance, memory
   specialists/  # cpm, orderby, montecarlo, logistics, preservation, weather, price, extract, disagree, bid_level_lite
@@ -434,7 +434,7 @@ docs/           # this design, ADRs
   - Read a short plain-English walkthrough Claude writes per module (`docs/walkthroughs/`), so he can explain every part in Mumbai.
   - Do the things only he can: Devpost registration and team details, any free-tier API accounts, GitHub repo visibility, recording the voice-over for the demo video.
 - **Machine:** Apple M5, 24 GB RAM, ~816 GB free. Python 3.15 is system-installed, but the project pins **Python 3.12 via uv** for library compatibility. Ollama and uv need installing (with Yajat's OK).
-- **Project folder:** a real folder outside this session's temporary space (proposed `~/Desktop/buzzers_blaster`), as a git repo.
+- **Project folder:** a real folder outside this session's temporary space (proposed `~/Desktop/keystone_agent`), as a git repo.
 
 ## 17. Open items
 **For Yajat (these change the plan):**
@@ -451,7 +451,7 @@ docs/           # this design, ADRs
 ## 18. Calls Claude made (check these while reading)
 - Approach A (simulation-first), since Yajat deferred the choice.
 - Shipped scenarios replay with no keys. New jobs need a bring-your-own key and fail clearly without one, never with canned answers.
-- One `buzzers-blaster serve` host process owns the virtual clock. `sim.*` MCP tools let any MCP client load scenarios and fast-forward time.
+- One `keystone serve` host process owns the virtual clock. `sim.*` MCP tools let any MCP client load scenarios and fast-forward time.
 - The world is event-sourced like the ledger, so forks re-run both the agent and the world for real.
 - Must-ship heroes are H1–H4, all working through the CLI and MCP by Phase 4. The UI comes after.
 - The cut-line order is listed in §14.

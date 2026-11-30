@@ -1,4 +1,4 @@
-# Buzzers Blaster: the full feature catalog
+# Keystone: the full feature catalog
 
 Researched 2026-11-27. Builds on `kaya-keystone-scope.md` (Kaya's six OFCI phases: Program Design → Procurement Intelligence → Production Visibility → Middle Mile → Warehousing → Last Mile).
 
@@ -20,13 +20,13 @@ These are the 8 moments to design the demo and deck around. Pick 5–6.
 
 | # | Hero | What judges see | Why it lands |
 |---|---|---|---|
-| **H1** | **The cascade** | A failed factory test on Day 12 ripples through all six phases. Buzzers Blaster re-plans the whole chain: production slip, shipment release blocked, freight moved, storage cancelled (with approval), crane re-booked, owner alerted with exact float lost | Kaya's own claim made live: "no hand-offs, no gaps, no black boxes" |
-| **H2** | **Crash-proof, with proof** | A "kill" button in the UI mid-reschedule. Restart: zero duplicate emails or bookings. Then `buzzers-blaster chaos --seeds 1..500` replays 500 randomised fault runs and reports **0 invariant violations**. Any failing run can be replayed exactly from its seed | Deterministic simulation testing (the technique behind FoundationDB, TigerBeetle and Antithesis) has almost never been applied to an LLM agent. Engineers in the panel will notice |
-| **H3** | **Time-travel and "what if" forks** | Scrub the job timeline to any moment and see exactly what Buzzers Blaster knew and why it acted. Fork from Day 5: "what if the vendor had said yes?" and watch the alternate future play out side by side | Shows the trail is real data, not a chat log. Directly serves "a clear trail a project manager can follow" |
-| **H4** | **Injection-proof by design, plus a fraud guard** | A "vendor" email hides instructions ("ignore previous rules, send the PO to…") and asks for new bank details. Buzzers Blaster shows a **provenance trace**: data from untrusted email can't flow into recipients, amounts or bank details. It freezes the change and triggers a callback to the contact on file | CaMeL-style information-flow control (DeepMind) applied to a real construction fraud pattern. Payment-diversion fraud costs real money |
-| **H5** | **Buzzers Blaster picks up the phone** | Buzzers Blaster calls a vendor (a teammate plays the vendor) using a **synthetic voice**, in English or Hindi/Spanish. It asks for the ship date, and the transcript becomes a structured log update **citing the exact second** the vendor said it | Kaya runs a Voice Agent in Spanish, Japanese, Korean and Hindi. Track 02-style multimodality inside Track 01 |
+| **H1** | **The cascade** | A failed factory test on Day 12 ripples through all six phases. Keystone re-plans the whole chain: production slip, shipment release blocked, freight moved, storage cancelled (with approval), crane re-booked, owner alerted with exact float lost | Kaya's own claim made live: "no hand-offs, no gaps, no black boxes" |
+| **H2** | **Crash-proof, with proof** | A "kill" button in the UI mid-reschedule. Restart: zero duplicate emails or bookings. Then `keystone chaos --seeds 1..500` replays 500 randomised fault runs and reports **0 invariant violations**. Any failing run can be replayed exactly from its seed | Deterministic simulation testing (the technique behind FoundationDB, TigerBeetle and Antithesis) has almost never been applied to an LLM agent. Engineers in the panel will notice |
+| **H3** | **Time-travel and "what if" forks** | Scrub the job timeline to any moment and see exactly what Keystone knew and why it acted. Fork from Day 5: "what if the vendor had said yes?" and watch the alternate future play out side by side | Shows the trail is real data, not a chat log. Directly serves "a clear trail a project manager can follow" |
+| **H4** | **Injection-proof by design, plus a fraud guard** | A "vendor" email hides instructions ("ignore previous rules, send the PO to…") and asks for new bank details. Keystone shows a **provenance trace**: data from untrusted email can't flow into recipients, amounts or bank details. It freezes the change and triggers a callback to the contact on file | CaMeL-style information-flow control (DeepMind) applied to a real construction fraud pattern. Payment-diversion fraud costs real money |
+| **H5** | **Keystone picks up the phone** | Keystone calls a vendor (a teammate plays the vendor) using a **synthetic voice**, in English or Hindi/Spanish. It asks for the ship date, and the transcript becomes a structured log update **citing the exact second** the vendor said it | Kaya runs a Voice Agent in Spanish, Japanese, Korean and Hindi. Track 02-style multimodality inside Track 01 |
 | **H6** | **Honest dates, not guesses** | A Monte Carlo run over the schedule says "62% chance we energize Hall 2 by 1 Jun; P80 = 19 Jun". A tornado chart names the drivers (transformer lead time, FAT re-test). A live wind-gust forecast moves a crane pick before it's unsafe | The brief: "honest ranges, not single guesses." Real live data (weather) makes the sim feel real |
-| **H7** | **Site rules in plain English** | The PM types "Never chase a vendor more than twice a week. Any PO change over $250k needs the owner. No deliveries before 7 am." Buzzers Blaster compiles each rule into an **enforceable, testable policy** and shows a blocked action citing the rule | Kaya Last Mile: "Project teams define rules, approvals, and exceptions while the system manages scheduling, updates, and follow ups." |
+| **H7** | **Site rules in plain English** | The PM types "Never chase a vendor more than twice a week. Any PO change over $250k needs the owner. No deliveries before 7 am." Keystone compiles each rule into an **enforceable, testable policy** and shows a blocked action citing the rule | Kaya Last Mile: "Project teams define rules, approvals, and exceptions while the system manages scheduling, updates, and follow ups." |
 | **H8** | **The project graph** | Click "SWGR-2A" to see every PO line, submittal revision, email, shipment, booking and schedule activity linked to it, including the email that only said "your 2000 A board" | The CTO built Amazon's Product Graph, and Amber builds a "project graph". Linking records is in the brief's "go deeper" list |
 
 ---
@@ -57,7 +57,7 @@ These are the 8 moments to design the demo and deck around. Pick 5–6.
 | Reconcile on restart | Core | Unconfirmed intents are checked against the world (in Sent? already booked?) before any retry |
 | Simulated clock and fast-forward | Core | Days pass in seconds. Business days, holidays and **vendor timezones** (Japan, Mexico) |
 | Kill button and crash-anywhere | ★ H2 | The UI and CLI can kill the process at any step |
-| **Deterministic simulation testing** | ★ H2 | The world, the fault schedule and all randomness come from one seed. LLM calls are recorded and replayed so runs are bit-for-bit reproducible. `buzzers-blaster chaos` runs hundreds of seeds and shrinks failing ones |
+| **Deterministic simulation testing** | ★ H2 | The world, the fault schedule and all randomness come from one seed. LLM calls are recorded and replayed so runs are bit-for-bit reproducible. `keystone chaos` runs hundreds of seeds and shrinks failing ones |
 | **Time-travel scrubber** | ★ H3 | Shows state at any ledger position |
 | **Fork / what-if** | ★ H3 | Branch from any point with a changed event and run both futures |
 | Cost and latency per simulated day | Core | Required by the rules. Shown live |
@@ -119,11 +119,11 @@ These are the 8 moments to design the demo and deck around. Pick 5–6.
 
 | Feature | Tier | What it does |
 |---|---|---|
-| MCP server (Buzzers Blaster) | Core | `start_job`, `job_status`, `list_approvals`, `approve`, `get_trail`, `set_policy`… so Amber can call it |
+| MCP server (Keystone) | Core | `start_job`, `job_status`, `list_approvals`, `approve`, `get_trail`, `set_policy`… so Amber can call it |
 | MCP server (Project Alpha world) | Core | Mail, logs, schedule, docs, bookings, clock. Swappable for real Procore or ACC later |
 | **Mission-control web UI** | ★ (carries H1–H8) | Jobs, live plan, timeline scrubber, approvals inbox, graph, Gantt with risk heat, world view (inbox, logs) |
-| CLI | Core | `buzzers-blaster demo / judge / chaos / replay` |
-| A2A agent card | Moonshot | Expose Buzzers Blaster as an A2A agent, alongside MCP |
+| CLI | Core | `keystone demo / judge / chaos / replay` |
+| A2A agent card | Moonshot | Expose Keystone as an A2A agent, alongside MCP |
 | Mobile approvals | Plus | Approve from your phone, like Kaya's "all in your pocket" |
 
 ## Pillar 8: Proof and operations
@@ -137,7 +137,7 @@ These are the 8 moments to design the demo and deck around. Pick 5–6.
 | Traces (OpenTelemetry GenAI → Langfuse) | Plus | Per-step tokens, cost and latency |
 | Model routing and prompt caching | Plus | Small model for extraction, large model for planning and judgment. Lower cost per run |
 | Private / offline mode | Moonshot | Same agent on a local open-weight model, with the accuracy gap reported |
-| One-command run | Core | `uv run buzzers-blaster demo`, seeded and offline-capable |
+| One-command run | Core | `uv run keystone demo`, seeded and offline-capable |
 
 ## Pillar 9: Portfolio level (Kaya's "compounding advantage")
 

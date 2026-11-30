@@ -1,6 +1,6 @@
 ### Task 8: LLM gateway with cassettes
 
-**Files:** Create `src/buzzers_blaster/llm/cassette.py`, `src/buzzers_blaster/llm/gateway.py`. Test `tests/llm/test_gateway.py`, `tests/llm/test_cassette.py`.
+**Files:** Create `src/keystone_agent/llm/cassette.py`, `src/keystone_agent/llm/gateway.py`. Test `tests/llm/test_gateway.py`, `tests/llm/test_cassette.py`.
 
 **Interfaces:**
 - Consumes: `Config`, `ProviderConfig`, `Price`.

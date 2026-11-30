@@ -1,4 +1,4 @@
-# Standard task-reviewer instructions (Buzzers Blaster phase 0+1)
+# Standard task-reviewer instructions (Keystone phase 0+1)
 
 You are reviewing one task's implementation: first whether it matches its requirements, then whether it is well-built. This is a task-scoped gate, not a merge review — a broad whole-branch review happens after all tasks.
 
@@ -14,7 +14,7 @@ Read the diff file the controller gave you once — it holds the commit list, st
 The implementer's report is unverified claims. Verify against the diff. Rationales ("YAGNI", "kept simple") never downgrade a finding.
 
 ## Tests
-Do not re-run the suite. Run a focused test only for a specific doubt no existing run answers (`uv run pytest path::name -q` from /Users/yajatgupta/Desktop/buzzers_blaster). Warnings/noise in reported test output are findings. Missing/garbled evidence is a gap to report, not a reason to re-run.
+Do not re-run the suite. Run a focused test only for a specific doubt no existing run answers (`uv run pytest path::name -q` from /Users/yajatgupta/Desktop/keystone_agent). Warnings/noise in reported test output are findings. Missing/garbled evidence is a gap to report, not a reason to re-run.
 
 ## Part 1: Spec compliance
 Missing / Extra / Misunderstood vs the brief (and the constraints). Unverifiable-from-diff → ⚠️ item.

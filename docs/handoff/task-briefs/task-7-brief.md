@@ -1,6 +1,6 @@
 ### Task 7: Agent ledger and job-state fold
 
-**Files:** Create `src/buzzers_blaster/runtime/ledger.py`, `src/buzzers_blaster/runtime/state.py`, `src/buzzers_blaster/runtime/decisions.py`. Test `tests/runtime/test_ledger.py`, `tests/runtime/test_state.py`.
+**Files:** Create `src/keystone_agent/runtime/ledger.py`, `src/keystone_agent/runtime/state.py`, `src/keystone_agent/runtime/decisions.py`. Test `tests/runtime/test_ledger.py`, `tests/runtime/test_state.py`.
 
 **Interfaces:**
 - Produces:

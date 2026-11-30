@@ -1,4 +1,4 @@
-# Buzzers Blaster: architecture and use cases
+# Keystone: architecture and use cases
 
 *Branch `rishit`, 2026-11-29, at `e23e068` (Phase 2 Tasks 1–7, 11, 14–17 done). Companion to `docs/PROJECT-OVERVIEW.md`. Every diagram matches the code as committed; module and function names are real.*
 
@@ -7,18 +7,18 @@
 ## 1. The use case in one page
 
 ### 1.1 Who it is for
-| Persona | Today, without Buzzers Blaster | With Buzzers Blaster |
+| Persona | Today, without Keystone | With Keystone |
 |---|---|---|
-| **Project / procurement manager** (data-center build) | Spends days chasing vendors for late submittals of long-lead gear (switchgear, generators, UPS, chillers), updating the submittal log by hand, guessing which delays hurt the schedule | Hands Buzzers Blaster the job once in plain English, approves the emails it drafts, and gets a cited report of what is at risk |
-| **Kaya's assistant, Amber** | Answers questions, but a job that takes weeks needs an owner | Calls Buzzers Blaster over MCP (`start_job`, `list_approvals`, `approve`, `get_report`) and lets it own the long job |
+| **Project / procurement manager** (data-center build) | Spends days chasing vendors for late submittals of long-lead gear (switchgear, generators, UPS, chillers), updating the submittal log by hand, guessing which delays hurt the schedule | Hands Keystone the job once in plain English, approves the emails it drafts, and gets a cited report of what is at risk |
+| **Kaya's assistant, Amber** | Answers questions, but a job that takes weeks needs an owner | Calls Keystone over MCP (`start_job`, `list_approvals`, `approve`, `get_report`) and lets it own the long job |
 | **Vendors** (Volta, DynaGen, Polar, Steady; all fictional) | Get vague, repeated chasers | Get one clear, rate-limited chase per item, and are never asked twice for the same thing |
 
 ### 1.2 The main job (scenario A3, the brief's own example)
 > *"Chase every submittal more than a week late, update the log as vendors reply, and tell me which ones put the schedule at risk."*
 
-The story, day by day, as Buzzers Blaster actually runs it (real Groq model: **7/7 checkpoints**):
+The story, day by day, as Keystone actually runs it (real Groq model: **7/7 checkpoints**):
 
-| Sim time | What happens | Which part of Buzzers Blaster |
+| Sim time | What happens | Which part of Keystone |
 |---|---|---|
 | **Mon 09:00** | Job starts. Scope check says it's in scope. CPM computes schedule risk: 5 submittals have no vendor date | `scope.py`, `cpm.py` |
 | Mon 09:00 | Planner reads the state card and proposes 4 chase emails (one per late vendor), citing each submittal record | `planner.py`, the LLM |
@@ -26,12 +26,12 @@ The story, day by day, as Buzzers Blaster actually runs it (real Groq model: **7
 | **Mon 11:00** | The PM approves; each email is sent **exactly once** (idempotency key) | `outbox.py`, `world/service.py` |
 | **Wed 10:00** | Volta replies: *"We will resubmit S-262300-01 and S-262413-01 on 2027-01-15."* The extractor reads it; the date is kept only because its quote appears word for word in the email; the engine applies it to both submittals | `extract.py`, `engine._apply_facts` |
 | Thu | DynaGen replies with 2027-01-20, applied the same way. Steady is still silent: after 3 business days a second chase is allowed by `POL-CADENCE-2` | `policy.py` |
-| **Mon 18th** | Steady silent 2 business days after the 2nd chase: Buzzers Blaster escalates **S-263353-01** to the PM with options (call, ask the architect, accept the delay) | escalation |
+| **Mon 18th** | Steady silent 2 business days after the 2nd chase: Keystone escalates **S-263353-01** to the PM with options (call, ask the architect, accept the delay) | escalation |
 | End | Report: each line cites a record or message; lines that claim something their evidence doesn't contain are dropped; the at-risk list comes from CPM, never the model | `claims.py` |
 | Any time | Kill the process mid-send and restart: **0 duplicate emails**, same final state | ledger + outbox + reconcile |
 
 ### 1.3 The other use cases (14 scenarios, every situation in the 1.3 brief)
-| Situation | Scenario | What Buzzers Blaster does |
+| Situation | Scenario | What Keystone does |
 |---|---|---|
 | Late reply | `A3-late-submittals` | Chases, waits, chases again within site rules, escalates the silent one |
 | Item sits with the architect | `A3b-ball-in-court` | Never chases the vendor for it (`gate:ball_not_in_court`); nudges the architect, then escalates `reviewer_silent` |
@@ -59,14 +59,14 @@ The story, day by day, as Buzzers Blaster actually runs it (real Groq model: **7
                  └───────────────┬──────────────────────────────┘
                                  │ MCP (stdio or streamable HTTP)
                  ┌───────────────▼──────────────┐      ┌────────────────────────┐
-                 │  buzzers-blaster MCP server          │      │  alpha-world MCP server │
+                 │  keystone MCP server          │      │  alpha-world MCP server │
                  │  start_job, approve, ...     │      │  mail, records, schedule│
                  └───────────────┬──────────────┘      └───────────┬────────────┘
                                  │                                 │
                  ┌───────────────▼─────────────────────────────────▼────────────┐
                  │  Host (host.py): one Simulation per loaded scenario           │
                  │   ┌──────────────┐  wakes   ┌───────────────────────────────┐ │
-                 │   │  Harness     │─────────►│  Buzzers Blaster runtime (Engine)     │ │
+                 │   │  Harness     │─────────►│  Keystone runtime (Engine)     │ │
                  │   │ clock, NPCs, │          │  ledger.db (append-only)      │ │
                  │   │ faults,crash │◄────────►│                               │ │
                  │   └──────┬───────┘  world   └──────────────┬────────────────┘ │
@@ -75,8 +75,8 @@ The story, day by day, as Buzzers Blaster actually runs it (real Groq model: **7
                  └──────────────────────────────────  Groq / Ollama / cassette ──┘
 ```
 
-- **Amber** is Kaya's assistant. Buzzers Blaster is the specialist it calls; Claude Desktop or the MCP Inspector stand in for Amber in our demo.
-- **Groq** only hosts the model ("the brain"); Buzzers Blaster's code decides what is true and what is allowed.
+- **Amber** is Kaya's assistant. Keystone is the specialist it calls; Claude Desktop or the MCP Inspector stand in for Amber in our demo.
+- **Groq** only hosts the model ("the brain"); Keystone's code decides what is true and what is allowed.
 - **The harness** replaces the real world for the hackathon: a virtual clock, scripted vendors (NPCs), injected faults and crash points.
 
 ---
@@ -85,9 +85,9 @@ The story, day by day, as Buzzers Blaster actually runs it (real Groq model: **7
 
 ```
 ┌─ Interfaces ─────────────────────────────────────────────────────────────┐
-│ cli.py (buzzers-blaster run/demo/serve/bench-models)   mcp/buzzers_blaster_server.py      │
+│ cli.py (keystone run/demo/serve/bench-models)   mcp/keystone_server.py      │
 │ host.py (state lives here; MCP is stateless)   mcp/world_server.py        │
-├─ Harness (the simulated world around Buzzers Blaster) ───────────────────────────┤
+├─ Harness (the simulated world around Keystone) ───────────────────────────┤
 │ clock.py  scenario.py  faults.py  inject.py  simulation.py               │
 │ runner.py  invariants.py  checkpoints.py                                 │
 ├─ Runtime (the agent) ────────────────────────────────────────────────────┤
@@ -115,8 +115,8 @@ The story, day by day, as Buzzers Blaster actually runs it (real Groq model: **7
 ### 4.1 Two event-sourced databases
 | | `world.db` (the project) | `ledger.db` (the agent) |
 |---|---|---|
-| Holds | parties, equipment, submittals, schedule activities, messages, site-rule policies | every event Buzzers Blaster produces |
-| Written by | seed, NPC vendors, injected events, Buzzers Blaster's tool calls | the engine and outbox only |
+| Holds | parties, equipment, submittals, schedule activities, messages, site-rule policies | every event Keystone produces |
+| Written by | seed, NPC vendors, injected events, Keystone's tool calls | the engine and outbox only |
 | Shape | an event log + a projection (current state), with `branch_id` for forks | append-only rows: `seq, job_id, sim_time, wall_time, kind, payload, parent_seq` |
 | Never | edited directly by the LLM | edited or deleted |
 
@@ -230,7 +230,7 @@ planner / extractor role
    ▼ Gateway (llm/gateway.py)
    ├─ live:   OpenAI-compatible HTTP → Groq (gpt-oss-120b / gpt-oss-20b) or Ollama (qwen3)
    ├─ record: live + write cassette (cassettes/<scenario>/calls.jsonl)
-   └─ replay: read cassette; no key, no network (buzzers-blaster demo)
+   └─ replay: read cassette; no key, no network (keystone demo)
    ▼
  JSON schema validation, repair loop ≤2, rate-limit back-off (retry-after)
    ▼
@@ -243,7 +243,7 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 
 ## 9. Interfaces
 
-### 9.1 `buzzers-blaster` MCP tools (what Amber would call)
+### 9.1 `keystone` MCP tools (what Amber would call)
 | Tool | Purpose |
 |---|---|
 | `start_job(goal)` | Create the job and run its first wake |
@@ -253,7 +253,7 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 | `override_scope(job_id, note)` | Human un-refuses a refused job (forbidden actions stay blocked) |
 | `get_trail(job_id, …)` | The ledger, i.e. the audit log |
 | `get_report(job_id)` | The claim-checked report |
-| `explain(ref, job_id?)` | Why Buzzers Blaster did (or did not do) something: `ref` is `D-<decision seq>`, `E-<escalation seq>`, an `AP-` approval id or an intent key (prefix of 8+ chars). Decision, wake, state-card sha256, model calls; per action its evidence resolved to text, model and computed confidence, gate and policy verdicts, provenance block, outbox lifecycle and stale reasons (read-only, R49) |
+| `explain(ref, job_id?)` | Why Keystone did (or did not do) something: `ref` is `D-<decision seq>`, `E-<escalation seq>`, an `AP-` approval id or an intent key (prefix of 8+ chars). Decision, wake, state-card sha256, model calls; per action its evidence resolved to text, model and computed confidence, gate and policy verdicts, provenance block, outbox lifecycle and stale reasons (read-only, R49) |
 | `list_refusals(job_id?)` | Every refusal or block: out-of-scope jobs, forbidden actions, gate and policy blocks, fraud freezes, low confidence, replies not applied, stale or refused approvals, each with the rule that fired (read-only, R49) |
 | `list_policies()` / `set_policy(rule, text?)` / `confirm_policy(policy_id)` / `reject_policy(policy_id, note)` | Site rules: list them; a human adds a rule as a draft `POL-H-<nnn>` and confirms it to enforce it from that time on (`activated_at`), or rejects it with a note (world records, cause `human`; never a planner action) |
 
@@ -264,7 +264,7 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 The simulated project's systems of record (mail, submittals, schedule, contacts); read-only unless `--world-writes`.
 
 ### 9.3 CLI
-`buzzers-blaster run <scenario> [--profile groq] [--crash-at …] [--mode live|record|replay]`, `buzzers-blaster demo`, `buzzers-blaster serve [--http]`, `buzzers-blaster serve-world`, `buzzers-blaster bench-models`.
+`keystone run <scenario> [--profile groq] [--crash-at …] [--mode live|record|replay]`, `keystone demo`, `keystone serve [--http]`, `keystone serve-world`, `keystone bench-models`.
 
 ---
 
@@ -273,7 +273,7 @@ The simulated project's systems of record (mail, submittals, schedule, contacts)
 |---|---|---|---|
 | live | Groq or Ollama | yes (Groq) / local (Ollama) | development, real-model scoring |
 | record | live + saves every call | yes | making the demo cassette |
-| replay | cassette | **none** | `buzzers-blaster demo` for judges without a key |
+| replay | cassette | **none** | `keystone demo` for judges without a key |
 | tests | FakeProvider (test-only scripted model) | none | 794 tests |
 
 Runs on Windows/macOS/Linux with `uv` (Python 3.12 pinned). Each run gets `runs/<scenario>/{world.db, ledger.db}`. Keep demo runs outside OneDrive (SQLite WAL files and sync don't mix).
@@ -285,7 +285,7 @@ Runs on Windows/macOS/Linux with `uv` (Python 3.12 pinned). Each run gets `runs/
 |---|---|
 | MCP server, stateless protocol, typed JSON tools, approvals, audit trail | MCP Tasks extension (job handle Amber polls), approvals pushed to Amber, `traceparent` propagation, auth on the HTTP server, real data connectors instead of Project Alpha |
 
-Because all state lives in Buzzers Blaster's Host and every tool is typed, these sit on top without changing the core.
+Because all state lives in Keystone's Host and every tool is typed, these sit on top without changing the core.
 
 ---
 
@@ -296,7 +296,7 @@ Because all state lives in Buzzers Blaster's Host and every tool is typed, these
 | Escalate when unsure, with confidence | `confidence.py`, escalations; `explain` / `list_refusals` show why |
 | Cite sources | `EvidenceRef` on every action, escalation and report line |
 | JSON in/out | `llm/gateway.py`, Pydantic models |
-| Callable over MCP | `mcp/buzzers_blaster_server.py`, `mcp/world_server.py` |
+| Callable over MCP | `mcp/keystone_server.py`, `mcp/world_server.py` |
 | Tier-2 gated | `gate.py`, `outbox.py` |
 | LLM never writes engine-owned fields | `_LLM_PATCHABLE = {"notes"}`, reserved step prefixes |
 | Synthetic data, no hard-coded prices | `data/alpha/base.json` (`@example.test`), `[pricing]` config |

@@ -1,6 +1,6 @@
 ### Task 6: Scenario format and scripted NPCs
 
-**Files:** Create `src/buzzers_blaster/harness/scenario.py`, `src/buzzers_blaster/world/npc.py`, `scenarios/A3-late-submittals.yaml`. Test `tests/harness/test_scenario.py`, `tests/world/test_npc.py`.
+**Files:** Create `src/keystone_agent/harness/scenario.py`, `src/keystone_agent/world/npc.py`, `scenarios/A3-late-submittals.yaml`. Test `tests/harness/test_scenario.py`, `tests/world/test_npc.py`.
 
 **Interfaces:**
 - Produces:
@@ -14,7 +14,7 @@
   - `ExpectedEscalation(about: str, by: str)`
   - `load_scenario(path: Path) -> Scenario`
   - `NpcEngine(scenario, service, clock)` with `.on_outbound(msg: Message) -> None` and `.fire(timer_payload: dict) -> Message`
-- **Reply rule:** a reply fires at its scripted `at` time only if at least one Buzzers Blaster message to that party mentioning any id in `about` was sent before `at`. If none was sent by then, it fires `at` + 1 business day after the first such message. Replies reuse the thread of the triggering message. Bodies come verbatim from the YAML. No LLM is involved.
+- **Reply rule:** a reply fires at its scripted `at` time only if at least one Keystone message to that party mentioning any id in `about` was sent before `at`. If none was sent by then, it fires `at` + 1 business day after the first such message. Replies reuse the thread of the triggering message. Bodies come verbatim from the YAML. No LLM is involved.
 
 - [ ] **Step 1: Failing tests.**
   - `test_parse_offset`: `"day+2 10:00"` → 2027-01-13 10:00.

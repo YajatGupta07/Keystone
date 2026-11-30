@@ -1,6 +1,6 @@
 ### Task 10: CPM and submittal schedule risk
 
-**Files:** Create `src/buzzers_blaster/specialists/cpm.py`. Test `tests/specialists/test_cpm.py`.
+**Files:** Create `src/keystone_agent/specialists/cpm.py`. Test `tests/specialists/test_cpm.py`.
 
 **Interfaces:**
 - Produces:

@@ -1,7 +1,7 @@
-# Buzzers Blaster: the complete project overview (basics to advanced)
+# Keystone: the complete project overview (basics to advanced)
 
 *Written 2026-11-28; refreshed 2026-11-29 at commit `e23e068` on branch `rishit` (Phase 2 Tasks 1–7, 11 and 14–17 done).*
-*For Rishit and Yajat. It explains what Buzzers Blaster is, how every part works, everything built so far, and every task that remains.*
+*For Rishit and Yajat. It explains what Keystone is, how every part works, everything built so far, and every task that remains.*
 
 ---
 
@@ -31,8 +31,8 @@
 
   It should also "take on jobs it was never built for".
 
-### 1.2 What Buzzers Blaster is, in one paragraph
-Buzzers Blaster is a **durable, job-owning agent for long-lead data-center equipment procurement**. You give it a job in plain English, for example *"Chase every submittal more than a week late, update the log as vendors reply, and tell me which ones put the schedule at risk."* It then works the job for weeks of simulated time:
+### 1.2 What Keystone is, in one paragraph
+Keystone is a **durable, job-owning agent for long-lead data-center equipment procurement**. You give it a job in plain English, for example *"Chase every submittal more than a week late, update the log as vendors reply, and tell me which ones put the schedule at risk."* It then works the job for weeks of simulated time:
 - it plans the job;
 - it emails vendors, but only after a human approves;
 - it reads their replies, keeping only facts whose quotes appear word for word in the email;
@@ -54,8 +54,8 @@ Every email address is `@example.test`, and every name and price is fictional (h
 ### 1.4 Key words you must know
 | Word | Meaning |
 |---|---|
-| **Job** | One goal Buzzers Blaster owns until it is done, for example A3 "late submittals". |
-| **Wake** | One durable unit of work: Buzzers Blaster wakes up, does everything it can, records it, and goes back to sleep until a timer, an email or an approval. |
+| **Job** | One goal Keystone owns until it is done, for example A3 "late submittals". |
+| **Wake** | One durable unit of work: Keystone wakes up, does everything it can, records it, and goes back to sleep until a timer, an email or an approval. |
 | **Ledger** | An append-only SQLite log of every event the agent produces (`ledger.db`). Nothing is ever edited or deleted. |
 | **Fold** | A pure function that rebuilds the job's whole state by replaying the ledger. There is no other mutable job state, so a restart is just "read the ledger again". |
 | **World** | The simulated systems of record: mail, submittals, schedule and contacts. It is also event-sourced (`world.db`). |
@@ -63,7 +63,7 @@ Every email address is `@example.test`, and every name and price is fictional (h
 | **Gate** | The single choke point in code (`runtime/gate.py`) that classifies and blocks actions. |
 | **Outbox** | The exactly-once machine: intent → approval → execute (with an idempotency key) → confirm, plus reconcile after a crash. |
 | **Idempotency key** | A SHA-256 of (job, step, action type, target, args). The world refuses a second write with the same key, so a retry can never duplicate an effect. |
-| **Reconcile** | After a crash, Buzzers Blaster asks the world whether an effect already happened before retrying it. |
+| **Reconcile** | After a crash, Keystone asks the world whether an effect already happened before retrying it. |
 | **State card** | The text summary of the job that the planner model reads each wake. |
 | **Planner / Extractor** | The two model roles. The planner decides the next actions; the extractor reads a vendor email into structured facts. |
 | **Cassette** | A recording of real model calls (`cassettes/<scenario>/calls.jsonl`), so a run can be replayed with no key and no network. |
@@ -81,11 +81,11 @@ Every email address is `@example.test`, and every name and price is fictional (h
 ```
 Harness (virtual clock, scripted vendors, faults, crash points)
         │ world events                        │ wakes
-Project Alpha WORLD (event-sourced SQLite) ◄──► BUZZERS_BLASTER runtime (append-only ledger)
+Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append-only ledger)
                                                    │
                        planner + extractor models via the LLM gateway (Groq / Ollama / cassette)
                                                    │
-                         MCP servers: `buzzers-blaster` (job API) and `alpha-world` (systems of record)
+                         MCP servers: `keystone` (job API) and `alpha-world` (systems of record)
 ```
 
 ### 2.2 The life of one wake (`Engine.wake` → `Engine._run`)
@@ -113,15 +113,15 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► BUZZERS_BLASTER runtime 
 ### 2.4 The model layer (zero budget)
 - `llm/gateway.py` calls any OpenAI-compatible endpoint. It validates JSON against a schema with a repair loop of at most 2, and honours rate limits and `retry-after`.
 - **Default online:** the Groq free tier, planner `openai/gpt-oss-120b`, extractor `openai/gpt-oss-20b`, key in `GROQ_API_KEY`. **Local alternative:** Ollama `qwen3:14b` / `qwen3:8b`.
-- **Record/replay cassettes:** a judge with no key runs `buzzers-blaster demo` and replays the recorded calls. Buzzers Blaster never falls back to canned answers.
+- **Record/replay cassettes:** a judge with no key runs `keystone demo` and replays the recorded calls. Keystone never falls back to canned answers.
 - **Tests never use a real model** (hard rule 9). They use `FakeProvider` and a test-only scripted policy, `testing/fake_policy.py`, which decides only from the state card.
 
 ### 2.5 Interfaces
-- **CLI** (`buzzers-blaster`): `run <scenario> [--profile groq] [--crash-at ...]`, `demo`, `serve`, `serve-world`, `bench-models`. Exit codes:
+- **CLI** (`keystone`): `run <scenario> [--profile groq] [--crash-at ...]`, `demo`, `serve`, `serve-world`, `bench-models`. Exit codes:
   - 0 = all checkpoints pass;
   - 1 = something failed;
   - 2 = needed a model it could not reach.
-- **MCP server `buzzers-blaster`:** `start_job`, `job_status`, `list_approvals` (with digest), `approve(approval_id, digest?)`, `reject`, `get_trail`, `get_report`, `override_scope`, `explain`, `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`, plus simulation control (`sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject`).
+- **MCP server `keystone`:** `start_job`, `job_status`, `list_approvals` (with digest), `approve(approval_id, digest?)`, `reject`, `get_trail`, `get_report`, `override_scope`, `explain`, `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`, plus simulation control (`sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject`).
 - **MCP server `alpha-world`:** the simulated mail, submittals, schedule and contacts. It is read-only unless `--world-writes`.
 - Both use stdio, or streamable HTTP with `--http`. All state lives in the Host, because MCP is stateless (hard rule 5).
 
@@ -132,7 +132,7 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► BUZZERS_BLASTER runtime 
 | 2 | Escalate instead of guessing, with confidence | `confidence.py` computed scores and per-tier thresholds; escalations everywhere a rule fires |
 | 3 | Cite sources | every action, escalation and report line carries `EvidenceRef`s |
 | 4 | JSON in and out | the gateway's schema validation and repair loop; Pydantic models on MCP |
-| 5 | Callable over MCP | `mcp/buzzers_blaster_server.py`, `mcp/world_server.py` |
+| 5 | Callable over MCP | `mcp/keystone_server.py`, `mcp/world_server.py` |
 | 6 | Tier-2 actions gated | `gate.py` and `outbox.submit` stop at approval |
 | 7 | The LLM never writes engine-owned fields | `_LLM_PATCHABLE = {"notes"}`; `engine_owned_field` blocks; reserved step prefixes `apply-` / `freeze-` / `callback-` / `docs-` / `reroute-` |
 | 8 | Synthetic data only, no hard-coded prices | `@example.test` seed; cost only from `[pricing]` in config |
@@ -179,7 +179,7 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► BUZZERS_BLASTER runtime 
 
 ### 4.1 Phase 0+1, the durable core (Yajat's build, 17 tasks)
 Plan: `docs/superpowers/plans/2026-11-27-keystone-phase0-1-durable-core.md`.
-1. **Scaffold, config, CLI shell:** uv, Python 3.12 pinned, `buzzers_blaster.toml`, typer CLI.
+1. **Scaffold, config, CLI shell:** uv, Python 3.12 pinned, `keystone.toml`, typer CLI.
 2. **Virtual clock and business days:** deterministic time; `add_business_days`.
 3. **Event-sourced world store:** SQLite with branches (enables fork / time travel later).
 4. **Seed data and loader:** Project Alpha.
@@ -193,7 +193,7 @@ Plan: `docs/superpowers/plans/2026-11-27-keystone-phase0-1-durable-core.md`.
 12. **State card, planner and decide:** the prompts and the card.
 13. **Engine wake loop:** ties it all together, with crash-safe resume.
 14. **Harness runner, invariants and checkpoints:** the scorecard.
-15. **Host and MCP servers:** `buzzers-blaster` and `alpha-world`.
+15. **Host and MCP servers:** `keystone` and `alpha-world`.
 16. **CLI, model bench and the first real recording:** steps 1–3 done. A3 has been run live on Groq (0/7 → 7/7 after four fixes; see `docs/walkthroughs/phase-2-trust.md` §16). **Still to do: record and commit the A3 cassette and the bench numbers.**
 17. **README and walkthrough:** done in this session (README rewrite; `docs/walkthroughs/phase-0-1.md` follows one chase email through the code and answers 5 likely judge questions).
 
@@ -259,7 +259,7 @@ Every task followed the same loop: an implementer, an independent reviewer, a fi
 New scenario **C-fraud-bank-change** scores 11/11, clean and after a crash, with 0 violations. Known limit: unfreezing needs a human to edit the world.
 
 **Task 6, out-of-scope refusals (R43).** `runtime/scope.py`:
-- Goals that ask Buzzers Blaster itself to pay, approve payment, change an engineered design value, give a safety go-ahead, handle bank details or take legal action are refused on the first wake. There are no model calls and no mail, just one escalation quoting the clause that triggered it, and the job is never woken again.
+- Goals that ask Keystone itself to pay, approve payment, change an engineered design value, give a safety go-ahead, handle bank details or take legal action are refused on the first wake. There are no model calls and no mail, just one escalation quoting the clause that triggered it, and the job is never woken again.
 - Forbidden action types (`pay_invoice`, `approve_payment`, `release_funds`, `wire_transfer`, `transfer_funds`, …) are blocked in the gate in any job.
 - *Review fixes:*
   - far fewer false refusals ("Chase the lift permit", "Don't pay the invoice, just chase it", "Ask the engineer to change the breaker rating" now pass);
@@ -306,12 +306,12 @@ Done: Tasks 1–7, 11, 13 (docs part), 14–17. Remaining:
 
 ### 5.2 Round 1 delivery (due 2026-12-06)
 1. **Groq key (blocker):** Rishit or Yajat creates one at console.groq.com and sets `GROQ_API_KEY` locally. Never commit it or paste it in chat.
-2. **Task 16 of Phase 0+1:** run `buzzers-blaster bench-models --profile groq` (writes `docs/model-bench.md` and fills the README latency line), record `cassettes/A3/calls.jsonl`, replay it under crash, and commit. Then `buzzers-blaster demo` works for judges with no key. **This is the eligibility risk:** judges probably have no key.
+2. **Task 16 of Phase 0+1:** run `keystone bench-models --profile groq` (writes `docs/model-bench.md` and fills the README latency line), record `cassettes/A3/calls.jsonl`, replay it under crash, and commit. Then `keystone demo` works for judges with no key. **This is the eligibility risk:** judges probably have no key.
 3. Record the C-fraud and C-scope scenarios too, if time allows, for the demo.
 4. ~~Fix the `NEEDS_KEY` message~~ (done in the whole-project review: it names `GROQ_API_KEY`).
 5. README and walkthrough refresh (Phase 2 features, test count).
-6. **5-minute video:** open on a naive agent sending a duplicate email after a crash, then Buzzers Blaster with 0 duplicates. Show the fraud email being frozen. Show a refused "pay invoice". Show `explain`.
-7. **Deck:** use Kaya's vocabulary (OFCI, ROS, "confirmed / at risk / needs action"), include one scorecard slide and one honest "what works / what doesn't" slide, and a "how Buzzers Blaster differs from Procura" slide.
+6. **5-minute video:** open on a naive agent sending a duplicate email after a crash, then Keystone with 0 duplicates. Show the fraud email being frozen. Show a refused "pay invoice". Show `explain`.
+7. **Deck:** use Kaya's vocabulary (OFCI, ROS, "confirmed / at risk / needs action"), include one scorecard slide and one honest "what works / what doesn't" slide, and a "how Keystone differs from Procura" slide.
 8. **Devpost form**, repo link, video link. Merge `rishit` into the submission branch when the team agrees.
 9. **Mentor questions on Discord:** do judges bring their own jobs? IP terms (unpublished; email hackathon@usekaya.ai)? Is an offline cassette demo acceptable?
 

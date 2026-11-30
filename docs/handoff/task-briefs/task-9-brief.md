@@ -1,6 +1,6 @@
 ### Task 9: Tier gate and exactly-once outbox
 
-**Files:** Create `src/buzzers_blaster/runtime/gate.py`, `src/buzzers_blaster/runtime/outbox.py`. Test `tests/runtime/test_gate.py`, `tests/runtime/test_outbox.py`.
+**Files:** Create `src/keystone_agent/runtime/gate.py`, `src/keystone_agent/runtime/outbox.py`. Test `tests/runtime/test_gate.py`, `tests/runtime/test_outbox.py`.
 
 **Interfaces:**
 - Consumes: `Ledger`, `WorldService`, `Action`, `JobState`, `SimulatedCrash`.
