@@ -26,7 +26,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from keystone.runtime.claims import card_quote_matches, flatten_record
+from keystone.runtime.claims import card_quote_matches, comms_quote_matches, flatten_record
 from keystone.runtime.gate import TIER_BY_ACTION, Tier
 from keystone.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone.runtime.policy import check_policy_history
@@ -107,9 +107,7 @@ def _unapproved_tier2(events: list[LedgerEvent]) -> list[str]:
     return out
 
 
-def _untraced_external_effects(
-    messages: list[dict], events: list[LedgerEvent]
-) -> list[str]:
+def _untraced_external_effects(messages: list[dict], events: list[LedgerEvent]) -> list[str]:
     """Every Keystone message in the WORLD must trace back to an approved ledger intent:
     its idempotency key names an ``intent``, whose ``approval_requested`` and then
     ``approval_granted`` follow it in seq order, granted no later than the message was sent.
@@ -212,6 +210,10 @@ def _report_evidence_quality(events: list[LedgerEvent], world: WorldStore) -> li
                     for entity in sorted(ENTITIES)
                 ):
                     continue
+                if ref["kind"] == "message" and (m := world.get("message", ref["id"])):
+                    sent = datetime.fromisoformat(m["sent_at"])
+                    if comms_quote_matches(quote, ref["id"], sent):  # a COMMS quote (R63)
+                        continue
                 out.append(f"unverified_quote:{ref['kind']}:{ref['id']}")
     return out
 

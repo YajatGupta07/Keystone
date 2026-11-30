@@ -26,9 +26,7 @@ def ctx(tmp_path):
     load_seed(store, SEED, T0)
     world = WorldService(store, VirtualClock(T0))
     ledger = Ledger(tmp_path / "ledger.db")
-    world.records_update(
-        "submittal", "S-262300-01", {"promised_date": "2027-01-15"}, "k-test", []
-    )
+    world.records_update("submittal", "S-262300-01", {"promised_date": "2027-01-15"}, "k-test", [])
     resolver = EvidenceResolver(world, ledger, "J1", {"cpm-risk:S-262300-01"})
     ids = {r["id"] for e in ("submittal", "party", "equipment") for r in world.records_query(e)}
     ids |= {a.id for a in world.schedule_get()}
@@ -79,9 +77,7 @@ def test_record_quote_must_match_record_value(ctx):
 
 
 def test_line_confidence_lowered_when_ref_dropped(ctx):
-    out = run(
-        ctx, line("S-262300-01: pending", rec("S-262300-01"), rec("S-NOPE"), confidence=0.95)
-    )
+    out = run(ctx, line("S-262300-01: pending", rec("S-262300-01"), rec("S-NOPE"), confidence=0.95))
     assert [ln.confidence for ln in out.report.lines] == [0.8]
     assert [e.id for e in out.report.lines[0].evidence] == ["S-262300-01"]
     kept = run(ctx, line("S-262300-01: pending", rec("S-262300-01"), confidence=0.95))
@@ -111,7 +107,10 @@ def test_flatten_record_skips_history():
 def test_computation_text_includes_its_facts(ctx, tmp_path):
     resolver, _ = ctx
     r = EvidenceResolver(
-        resolver.world, Ledger(tmp_path / "other.db"), "J1", {"cpm-risk:S-262300-01"},
+        resolver.world,
+        Ledger(tmp_path / "other.db"),
+        "J1",
+        {"cpm-risk:S-262300-01"},
         computation_texts={"cpm-risk:S-262300-01": "vendor_date margin -3"},
     )
     ref = EvidenceRef(kind="computation", id="cpm-risk:S-262300-01")
@@ -122,8 +121,10 @@ def test_record_quote_in_card_format_resolves(ctx):
     """Regression (first real-model run): gpt-oss quoted the card's RECORDS line, which is
     not a substring of the record's raw values; that zeroed every chase's confidence."""
     resolver, _ = ctx
-    line = ("S-262300-01 equipment=SWGR-2A vendor=V-VOLTA status=pending due=2026-12-21 "
-            "days_late=21 promised_date=2027-01-15")
+    line = (
+        "S-262300-01 equipment=SWGR-2A vendor=V-VOLTA status=pending due=2026-12-21 "
+        "days_late=21 promised_date=2027-01-15"
+    )
     assert resolver.resolves(rec("S-262300-01", quote=line))
     assert resolver.resolves(rec("S-262300-01", quote="S-262300-01 vendor=V-VOLTA"))
     assert resolver.resolves(rec("S-262300-01", quote="vendor=V-VOLTA"))  # 2nd live run
@@ -147,3 +148,27 @@ def test_card_quote_checks_ball_in_court():
     assert not card_quote_matches("status=pending bic=V-A", "S-1", data)
     legacy = {"id": "S-1", "vendor_id": "V-A", "status": "pending"}  # no field: the vendor
     assert card_quote_matches("bic=V-A", "S-1", legacy)
+
+
+def test_comms_card_quote_resolves_for_its_own_message(ctx, tmp_path):
+    """R63 (live A3b run): gpt-oss cites M-0001 quoting the card's COMMS line."""
+    resolver, _ = ctx
+    world = resolver.world
+    world.mail_send("V-VOLTA", "Chase S-262300-01", "Date?", None, "k-c1", about=["S-262300-01"])
+    msg = [m for m in world.mail_search() if m.to_party == "V-VOLTA"][-1]
+    sent = msg.sent_at.isoformat()
+    ok = [
+        f"last_outbound_id={msg.id}",
+        f"outbound=1 last_outbound={sent}",
+        f"outbound=1 last_outbound={sent} last_outbound_id={msg.id}",
+    ]
+    for q in ok:
+        assert resolver.resolves(EvidenceRef(kind="message", id=msg.id, quote=q)), q
+    bad = [
+        "last_outbound_id=M-9999",
+        "outbound=1 last_outbound=2030-01-01T00:00:00",
+        "status=pending",
+        "outbound=3",
+    ]
+    for q in bad:
+        assert not resolver.resolves(EvidenceRef(kind="message", id=msg.id, quote=q)), q

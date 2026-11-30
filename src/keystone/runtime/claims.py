@@ -26,6 +26,7 @@ import hashlib
 import json
 import re
 from collections.abc import Collection, Iterable
+from datetime import datetime
 
 from pydantic import BaseModel, Field
 
@@ -187,7 +188,8 @@ class EvidenceResolver:
             if ref.kind == "record":  # the planner quotes the card's RECORDS line
                 data = self._record(ref.id)
                 return data is not None and card_quote_matches(quote, ref.id, data)
-            return False
+            # the planner quotes the card's COMMS line about this message (R63)
+            return comms_quote_matches(quote, ref.id, self.world.mail_read(ref.id).sent_at)
         return True
 
 
@@ -268,4 +270,33 @@ def card_quote_matches(quote: str, record_id: str, data: dict) -> bool:
         if value.rstrip(".,;)") != expected:
             return False
         checked += 1
+    return checked > 0
+
+
+# The card's COMMS line about a party: "outbound=N inbound=N last_outbound=<ts>
+# last_inbound=<ts> last_outbound_id=<M-id> last_inbound_id=<M-id>" (planner, R55).
+_COMMS_KEYS = {"outbound", "inbound", "last_outbound", "last_inbound"}
+_COMMS_ID_KEYS = {"last_outbound_id", "last_inbound_id"}
+_COMMS_TIME_KEYS = {"last_outbound", "last_inbound"}
+
+
+def comms_quote_matches(quote: str, message_id: str, sent_at: datetime) -> bool:
+    """R63: True if ``quote`` is (part of) the card's COMMS line and every fact it states
+    about a message is this message's: an id key names it, or a time key equals its sent
+    time. Counts are card-derived and not checked; any other key fails (live A3b run:
+    gpt-oss quoted "last_outbound_id=M-0001" for message M-0001)."""
+    pairs = _CARD_PAIR.findall(quote)
+    if not pairs or any(k not in _COMMS_KEYS | _COMMS_ID_KEYS for k, _ in pairs):
+        return False
+    checked = 0
+    for key, value in pairs:
+        value = value.rstrip(".,;)")
+        if key in _COMMS_ID_KEYS:
+            if value != message_id:
+                return False
+            checked += 1
+        elif key in _COMMS_TIME_KEYS and value != "none":
+            if value != sent_at.isoformat():
+                return False
+            checked += 1
     return checked > 0
