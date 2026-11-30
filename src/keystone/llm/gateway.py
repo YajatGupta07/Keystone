@@ -104,13 +104,22 @@ class OpenAICompatProvider:
             if resp.status_code not in _RETRY_STATUS:
                 return resp
             wait = min(_BACKOFF_CAP, _BACKOFF_START * 2 ** min(attempt, 6))
+            hint = None
             try:
                 hinted = float(resp.headers["retry-after"])
                 if math.isfinite(hinted) and hinted >= 0:
                     wait = max(hinted, _MIN_WAIT)
+                    hint = hinted
             except (KeyError, ValueError):
                 pass
             elapsed = self.clock() - start
+            if attempt < self.max_retry_attempts and hint is not None and (
+                elapsed + wait > self.max_retry_wait_s
+            ):
+                raise LLMUnavailable(
+                    f"rate limited: HTTP {resp.status_code}; retry-after {hint:g}s exceeds the "
+                    f"{self.max_retry_wait_s:g}s wait budget (provider quota?)"
+                )
             if attempt >= self.max_retry_attempts or elapsed + wait > self.max_retry_wait_s:
                 raise LLMUnavailable(
                     f"rate limited: HTTP {resp.status_code} still returned after "

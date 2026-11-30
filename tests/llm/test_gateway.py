@@ -324,6 +324,17 @@ def test_retry_after_longer_than_budget_gives_up_at_once():
     assert sleeps == [] and len(calls) == 1
 
 
+def test_retry_after_over_budget_is_named_in_the_error():
+    """R59: the error says the server's retry-after was the reason, not just 'rate limited'."""
+    sleeps: list[float] = []
+    p, _calls = _retrying([httpx.Response(429, headers={"retry-after": "3600"})], sleeps)
+    with pytest.raises(LLMUnavailable) as e:
+        p.complete(MSGS, {}, 0.0)
+    assert str(e.value) == (
+        "rate limited: HTTP 429; retry-after 3600s exceeds the 300s wait budget (provider quota?)"
+    )
+
+
 def test_400_is_not_retried():
     sleeps: list[float] = []
     p, calls = _retrying([httpx.Response(400, text="bad request")], sleeps)
