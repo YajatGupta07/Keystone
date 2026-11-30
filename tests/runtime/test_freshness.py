@@ -5,23 +5,23 @@ from pathlib import Path
 
 import pytest
 
-from keystone.harness.clock import VirtualClock
-from keystone.harness.faults import SimulatedCrash
-from keystone.harness.scenario import load_scenario
-from keystone.harness.simulation import Simulation
-from keystone.host import Host
-from keystone.llm.gateway import FakeProvider, Gateway
-from keystone.runtime.decisions import Action, EvidenceRef
-from keystone.runtime.freshness import action_digest, snapshot, stale_reasons
-from keystone.runtime.gate import Gate
-from keystone.runtime.ledger import EventKind, Ledger
-from keystone.runtime.outbox import Outbox
-from keystone.runtime.state import JobState, fold
-from keystone.testing.fake_policy import a3_fake_responder
-from keystone.world.models import Message
-from keystone.world.seed import load_seed
-from keystone.world.service import AGENT_ID, WorldService
-from keystone.world.store import WorldStore
+from buzzers_blaster.harness.clock import VirtualClock
+from buzzers_blaster.harness.faults import SimulatedCrash
+from buzzers_blaster.harness.scenario import load_scenario
+from buzzers_blaster.harness.simulation import Simulation
+from buzzers_blaster.host import Host
+from buzzers_blaster.llm.gateway import FakeProvider, Gateway
+from buzzers_blaster.runtime.decisions import Action, EvidenceRef
+from buzzers_blaster.runtime.freshness import action_digest, snapshot, stale_reasons
+from buzzers_blaster.runtime.gate import Gate
+from buzzers_blaster.runtime.ledger import EventKind, Ledger
+from buzzers_blaster.runtime.outbox import Outbox
+from buzzers_blaster.runtime.state import JobState, fold
+from buzzers_blaster.testing.fake_policy import a3_fake_responder
+from buzzers_blaster.world.models import Message
+from buzzers_blaster.world.seed import load_seed
+from buzzers_blaster.world.service import AGENT_ID, WorldService
+from buzzers_blaster.world.store import WorldStore
 
 ROOT = Path(__file__).resolve().parents[2]
 A3 = ROOT / "scenarios" / "A3-late-submittals.yaml"
@@ -526,7 +526,7 @@ def test_digest_mismatch_refusal_leaves_a_ledger_trace(tmp_path):
 
 
 def test_latest_inbound_orders_by_time_not_text(tmp_path):
-    from keystone.runtime.freshness import _latest_inbound
+    from buzzers_blaster.runtime.freshness import _latest_inbound
 
     store = WorldStore(tmp_path / "world.db")
     try:
@@ -546,7 +546,7 @@ def test_latest_inbound_orders_by_time_not_text(tmp_path):
 def test_replayed_post_reply_decision_rekeys_its_reproposal(tmp_path, monkeypatch):
     """A crash between the post-reply decision and its ``~r1`` intent: the replay of that
     decision on restart re-keys the re-proposal (the stale intent predates the decision)."""
-    from keystone.runtime.engine import Engine
+    from buzzers_blaster.runtime.engine import Engine
 
     s = started(tmp_path)
     try:
@@ -587,7 +587,7 @@ def test_replayed_pre_reply_decision_is_not_rekeyed(tmp_path, monkeypatch):
     """A decision made while the chase still awaited approval (before the reply) re-proposed
     it under the same key; the chase went stale only after that decision. Replaying that
     decision must not resurrect the chase under ``~r1``."""
-    from keystone.runtime.engine import Engine, _Wake
+    from buzzers_blaster.runtime.engine import Engine, _Wake
 
     s = started(tmp_path)
     try:

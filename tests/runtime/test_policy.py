@@ -8,30 +8,30 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from keystone.harness.clock import VirtualClock
-from keystone.harness.invariants import check_invariants
-from keystone.harness.scenario import Scenario, load_scenario
-from keystone.harness.simulation import Simulation
-from keystone.llm.gateway import FakeProvider, Gateway
-from keystone.runtime.decisions import Action, EvidenceRef
-from keystone.runtime.engine import Engine
-from keystone.runtime.gate import Gate, idempotency_key
-from keystone.runtime.ledger import EventKind, Ledger
-from keystone.runtime.outbox import Outbox
-from keystone.runtime.planner import build_state_card, load_prompt
-from keystone.runtime.policy import (
+from buzzers_blaster.harness.clock import VirtualClock
+from buzzers_blaster.harness.invariants import check_invariants
+from buzzers_blaster.harness.scenario import Scenario, load_scenario
+from buzzers_blaster.harness.simulation import Simulation
+from buzzers_blaster.llm.gateway import FakeProvider, Gateway
+from buzzers_blaster.runtime.decisions import Action, EvidenceRef
+from buzzers_blaster.runtime.engine import Engine
+from buzzers_blaster.runtime.gate import Gate, idempotency_key
+from buzzers_blaster.runtime.ledger import EventKind, Ledger
+from buzzers_blaster.runtime.outbox import Outbox
+from buzzers_blaster.runtime.planner import build_state_card, load_prompt
+from buzzers_blaster.runtime.policy import (
     PolicyRecord,
     action_items,
     active_rules,
     check_policy_history,
     evaluate,
 )
-from keystone.runtime.state import IntentRecord, JobState
-from keystone.testing.fake_policy import a3_fake_responder
-from keystone.world.models import Message
-from keystone.world.seed import load_seed
-from keystone.world.service import AGENT_ID, WorldService
-from keystone.world.store import WorldStore
+from buzzers_blaster.runtime.state import IntentRecord, JobState
+from buzzers_blaster.testing.fake_policy import a3_fake_responder
+from buzzers_blaster.world.models import Message
+from buzzers_blaster.world.seed import load_seed
+from buzzers_blaster.world.service import AGENT_ID, WorldService
+from buzzers_blaster.world.store import WorldStore
 
 ROOT = Path(__file__).resolve().parents[2]
 SEED = ROOT / "data" / "alpha" / "base.json"
@@ -53,7 +53,7 @@ def service(store, now):
 
 
 def sent(store, mid, at, to="V-STEADY", sid=SID, key=None):
-    """A Keystone chase already in the world, sent at ``at``."""
+    """A Buzzers Blaster chase already in the world, sent at ``at``."""
     msg = Message(
         id=mid, channel="email", thread_id=f"T-{mid}", from_party=AGENT_ID, to_party=to,
         sent_at=at, subject=f"Overdue submittal {sid}" if sid else "Call-back",

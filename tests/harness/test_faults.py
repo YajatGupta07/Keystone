@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from keystone.harness.faults import FaultInjector, FaultRule, SimulatedCrash, ToolUnavailable
+from buzzers_blaster.harness.faults import FaultInjector, FaultRule, SimulatedCrash, ToolUnavailable
 
 T0 = datetime(2027, 1, 11, 9, 0)
 

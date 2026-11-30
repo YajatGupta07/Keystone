@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from keystone.config import Config, ProviderConfig, load_config
+from buzzers_blaster.config import Config, ProviderConfig, load_config
 
 
 def test_load_default_config():
@@ -48,7 +48,7 @@ def test_invalid_provider_kind_rejected():
 
 
 def test_groq_profile_replaces_providers_only(monkeypatch):
-    monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
+    monkeypatch.delenv("BUZZERS_BLASTER_PROFILE", raising=False)
     cfg = load_config(profile="groq")
     assert cfg.llm.planner.model == "openai/gpt-oss-120b"
     assert cfg.llm.extractor.model == "openai/gpt-oss-20b"
@@ -60,7 +60,7 @@ def test_groq_profile_replaces_providers_only(monkeypatch):
 
 
 def test_profile_from_environment_and_unknown_profile(monkeypatch):
-    monkeypatch.setenv("KEYSTONE_PROFILE", "groq")
+    monkeypatch.setenv("BUZZERS_BLASTER_PROFILE", "groq")
     assert load_config().llm.planner.api_key_env == "GROQ_API_KEY"
     assert load_config(profile="groq").llm.planner.api_key_env == "GROQ_API_KEY"
     with pytest.raises(ValueError, match="unknown profile 'nope'"):
@@ -68,6 +68,6 @@ def test_profile_from_environment_and_unknown_profile(monkeypatch):
 
 
 def test_default_profile_is_local_ollama(monkeypatch):
-    monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
+    monkeypatch.delenv("BUZZERS_BLASTER_PROFILE", raising=False)
     assert load_config().llm.planner.api_key_env is None
     assert load_config().llm.planner.max_retry_wait_s == 300

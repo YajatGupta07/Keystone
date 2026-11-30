@@ -3,13 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from keystone.harness.clock import VirtualClock
-from keystone.runtime.decisions import Action, EvidenceRef
-from keystone.runtime.gate import TIER_BY_ACTION, Gate, Tier, idempotency_key
-from keystone.runtime.state import JobState
-from keystone.world.seed import load_seed
-from keystone.world.service import WorldService
-from keystone.world.store import WorldStore
+from buzzers_blaster.harness.clock import VirtualClock
+from buzzers_blaster.runtime.decisions import Action, EvidenceRef
+from buzzers_blaster.runtime.gate import TIER_BY_ACTION, Gate, Tier, idempotency_key
+from buzzers_blaster.runtime.state import JobState
+from buzzers_blaster.world.seed import load_seed
+from buzzers_blaster.world.service import WorldService
+from buzzers_blaster.world.store import WorldStore
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
 T0 = datetime(2027, 1, 11, 9, 0)
@@ -54,7 +54,7 @@ def test_send_to_unknown_party_blocked(world):
 
 
 def test_send_to_self_blocked(world):
-    r = Gate().check(email("KEYSTONE"), STATE, world)
+    r = Gate().check(email("BUZZERS_BLASTER"), STATE, world)
     assert not r.allowed and r.reason == "self_recipient"
 
 

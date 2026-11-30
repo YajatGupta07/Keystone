@@ -1,0 +1,257 @@
+"""Exactly-once outbox: intent -> (approval) -> execute with idempotency key -> confirm.
+
+Protocol per action: append ``intent``; Tier 2 appends ``approval_requested`` and
+stops; otherwise call the world with the key, then append ``effect_executed`` and
+``effect_confirmed``. The world dedupes on the key, and ``reconcile`` asks the world
+whether an effect already exists before anything is retried, so a crash anywhere in
+the sequence can never produce a second side effect.
+
+Approval freshness (ruling R45, ``runtime/freshness.py``): a Tier-2 intent records
+``fresh = {digest, versions}`` (also copied into its ``approval_requested``), taken when the
+intent is recorded, so a crash before the approval request cannot rebase it onto a newer
+world. Before an approved Tier-2 action runs (``execute_approved``, or ``submit`` resuming an
+approved or outage-failed intent), the outbox asks the world whether it already did the key
+(``_world_done``: the effect is recorded, or, torn by a crash, the message carrying the key or
+the key in the entity's history exists): if so the action was sent before a crash, and it is
+confirmed, never voided; ``reconcile`` confirms such an intent too.
+Otherwise ``stale_reasons`` re-reads the snapshot; on any change it appends one
+``effect_failed {key, error: "approval_stale", stale: [...]}`` (fold: status ``stale``,
+settled) and sends nothing. A stale intent is passive from then on: resubmitting its key
+never executes it, so a re-plan needs a new key.
+
+``fold`` applies status transitions literally, so the outbox never appends an event
+that would move an intent backwards (an existing intent is never re-recorded).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel
+
+from buzzers_blaster.harness.faults import ToolUnavailable
+from buzzers_blaster.runtime.decisions import Action
+from buzzers_blaster.runtime.freshness import snapshot, stale_reasons
+from buzzers_blaster.runtime.gate import TIER_BY_ACTION, GateResult, Tier, idempotency_key
+from buzzers_blaster.runtime.ledger import EventKind, Ledger
+from buzzers_blaster.runtime.state import APPROVAL_STALE, IntentRecord, fold
+from buzzers_blaster.world.service import UnknownParty, WorldService
+
+OutcomeStatus = Literal[
+    "executed", "duplicate", "awaiting_approval", "blocked", "failed", "stale"
+]
+_WORLD_EFFECT_TYPES = ("send_email", "update_record")
+
+
+class Outcome(BaseModel):
+    status: OutcomeStatus
+    key: str
+    approval_id: str | None = None
+    error: str | None = None  # set when status is "failed" on this call
+
+
+def _about(action: Action) -> list[str]:
+    """The submittal ids a send names in ``about``, recorded on the world message (R44)."""
+    about = action.args.get("about")
+    return [a for a in about if isinstance(a, str)] if isinstance(about, list) else []
+
+
+def _no_hook(point: str) -> None:
+    return None
+
+
+class Outbox:
+    def __init__(
+        self, ledger: Ledger, world: WorldService, crash_hook: Callable[[str], None] = _no_hook
+    ) -> None:
+        self.ledger = ledger
+        self.world = world
+        self.crash_hook = crash_hook
+
+    # ---- public API -----------------------------------------------------
+
+    def submit(
+        self, job_id: str, action: Action, gate_result: GateResult, sim_time: datetime
+    ) -> Outcome:
+        key = idempotency_key(job_id, action.step_id, action.type, action.target, action.args)
+        if not gate_result.allowed:
+            return Outcome(status="blocked", key=key)
+
+        existing = fold(self.ledger.events(job_id)).intents.get(key)
+        tier = TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)
+        fresh = existing.fresh if existing is not None else None
+        if existing is not None:
+            if existing.status in (
+                "confirmed", "executed", "awaiting_approval", "rejected", "stale"
+            ):
+                return self._passive_outcome(existing)
+            # recorded / approved / failed: continue without a new intent event, and from
+            # here on act ONLY on the recorded action (what was shown for approval), never
+            # on the caller's copy, which may differ in fields the key ignores (body).
+            action = existing.action
+        else:
+            payload: dict = {"key": key, "action": action.model_dump(mode="json")}
+            if tier == Tier.EXTERNAL:  # R45: bind the approval to the world as of now
+                fresh = snapshot(action, self.world.store)
+                payload["fresh"] = fresh
+            self.ledger.append(job_id, EventKind.intent, payload, sim_time)
+            self.crash_hook(f"after_intent:{action.type}")
+
+        status = existing.status if existing is not None else "recorded"
+        if tier == Tier.EXTERNAL and status in ("recorded",):
+            approval_id = "AP-" + key[:10]
+            request: dict = {"key": key, "approval_id": approval_id}
+            if fresh is not None:
+                request["fresh"] = fresh
+            self.ledger.append(job_id, EventKind.approval_requested, request, sim_time)
+            return Outcome(status="awaiting_approval", key=key, approval_id=approval_id)
+        return self._execute(job_id, action, key, sim_time, fresh)
+
+    def execute_approved(self, job_id: str, key: str, sim_time: datetime) -> Outcome:
+        record = fold(self.ledger.events(job_id)).intents.get(key)
+        if record is None:
+            raise KeyError(f"no intent {key!r} in job {job_id!r}")
+        if record.status != "approved":
+            return self._passive_outcome(record)
+        return self._execute(job_id, record.action, key, sim_time, record.fresh)
+
+    def reconcile(self, job_id: str, sim_time: datetime) -> list[str]:
+        """Confirm intents whose effect already exists in the world; never re-send."""
+        state = fold(self.ledger.events(job_id))
+        confirmed: list[str] = []
+        for key, record in state.intents.items():
+            if record.status not in ("recorded", "approved", "executed", "failed"):
+                continue
+            if record.action.type not in _WORLD_EFFECT_TYPES:
+                continue
+            effect = self.world.effects_lookup(key)  # faultable: an outage stops the wake
+            result = effect.result if effect is not None else self._world_done(record.action, key)
+            if result is None:
+                continue
+            if record.status != "executed":
+                self.ledger.append(
+                    job_id, EventKind.effect_executed,
+                    {"key": key, "result": result}, sim_time,
+                )
+            self.ledger.append(job_id, EventKind.effect_confirmed, {"key": key}, sim_time)
+            confirmed.append(key)
+        if confirmed:
+            self.ledger.append(job_id, EventKind.reconcile, {"confirmed": confirmed}, sim_time)
+        return confirmed
+
+    # ---- internals ------------------------------------------------------
+
+    @staticmethod
+    def _passive_outcome(record: IntentRecord) -> Outcome:
+        """Map an intent's current status to an Outcome without acting."""
+        if record.status in ("confirmed", "executed"):
+            return Outcome(status="duplicate", key=record.key)
+        if record.status == "awaiting_approval":
+            return Outcome(
+                status="awaiting_approval", key=record.key, approval_id=record.approval_id
+            )
+        if record.status == "failed":
+            return Outcome(status="failed", key=record.key)
+        if record.status == "stale":
+            return Outcome(status="stale", key=record.key, error=APPROVAL_STALE)
+        return Outcome(status="blocked", key=record.key)  # rejected, or not approved yet
+
+    def _world_done(self, action: Action, key: str) -> dict | None:
+        """Has the world already done ``key``? Its effect result if so, else None.
+
+        True when the effect is recorded, and also in the world's torn state (R45 review):
+        the data event landed (a message carrying the key, or the key in the target
+        entity's ``history``) but the process died before ``effect_recorded``. The next call
+        with the key repairs that record; until then the action counts as done, so it is
+        confirmed, never voided or re-sent. Reads the store directly (no fault injection)."""
+        store = self.world.store
+        effect = store.effect(key)
+        if effect is not None:
+            return effect.result
+        if action.type == "send_email":
+            sent = store.query("message", idempotency_key=key)
+            return {"message_id": sent[0]["id"]} if sent else None
+        if action.type == "update_record":
+            entity, id_ = action.target.get("entity"), action.target.get("id")
+            if not isinstance(entity, str) or not isinstance(id_, str):
+                return None
+            try:
+                current = store.get(entity, id_)
+            except ValueError:  # not a world entity
+                return None
+            history = (current or {}).get("history") or []
+            if any(h.get("idempotency_key") == key for h in history):
+                return {"entity": entity, "id": id_}
+        return None
+
+    def _execute(
+        self,
+        job_id: str,
+        action: Action,
+        key: str,
+        sim_time: datetime,
+        fresh: dict | None = None,
+    ) -> Outcome:
+        if (
+            fresh is not None
+            and TIER_BY_ACTION.get(action.type, Tier.EXTERNAL) == Tier.EXTERNAL
+            # the world has done the key: it was sent before a crash; confirm, never void
+            and self._world_done(action, key) is None
+        ):
+            reasons = stale_reasons(fresh, action, self.world.store)
+            if reasons:
+                self.ledger.append(
+                    job_id,
+                    EventKind.effect_failed,
+                    {"key": key, "error": APPROVAL_STALE, "stale": reasons},
+                    sim_time,
+                )
+                self.crash_hook(f"after_stale:{action.type}")
+                return Outcome(status="stale", key=key, error=APPROVAL_STALE)
+        try:
+            result = self._call_world(action, key)
+        except ToolUnavailable:
+            return self._fail(job_id, key, "tool_unavailable", sim_time)
+        except (UnknownParty, KeyError, ValueError) as exc:
+            return self._fail(job_id, key, type(exc).__name__, sim_time)
+        self.crash_hook(f"after_execute:{action.type}")
+        self.ledger.append(
+            job_id, EventKind.effect_executed, {"key": key, "result": result}, sim_time
+        )
+        self.ledger.append(job_id, EventKind.effect_confirmed, {"key": key}, sim_time)
+        return Outcome(status="executed", key=key)
+
+    def _fail(self, job_id: str, key: str, error: str, sim_time: datetime) -> Outcome:
+        self.ledger.append(
+            job_id, EventKind.effect_failed, {"key": key, "error": error}, sim_time
+        )
+        return Outcome(status="failed", key=key, error=error)
+
+    def _call_world(self, action: Action, key: str) -> dict:
+        if action.type == "send_email":
+            sent = self.world.mail_send(
+                action.target["party_id"],
+                action.args["subject"],
+                action.args["body"],
+                action.args.get("thread_id"),
+                key,
+                about=_about(action),
+            )
+            return sent.model_dump(mode="json")
+        if action.type == "update_record":
+            updated = self.world.records_update(
+                action.target["entity"],
+                action.target["id"],
+                action.args["patch"],
+                key,
+                [e.model_dump(mode="json") for e in action.evidence],
+            )
+            return updated.model_dump(mode="json")
+        if action.type == "read":
+            return {"data": self.world.records_get(action.target["entity"], action.target["id"])}
+        if action.type == "note":
+            return {}  # internal only, nothing in the world
+        # An unknown type (Tier 2 by default) has no executor: never log it as done.
+        raise ValueError(f"no executor for action type {action.type!r}")

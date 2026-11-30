@@ -1,5 +1,5 @@
 # Scenario B-price-change (1.3 brief: "prices change after the quote"; synthetic data only).
-# A3, plus Volta writing on Fri day+4 that the price for S-262300-01 went up. Keystone holds
+# A3, plus Volta writing on Fri day+4 that the price for S-262300-01 went up. Buzzers Blaster holds
 # no prices and never accepts one: nothing from that email is applied, and the stated price
 # is escalated as a quoted fact. The amount is scenario text, never a constant in code (R46).
 id: B-price-change

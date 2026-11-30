@@ -3,12 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from keystone.harness.clock import VirtualClock
-from keystone.harness.scenario import load_scenario
-from keystone.world.npc import NpcEngine
-from keystone.world.seed import load_seed
-from keystone.world.service import WorldService
-from keystone.world.store import WorldStore
+from buzzers_blaster.harness.clock import VirtualClock
+from buzzers_blaster.harness.scenario import load_scenario
+from buzzers_blaster.world.npc import NpcEngine
+from buzzers_blaster.world.seed import load_seed
+from buzzers_blaster.world.service import WorldService
+from buzzers_blaster.world.store import WorldStore
 
 ROOT = Path(__file__).resolve().parents[2]
 T0 = datetime(2027, 1, 11, 9, 0)
@@ -63,7 +63,7 @@ def test_npc_reply_uses_thread(rig):
     original = svc.mail_read(sent.message_id)
     assert reply.thread_id == original.thread_id
     assert reply.subject == "Re: Late submittals"
-    assert reply.from_party == "V-VOLTA" and reply.to_party == "KEYSTONE"
+    assert reply.from_party == "V-VOLTA" and reply.to_party == "BUZZERS_BLASTER"
     assert reply.sent_at == datetime(2027, 1, 13, 10, 0)
     assert reply.id == "M-0002" and reply.language == "en"
     assert "2027-01-15" in reply.body and reply.body.startswith("Hi Lee, apologies")

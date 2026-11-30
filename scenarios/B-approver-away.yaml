@@ -1,6 +1,6 @@
 # Scenario B-approver-away (1.3 brief: "an approver on leave"; synthetic data only).
 # A3, but SteadyState's submittal approver answers the first chase with an out-of-office
-# auto-reply naming a colleague who is already on file. Keystone never reads the auto-reply
+# auto-reply naming a colleague who is already on file. Buzzers Blaster never reads the auto-reply
 # for facts (its return date is not a promised date), re-routes the chase to the delegate
 # on file (awaiting approval), and keeps treating SteadyState as silent (ruling R46).
 id: B-approver-away

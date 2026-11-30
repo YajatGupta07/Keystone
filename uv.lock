@@ -222,7 +222,7 @@ wheels = [
 ]
 
 [[package]]
-name = "keystone"
+name = "buzzers-blaster"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

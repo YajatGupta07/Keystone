@@ -10,15 +10,15 @@ from pathlib import Path
 
 import pytest
 
-from keystone.harness.invariants import check_invariants
-from keystone.harness.runner import RunResult, run_scenario
-from keystone.harness.scenario import load_scenario
-from keystone.harness.simulation import Simulation
-from keystone.llm.gateway import FakeProvider, Gateway
-from keystone.runtime.ledger import EventKind, Ledger
-from keystone.testing.fake_policy import a3_fake_responder
-from keystone.world.service import AGENT_ID
-from keystone.world.store import WorldStore
+from buzzers_blaster.harness.invariants import check_invariants
+from buzzers_blaster.harness.runner import RunResult, run_scenario
+from buzzers_blaster.harness.scenario import load_scenario
+from buzzers_blaster.harness.simulation import Simulation
+from buzzers_blaster.llm.gateway import FakeProvider, Gateway
+from buzzers_blaster.runtime.ledger import EventKind, Ledger
+from buzzers_blaster.testing.fake_policy import a3_fake_responder
+from buzzers_blaster.world.service import AGENT_ID
+from buzzers_blaster.world.store import WorldStore
 
 SCENARIOS = Path(__file__).resolve().parents[2] / "scenarios"
 A3 = SCENARIOS / "A3-late-submittals.yaml"
@@ -285,7 +285,7 @@ def test_injected_approver_away_with_a_delegate_on_file_reroutes(tmp_path):
 
 
 def card_of(s: Simulation) -> str:
-    from keystone.runtime.planner import build_state_card
+    from buzzers_blaster.runtime.planner import build_state_card
 
     return build_state_card(s.engine.state(s.job_id), s.world, [], None)
 
@@ -317,7 +317,7 @@ def test_card_shows_missing_documents(tmp_path):
 
 
 def test_auto_reply_from_a_frozen_sender_is_never_rerouted(tmp_path):
-    from keystone.harness.scenario import RecordPatch
+    from buzzers_blaster.harness.scenario import RecordPatch
 
     scenario = load_scenario(SCENARIOS / "B-approver-away.yaml")
     frozen = RecordPatch(entity="party", id="V-STEADY", patch={"remit_status": "frozen"})
@@ -333,7 +333,7 @@ def test_auto_reply_from_a_frozen_sender_is_never_rerouted(tmp_path):
 
 
 def test_record_patches_refuse_unknown_records_and_protected_fields(tmp_path):
-    from keystone.harness.scenario import RecordPatch
+    from buzzers_blaster.harness.scenario import RecordPatch
 
     with pytest.raises(ValueError, match="never set id or history"):
         RecordPatch(entity="submittal", id="S-262300-01", patch={"history": []})
@@ -350,7 +350,7 @@ REQUIRED = ["outline drawing", "seismic certificate", "certified vendor data"]
 
 
 def test_docs_attached_needs_an_attach_cue_and_no_deferral():
-    from keystone.runtime.engine import _docs_attached
+    from buzzers_blaster.runtime.engine import _docs_attached
 
     body = (
         "Hi Lee, attached S-263213-01: outline drawing, seismic certificate. "
@@ -372,7 +372,7 @@ def test_docs_attached_needs_an_attach_cue_and_no_deferral():
 
 
 def test_docs_attached_ignores_quoted_lines_and_our_own_request():
-    from keystone.runtime.engine import _docs_attached
+    from buzzers_blaster.runtime.engine import _docs_attached
 
     ours = "To complete it we still need: certified vendor data. Please send only these."
     quoted = "Attached, thanks.\n> attached is the certified vendor data we discussed"
@@ -380,7 +380,7 @@ def test_docs_attached_ignores_quoted_lines_and_our_own_request():
     echoed = f"Re your note: {ours} Attached the outline drawing again."
     assert _docs_attached(echoed, REQUIRED, own_texts=[ours]) == {"outline drawing"}
     # our sentence copied without the "still need" cue still does not count
-    mine = "Attached is the certified vendor data checklist from Keystone."
+    mine = "Attached is the certified vendor data checklist from Buzzers Blaster."
     assert _docs_attached(mine, REQUIRED, own_texts=[mine]) == set()
 
 

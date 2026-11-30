@@ -3,8 +3,8 @@ from datetime import datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
-from keystone.runtime.decisions import Decision, Escalation
-from keystone.runtime.ledger import EventKind, Ledger
+from buzzers_blaster.runtime.decisions import Decision, Escalation
+from buzzers_blaster.runtime.ledger import EventKind, Ledger
 
 T0 = datetime(2026, 1, 5, 9, 0)
 

@@ -1,6 +1,6 @@
 """A3b, ball in court (ruling R47): a late item the architect has held for 11 days.
 
-FakeProvider only. Keystone must never write to the item's vendor about it: it nudges the
+FakeProvider only. Buzzers Blaster must never write to the item's vendor about it: it nudges the
 holder (Tier 2, normal approvals) and escalates when the holder stays silent. Clean and
 under crashes, with zero invariant violations and the same mail as the clean run.
 """
@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from keystone.harness.runner import RunResult, run_scenario
-from keystone.harness.scenario import load_scenario
-from keystone.llm.gateway import FakeProvider, Gateway
-from keystone.runtime.ledger import EventKind, Ledger
-from keystone.testing.fake_policy import a3_fake_responder
-from keystone.world.service import AGENT_ID
-from keystone.world.store import WorldStore
+from buzzers_blaster.harness.runner import RunResult, run_scenario
+from buzzers_blaster.harness.scenario import load_scenario
+from buzzers_blaster.llm.gateway import FakeProvider, Gateway
+from buzzers_blaster.runtime.ledger import EventKind, Ledger
+from buzzers_blaster.testing.fake_policy import a3_fake_responder
+from buzzers_blaster.world.service import AGENT_ID
+from buzzers_blaster.world.store import WorldStore
 
 SCENARIO = Path(__file__).resolve().parents[2] / "scenarios" / "A3b-ball-in-court.yaml"
 
@@ -99,7 +99,7 @@ def chasing_the_vendor_anyway(messages: list[dict]) -> str:
             "step_id": "chase-V-DYNAGEN-held",
             "target": {"party_id": "V-DYNAGEN"},
             "args": {"subject": f"Overdue submittal {HELD}",
-                     "body": f"Please send {HELD}. Regards, Keystone (synthetic)",
+                     "body": f"Please send {HELD}. Regards, Buzzers Blaster (synthetic)",
                      "about": [HELD]},
             "evidence": [{"kind": "record", "id": HELD}],
             "confidence": 0.9,

@@ -1,0 +1,444 @@
+"""Host: the one object an outside agent (Amber, Claude Desktop, a judge) drives.
+
+The Host holds ALL state behind the MCP servers: the MCP protocol this project speaks
+(2026-07-28) is stateless, so no session ever carries any. It loads a scenario into a
+fresh run directory, builds the model gateways from ``buzzers_blaster.toml``, and drives one
+``Simulation``, the same stepping loop the scenario runner and the tests use.
+
+Model gateways: a provider kind ``fake`` maps to the scripted A3 responder in
+``buzzers_blaster.testing.fake_policy``. That is TEST-ONLY (it is how the MCP tests run with no
+network); it is never shipped as a model choice. In ``record``/``replay`` mode both
+gateways share the cassette ``<paths.cassette_dir>/<scenario_id>/calls.jsonl``.
+
+Phase-1 limits: ``kill_and_restart`` rebuilds the Buzzers Blaster process in-process from the
+same database files (a real subprocess kill is Phase 5); ``load_scenario``'s ``seed`` is
+recorded but unused (scenarios are fully scripted).
+
+Errors a caller can fix (no scenario loaded, no job, unknown or settled approval id,
+unknown scenario) raise ``ValueError`` with a clear message. ``ReplayMiss`` and
+``LLMUnavailable`` propagate. The Host is not thread-safe: call it from one thread.
+"""
+
+from __future__ import annotations
+
+import shutil
+from datetime import timedelta
+from pathlib import Path
+from typing import Literal
+
+from buzzers_blaster.config import Config, ProviderConfig
+from buzzers_blaster.harness.scenario import Scenario, load_scenario
+from buzzers_blaster.harness.simulation import REPO_ROOT, Simulation
+from buzzers_blaster.llm.cassette import Cassette
+from buzzers_blaster.llm.gateway import Gateway, make_provider
+from buzzers_blaster.runtime.explain import Explainer, policy_records
+from buzzers_blaster.runtime.gate import TIER_BY_ACTION
+from buzzers_blaster.runtime.policy import PolicyRecord, RateLimit, RequireBefore
+from buzzers_blaster.runtime.state import IntentRecord
+from buzzers_blaster.world.service import WorldService
+from buzzers_blaster.world.store import ENTITIES
+
+__all__ = ["Host", "build_gateways", "find_scenario"]
+
+Mode = Literal["live", "record", "replay"]
+
+
+def find_scenario(repo_root: Path, ident: str) -> Scenario:
+    """The scenario under ``<repo_root>/scenarios`` whose id (``A3``) or file name stem
+    (``A3-late-submittals``) is ``ident``. Raises ``ValueError`` naming the known ids."""
+    scenarios = {}
+    for path in sorted((Path(repo_root) / "scenarios").glob("*.yaml")):
+        scenario = load_scenario(path)
+        scenarios[scenario.id] = scenario
+        if ident in (scenario.id, path.stem):
+            return scenario
+    raise ValueError(f"unknown scenario {ident!r}; known: {', '.join(scenarios)}")
+
+
+def build_gateways(
+    config: Config, scenario_id: str, mode: Mode, repo_root: Path
+) -> tuple[Gateway, Gateway]:
+    """The (planner, extractor) gateways for one scenario run.
+
+    In ``record``/``replay`` mode both share the cassette
+    ``<paths.cassette_dir>/<scenario_id>/calls.jsonl``. A provider kind ``fake`` maps to the
+    scripted A3 responder (test-only).
+    """
+    cassette = None
+    if mode != "live":
+        cassette_dir = Path(config.paths.cassette_dir)
+        if not cassette_dir.is_absolute():
+            cassette_dir = Path(repo_root) / cassette_dir
+        cassette = Cassette(cassette_dir / scenario_id / "calls.jsonl")
+
+    def gateway(cfg: ProviderConfig) -> Gateway:
+        responder = None
+        if cfg.kind == "fake":  # test-only scripted policy, imported only when asked for
+            from buzzers_blaster.testing import fake_policy
+
+            responder = fake_policy.a3_fake_responder
+        provider = make_provider(cfg, responder=responder)
+        return Gateway(provider, mode, cassette, config.pricing)
+
+    return gateway(config.llm.planner), gateway(config.llm.extractor)
+
+
+class Host:
+    def __init__(
+        self, config: Config, workdir: Path, mode: Mode, repo_root: Path | None = None
+    ) -> None:
+        self.config = config
+        self.workdir = Path(workdir)
+        self.mode: Mode = mode
+        self.repo_root = Path(repo_root) if repo_root is not None else REPO_ROOT
+        self._sim: Simulation | None = None
+        self._scenario_id = ""
+        self._seed: int | None = None
+
+    # ---- scenarios -----------------------------------------------------------
+
+    def _scenarios(self) -> dict[str, Path]:
+        found: dict[str, Path] = {}
+        for path in sorted((self.repo_root / "scenarios").glob("*.yaml")):
+            found[load_scenario(path).id] = path
+        return found
+
+    def list_scenarios(self) -> list[str]:
+        return list(self._scenarios())
+
+    def load_scenario(
+        self, scenario_id: str, seed: int | None = None, auto_approve: bool = False
+    ) -> dict:
+        """Load ``scenarios/<id>`` into a fresh run directory (any previous run there is
+        deleted). ``auto_approve=False`` (the default) leaves every Tier-2 approval to
+        the caller; True approves after the scenario's delay."""
+        path = self._scenarios().get(scenario_id)
+        if path is None:
+            raise ValueError(
+                f"unknown scenario {scenario_id!r}; known: {', '.join(self.list_scenarios())}"
+            )
+        scenario = load_scenario(path)
+        self.close()
+        run_dir = self.workdir / scenario.id
+        if run_dir.exists():
+            shutil.rmtree(run_dir)
+        planner, extractor = self._gateways(scenario)
+        self._sim = Simulation(
+            scenario,
+            run_dir,
+            planner,
+            extractor,
+            auto_approve=auto_approve,
+            repo_root=self.repo_root,
+        )
+        self._scenario_id, self._seed = scenario.id, seed
+        return {
+            "scenario_id": scenario.id,
+            "start": self._sim.start.isoformat(),
+            "end": self._sim.end.isoformat(),
+            "job_text": scenario.job,
+            "auto_approve": self._sim.auto_approve,
+            "seed": seed,
+        }
+
+    def _gateways(self, scenario: Scenario) -> tuple[Gateway, Gateway]:
+        return build_gateways(self.config, scenario.id, self.mode, self.repo_root)
+
+    @property
+    def sim(self) -> Simulation:
+        if self._sim is None:
+            raise ValueError("no scenario loaded: call sim_load_scenario first")
+        return self._sim
+
+    @property
+    def world(self) -> WorldService:
+        """The current world service (a new object after every restart)."""
+        return self.sim.world
+
+    def close(self) -> None:
+        if self._sim is not None:
+            self._sim.close()
+            self._sim = None
+
+    # ---- the job ---------------------------------------------------------------
+
+    def _job(self, job_id: str | None) -> str:
+        sim = self.sim
+        if not sim.job_id:
+            raise ValueError("no job started: call start_job first")
+        if job_id is not None and job_id != sim.job_id:
+            raise ValueError(f"unknown job {job_id!r}; the current job is {sim.job_id}")
+        return sim.job_id
+
+    def start_job(self, goal: str | None = None) -> str:
+        """Start the job (the scenario's own goal by default) and run its first wake."""
+        return self.sim.start_job(goal)
+
+    def advance(self, hours: float | None = None, until_quiet: bool = False) -> dict:
+        """Fast-forward simulated time by ``hours``, and/or until the job needs a human
+        (``until_quiet``); with neither, run to the scenario end. Returns ``status()``."""
+        sim = self.sim
+        self._job(None)
+        if hours is not None and hours < 0:
+            raise ValueError("hours must be >= 0")
+        t = sim.clock.now() + timedelta(hours=hours) if hours is not None else None
+        sim.step_until(t, until_quiet=until_quiet)
+        return self.status()
+
+    def status(self) -> dict:
+        sim = self.sim
+        state = sim.engine.state(sim.job_id) if sim.job_id else None
+        return {
+            "scenario_id": self._scenario_id,
+            "sim_time": sim.clock.now().isoformat(),
+            "job_id": sim.job_id or None,
+            "job_state": state.status if state else None,
+            "pending_timers": sim.pending_timers,
+            "awaiting_approvals": sim.awaiting_approvals(),
+            "escalations": len(state.escalations) if state else 0,
+            "done": bool(state and state.status == "done"),
+            "restarts": sim.restarts,
+            "stopped": sim.last_stop,
+        }
+
+    def job(self, job_id: str | None = None) -> dict:
+        state = self.sim.engine.state(self._job(job_id))
+        return {
+            "job_id": state.job_id,
+            "goal": state.goal,
+            "status": state.status,
+            "plan": [s.model_dump() for s in state.plan.steps] if state.plan else [],
+            "waits": [w.model_dump(mode="json") for w in state.waits],
+            "awaiting_approvals": self.sim.awaiting_approvals(),
+            "escalations": [e.model_dump(mode="json") for e in state.escalations],
+            "report_ready": state.report is not None,
+        }
+
+    # ---- approvals -------------------------------------------------------------
+
+    @staticmethod
+    def _approval_view(intent: IntentRecord) -> dict:
+        action = intent.action
+        view = {
+            "approval_id": intent.approval_id,
+            "key": intent.key,
+            "type": action.type,
+            "target": dict(action.target),
+            "step_id": action.step_id,
+            "status": intent.status,
+            "rationale": action.rationale,
+            "digest": intent.digest,  # R45: what the approval is bound to
+        }
+        if action.type == "send_email":
+            view["subject"] = action.args.get("subject")
+            view["body"] = action.args.get("body")
+            view["about"] = list(action.args.get("about", []))
+        return view
+
+    def approvals(self, job_id: str | None = None) -> list[dict]:
+        """The Tier-2 actions awaiting a human decision."""
+        state = self.sim.engine.state(self._job(job_id))
+        return [
+            self._approval_view(i)
+            for i in state.intents.values()
+            if i.status == "awaiting_approval" and i.approval_id
+        ]
+
+    def _intent(self, approval_id: str) -> IntentRecord:
+        state = self.sim.engine.state(self._job(None))
+        for intent in state.intents.values():
+            if intent.approval_id == approval_id:
+                return intent
+        raise ValueError(f"unknown approval id {approval_id!r}")
+
+    def approve(self, approval_id: str, digest: str | None = None) -> dict:
+        """``digest`` (optional, R45): the digest shown by ``approvals``; a mismatch is
+        refused and nothing is approved. The outcome is ``stale`` when the world changed
+        since the approval was asked (nothing sent; Buzzers Blaster re-plans)."""
+        intent = self._intent(approval_id)
+        if intent.status != "awaiting_approval":
+            raise ValueError(f"approval {approval_id} is {intent.status}, not awaiting")
+        outcome = self.sim.approve(approval_id, digest=digest)
+        return {
+            "approval_id": approval_id,
+            "status": outcome.status if outcome else "restarted",
+            "key": intent.key,
+        }
+
+    def reject(self, approval_id: str, note: str) -> dict:
+        intent = self._intent(approval_id)
+        if intent.status not in ("awaiting_approval", "failed"):
+            raise ValueError(f"approval {approval_id} is {intent.status}; cannot reject")
+        self.sim.reject(approval_id, note)
+        return {"approval_id": approval_id, "status": "rejected", "key": intent.key}
+
+    def override_scope(self, job_id: str | None, note: str) -> dict:
+        """A human lifts the scope refusal of a refused job (R43 review): the job wakes at
+        the next step and plans normally; forbidden action types stay blocked by the gate.
+        Raises ``ValueError`` for a job that was never refused."""
+        job = self._job(job_id)
+        self.sim.override_scope(note, by="human")
+        return {"job_id": job, "status": "overridden"}
+
+    # ---- the record ------------------------------------------------------------
+
+    def trail(
+        self, job_id: str | None = None, from_seq: int | None = None, to_seq: int | None = None
+    ) -> list[dict]:
+        """The job's ledger events (inclusive seq window)."""
+        events = self.sim.ledger.events(self._job(job_id))
+        return [
+            {
+                "seq": e.seq,
+                "sim_time": e.sim_time.isoformat(),
+                "kind": str(e.kind),
+                "payload": e.payload,
+            }
+            for e in events
+            if (from_seq is None or e.seq >= from_seq) and (to_seq is None or e.seq <= to_seq)
+        ]
+
+    def report(self, job_id: str | None = None) -> dict | None:
+        state = self.sim.engine.state(self._job(job_id))
+        return state.report.model_dump(mode="json") if state.report else None
+
+    # ---- why: explain and refusals (R49) -------------------------------------------
+
+    def _explainer(self) -> Explainer:
+        sim = self.sim
+        return Explainer(sim.ledger, sim.world, sim.engine.state, sim.engine.withheld)
+
+    def explain(self, ref: str, job_id: str | None = None) -> dict:
+        """Answer "why did you do that?" for ``ref``: ``D-<seq>`` (a decision), ``E-<seq>``
+        (an escalation), an ``AP-`` approval id, or an intent key (or a unique prefix of at
+        least 8 characters). Only ledger and world facts; an unknown ref is a ValueError."""
+        self._job(job_id)
+        return self._explainer().explain(ref, job_id).model_dump(mode="json")
+
+    def refusals(self, job_id: str | None = None) -> list[dict]:
+        """Every refusal or block of the job (or of every job when ``job_id`` is None)."""
+        if job_id is not None:
+            self._job(job_id)
+        return [r.model_dump(mode="json") for r in self._explainer().refusals(job_id)]
+
+    # ---- site policies (R44 rules, human-managed, R49) ------------------------------
+
+    def list_policies(self) -> list[dict]:
+        """Every stored policy rule (seed, scenario and human; any status), by id."""
+        return [p.model_dump(mode="json") for p in policy_records(self.sim.world)]
+
+    def set_policy(self, rule: dict | None = None, text: str | None = None) -> dict:
+        """Store a human rule as a DRAFT policy ``POL-H-<nnn>`` (not enforced until
+        ``confirm_policy``). ``rule`` is a ``rate_limit`` or ``require_before`` rule; its id
+        is assigned here, and its ``text`` defaults to ``text``. A party it names must be on
+        file. English-only drafting is Task 12: without ``rule`` this raises ValueError."""
+        if rule is None:
+            raise ValueError("rule JSON required (drafting a rule from English is not built)")
+        sim = self.sim
+        existing = {p.id for p in policy_records(sim.world)}
+        n = 1
+        while f"POL-H-{n:03d}" in existing:
+            n += 1
+        pid = f"POL-H-{n:03d}"
+        data = {**rule, "id": pid}
+        if text is not None and not data.get("text"):
+            data["text"] = text
+        kind = data.get("kind")
+        model = {"rate_limit": RateLimit, "require_before": RequireBefore}.get(kind)
+        if model is None:
+            raise ValueError(f"rule kind must be rate_limit or require_before, not {kind!r}")
+        parsed = model.model_validate(data)
+        if not parsed.text.strip():
+            raise ValueError("rule text is required: the rule's plain-English wording")
+        if parsed.action not in TIER_BY_ACTION:
+            raise ValueError(
+                f"unknown action type {parsed.action!r}; known: {', '.join(sorted(TIER_BY_ACTION))}"
+            )
+        if parsed.party is not None and sim.store.get("party", parsed.party) is None:
+            raise ValueError(f"unknown party {parsed.party!r}: a rule may only name a party on file")
+        if isinstance(parsed, RequireBefore):
+            self._check_prerequisite(parsed)
+        record = PolicyRecord(
+            id=pid, status="draft", source="human", text=parsed.text, rule=parsed
+        )
+        sim.store.append(
+            "entity_upsert",
+            {"entity": "policy", "id": pid, "data": record.model_dump(mode="json")},
+            sim.clock.now(),
+            cause="human",
+        )
+        return record.model_dump(mode="json")
+
+    def _check_prerequisite(self, rule: RequireBefore) -> None:
+        """A require_before rule must name a world entity, a field its records carry, and
+        (for a literal id) a record that exists, else it could never pass or fail sensibly."""
+        pre, store = rule.prerequisite, self.sim.store
+        if pre.entity not in ENTITIES or pre.entity == "policy":
+            known = ", ".join(sorted(ENTITIES - {"policy"}))
+            raise ValueError(f"unknown entity {pre.entity!r}; known: {known}")
+        records = store.query(pre.entity)
+        if not any(pre.field in r for r in records):
+            raise ValueError(f"no {pre.entity} record has a field {pre.field!r}")
+        if not pre.id.startswith("$") and store.get(pre.entity, pre.id) is None:
+            raise ValueError(f"unknown {pre.entity} {pre.id!r}")
+        if pre.id.startswith("$") and pre.id not in ("$about", "$target.id"):
+            raise ValueError(f"prerequisite id {pre.id!r}: use an id, $about or $target.id")
+
+    def _draft(self, policy_id: str) -> dict:
+        data = self.sim.store.get("policy", policy_id)
+        if data is None:
+            raise ValueError(f"unknown policy {policy_id!r}")
+        if data.get("status") != "draft":
+            raise ValueError(f"policy {policy_id} is {data.get('status')}, not a draft")
+        return data
+
+    def reject_policy(self, policy_id: str, note: str) -> dict:
+        """A human rejects a draft policy: it is kept, with the note, and never enforced."""
+        sim = self.sim
+        self._draft(policy_id)
+        sim.store.append(
+            "entity_patch",
+            {"entity": "policy", "id": policy_id, "patch": {"status": "rejected", "note": note}},
+            sim.clock.now(),
+            cause="human",
+        )
+        return PolicyRecord.model_validate(sim.store.get("policy", policy_id)).model_dump(
+            mode="json"
+        )
+
+    def confirm_policy(self, policy_id: str) -> dict:
+        """A human confirms a draft policy: it becomes active and the gate enforces it on
+        every action admitted from now on (intents already admitted are not re-checked)."""
+        sim = self.sim
+        self._draft(policy_id)
+        now = sim.clock.now()
+        sim.store.append(
+            "entity_patch",
+            {
+                "entity": "policy",
+                "id": policy_id,
+                # R49 review: the invariant never judges sends made before this
+                "patch": {"status": "active", "activated_at": now.isoformat()},
+            },
+            now,
+            cause="human",
+        )
+        return PolicyRecord.model_validate(sim.store.get("policy", policy_id)).model_dump(
+            mode="json"
+        )
+
+    def inject(self, event: dict) -> dict:
+        """Drop one judge event into the running world (ruling R46). ``None`` fields are
+        dropped first, so an MCP caller can leave every unused field empty. Returns
+        ``{kind, at, note, status}``; a bad event raises ``ValueError`` and changes nothing.
+        In replay mode a free-text event needs a model call the cassette cannot hold, so
+        the next ``advance`` raises ``ReplayMiss``."""
+        self._job(None)
+        result = self.sim.inject({k: v for k, v in event.items() if v is not None})
+        return {**result, "status": self.status()}
+
+    def kill_and_restart(self) -> dict:
+        """Kill the Buzzers Blaster process and restart it from disk (in-process in Phase 1)."""
+        self._job(None)
+        self.sim.restart()
+        return self.status()

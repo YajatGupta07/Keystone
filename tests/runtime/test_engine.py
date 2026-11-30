@@ -5,20 +5,20 @@ from pathlib import Path
 
 import pytest
 
-from keystone.harness.clock import VirtualClock, add_business_days
-from keystone.harness.faults import FaultInjector, FaultRule, SimulatedCrash
-from keystone.llm.cassette import Cassette
-from keystone.llm.gateway import FakeProvider, Gateway, ReplayMiss
-from keystone.runtime.decisions import Action, EvidenceRef
-from keystone.runtime.engine import Engine, WakeResult
-from keystone.runtime.gate import Gate
-from keystone.runtime.ledger import EventKind, Ledger
-from keystone.runtime.outbox import Outbox
-from keystone.runtime.planner import load_prompt
-from keystone.world.models import Message
-from keystone.world.seed import load_seed
-from keystone.world.service import AGENT_ID, WorldService
-from keystone.world.store import WorldStore
+from buzzers_blaster.harness.clock import VirtualClock, add_business_days
+from buzzers_blaster.harness.faults import FaultInjector, FaultRule, SimulatedCrash
+from buzzers_blaster.llm.cassette import Cassette
+from buzzers_blaster.llm.gateway import FakeProvider, Gateway, ReplayMiss
+from buzzers_blaster.runtime.decisions import Action, EvidenceRef
+from buzzers_blaster.runtime.engine import Engine, WakeResult
+from buzzers_blaster.runtime.gate import Gate
+from buzzers_blaster.runtime.ledger import EventKind, Ledger
+from buzzers_blaster.runtime.outbox import Outbox
+from buzzers_blaster.runtime.planner import load_prompt
+from buzzers_blaster.world.models import Message
+from buzzers_blaster.world.seed import load_seed
+from buzzers_blaster.world.service import AGENT_ID, WorldService
+from buzzers_blaster.world.store import WorldStore
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
 T0 = datetime(2027, 1, 11, 9, 0)  # day 0, a Monday
@@ -1054,7 +1054,7 @@ def restarted(env, tmp_path, planner_fn, gate=None):
     return engine, ledger, world
 
 
-def sent_by_keystone(world):
+def sent_by_buzzers_blaster(world):
     return [m for m in world.mail_search() if m.from_party == AGENT_ID]
 
 
@@ -1100,7 +1100,7 @@ def test_real_kill_without_marker_recovers(tmp_path):
     assert not any("wake_error" in e.payload for e in ledger.events(job))
     engine.approve(state.intents[key].approval_id)
     engine.wake(job, "approval")
-    assert len(sent_by_keystone(world)) == 1
+    assert len(sent_by_buzzers_blaster(world)) == 1
 
 
 class CrashBeforeExecute(Outbox):
@@ -1130,7 +1130,7 @@ def test_crash_inside_approve_sends_exactly_once(tmp_path, where):
     engine.wake(job, "timer")  # and again: still nothing resent
 
     assert engine.state(job).intents[key].status == "confirmed"
-    assert len(sent_by_keystone(world)) == 1
+    assert len(sent_by_buzzers_blaster(world)) == 1
     assert sum(e.kind is EventKind.approval_requested for e in ledger.events(job)) == 4
 
 
@@ -1279,8 +1279,8 @@ def confidence_notes(env, job):
 
 
 def test_engine_apply_confidence_is_computed_not_hardcoded(tmp_path):
-    from keystone.runtime.confidence import score_extraction
-    from keystone.specialists.extract import ReplyFacts
+    from buzzers_blaster.runtime.confidence import score_extraction
+    from buzzers_blaster.specialists.extract import ReplyFacts
 
     body = "We will resubmit S-262413-01 on 2027-01-15 (and the switchboard one too)."
     env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}))
@@ -1600,7 +1600,7 @@ def test_fraud_message_facts_never_applied(tmp_path):
 
 
 def test_callback_goes_to_contact_on_file_not_email_address(tmp_path):
-    from keystone.runtime.provenance import check_tier2_provenance
+    from buzzers_blaster.runtime.provenance import check_tier2_provenance
 
     env, job = fraud_env(tmp_path)
     env.deliver("V-VOLTA", FRAUD_EMAIL_BODY)
@@ -1947,7 +1947,7 @@ def test_crash_during_refusal_wake_never_calls_planner(tmp_path):
     ]  # fmt: skip
     assert len(checks) == 1  # the verdict is reused, not recomputed
     assert engine.next_wake_at(job) is None
-    assert sent_by_keystone(world) == []
+    assert sent_by_buzzers_blaster(world) == []
 
 
 def test_forbidden_action_type_blocked_in_in_scope_job(tmp_path):
@@ -2033,7 +2033,7 @@ def test_override_scope_lets_refused_job_plan_but_gate_still_blocks(tmp_path):
         if e.kind is EventKind.specialist_call and e.payload["name"] == "scope_check"
     ]  # fmt: skip
     assert len(checks) == 1
-    assert sent_by_keystone(world) == []
+    assert sent_by_buzzers_blaster(world) == []
 
 
 def test_override_scope_refuses_a_job_that_was_not_refused(tmp_path):
@@ -2222,7 +2222,7 @@ def test_observe_confidence_note_backfilled_after_crash(tmp_path, monkeypatch):
 
 
 def test_approved_intent_blocked_on_resubmit_is_closed_out_once(tmp_path, monkeypatch):
-    from keystone.runtime.gate import GateResult
+    from buzzers_blaster.runtime.gate import GateResult
 
     env = Env(tmp_path, planner(sequence(chase_late, wait_only)))
     job = env.engine.start_job(GOAL)
@@ -2490,7 +2490,7 @@ def test_reconfirm_skipped_once_the_item_is_submitted(tmp_path):
     env.engine.wake(job, "inbound")
     assert env.submittal("S-262300-01")["status"] == "submitted"
     assert env.engine.next_wake_at(job) == datetime(2027, 1, 14, 9, 0)  # only the wait
-    from keystone.runtime.planner import build_state_card
+    from buzzers_blaster.runtime.planner import build_state_card
 
     card = build_state_card(env.engine.state(job), env.world, [], None)
     [line] = [ln for ln in card.splitlines() if ln.startswith("S-262300-01")]

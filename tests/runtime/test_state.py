@@ -2,9 +2,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from keystone.runtime.decisions import Action
-from keystone.runtime.ledger import EventKind, Ledger
-from keystone.runtime.state import fold
+from buzzers_blaster.runtime.decisions import Action
+from buzzers_blaster.runtime.ledger import EventKind, Ledger
+from buzzers_blaster.runtime.state import fold
 
 T0 = datetime(2026, 1, 5, 9, 0)
 

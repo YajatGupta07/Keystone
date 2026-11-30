@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from keystone.harness.clock import VirtualClock
-from keystone.runtime.claims import EvidenceResolver
-from keystone.runtime.confidence import (
+from buzzers_blaster.harness.clock import VirtualClock
+from buzzers_blaster.runtime.claims import EvidenceResolver
+from buzzers_blaster.runtime.confidence import (
     LLM_CAP,
     THRESHOLDS,
     below_threshold,
@@ -13,12 +13,12 @@ from keystone.runtime.confidence import (
     score_action,
     score_extraction,
 )
-from keystone.runtime.decisions import Action, EvidenceRef
-from keystone.runtime.ledger import Ledger
-from keystone.specialists.extract import ReplyFacts
-from keystone.world.seed import load_seed
-from keystone.world.service import WorldService
-from keystone.world.store import WorldStore
+from buzzers_blaster.runtime.decisions import Action, EvidenceRef
+from buzzers_blaster.runtime.ledger import Ledger
+from buzzers_blaster.specialists.extract import ReplyFacts
+from buzzers_blaster.world.seed import load_seed
+from buzzers_blaster.world.service import WorldService
+from buzzers_blaster.world.store import WorldStore
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
 T0 = datetime(2027, 1, 11, 9, 0)

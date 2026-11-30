@@ -3,18 +3,18 @@ from pathlib import Path
 
 import pytest
 
-from keystone.harness.clock import VirtualClock
-from keystone.runtime.claims import (
+from buzzers_blaster.harness.clock import VirtualClock
+from buzzers_blaster.runtime.claims import (
     EvidenceResolver,
     check_report,
     flatten_record,
     grounding_tokens,
 )
-from keystone.runtime.decisions import EvidenceRef, Report, ReportLine
-from keystone.runtime.ledger import Ledger
-from keystone.world.seed import load_seed
-from keystone.world.service import WorldService
-from keystone.world.store import WorldStore
+from buzzers_blaster.runtime.decisions import EvidenceRef, Report, ReportLine
+from buzzers_blaster.runtime.ledger import Ledger
+from buzzers_blaster.world.seed import load_seed
+from buzzers_blaster.world.service import WorldService
+from buzzers_blaster.world.store import WorldStore
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
 T0 = datetime(2027, 1, 4, 9, 0)
@@ -141,7 +141,7 @@ def test_record_quote_in_card_format_with_wrong_value_fails(ctx):
 
 
 def test_card_quote_checks_ball_in_court():
-    from keystone.runtime.claims import card_quote_matches
+    from buzzers_blaster.runtime.claims import card_quote_matches
 
     data = {"id": "S-1", "vendor_id": "V-A", "status": "pending", "ball_in_court": "ARCH"}
     assert card_quote_matches("status=pending bic=ARCH bic_days=11", "S-1", data)

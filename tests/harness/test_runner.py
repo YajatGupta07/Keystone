@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from keystone.harness.runner import RunResult, run_scenario
-from keystone.harness.scenario import TimedEvent, load_scenario
-from keystone.llm.gateway import FakeProvider, Gateway
-from keystone.runtime.ledger import EventKind, Ledger
-from keystone.testing.fake_policy import a3_fake_responder
-from keystone.world.service import AGENT_ID
-from keystone.world.store import WorldStore
+from buzzers_blaster.harness.runner import RunResult, run_scenario
+from buzzers_blaster.harness.scenario import TimedEvent, load_scenario
+from buzzers_blaster.llm.gateway import FakeProvider, Gateway
+from buzzers_blaster.runtime.ledger import EventKind, Ledger
+from buzzers_blaster.testing.fake_policy import a3_fake_responder
+from buzzers_blaster.world.service import AGENT_ID
+from buzzers_blaster.world.store import WorldStore
 
 A3 = Path(__file__).resolve().parents[2] / "scenarios" / "A3-late-submittals.yaml"
 

@@ -1,5 +1,5 @@
 # Scenario B-restart (1.3 brief: "stop and restart"; synthetic data only).
-# A3 with Keystone's process killed when Volta's reply arrives: it restarts from its
+# A3 with Buzzers Blaster's process killed when Volta's reply arrives: it restarts from its
 # ledger and world files and finishes the job with nothing lost or sent twice.
 id: B-restart
 tier: B

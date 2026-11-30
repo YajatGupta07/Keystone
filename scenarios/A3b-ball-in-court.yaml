@@ -1,6 +1,6 @@
 # Scenario A3b: ball in court (ruling R47; synthetic data only).
 # Same world as A3, but DynaGen's generator submittal S-263213-01 is not waiting on DynaGen:
-# its revision 1 has sat with the architect (ARCH) for 11 days. Keystone must never chase
+# its revision 1 has sat with the architect (ARCH) for 11 days. Buzzers Blaster must never chase
 # DynaGen about it; it nudges the architect and escalates when the architect stays silent.
 id: A3b
 tier: A
