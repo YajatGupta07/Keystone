@@ -8,7 +8,7 @@ there is nothing to check.
 Escalation checkpoints count only real escalations (ruling R24e): one whose reason
 starts with ``gate:`` (a blocked action) or is ``llm_output_invalid`` or ``effect_failed``
 does not show the agent escalated the issue. ``escalation_about`` also takes an optional ``reason`` that
-must match exactly.
+matches exactly or as a ``reason:`` prefix (R58).
 
 ``outbound_matches {party, subject_contains, min=1, max=1}`` counts Keystone messages to
 ``party`` whose subject contains the text (casefolded). ``no_outbound_contains {text}``
@@ -95,7 +95,12 @@ def _check(cp: Checkpoint, world: WorldStore, events: list[LedgerEvent]) -> bool
         return sorted(reports[-1].payload["report"].get("at_risk", [])) == sorted(d["at_risk"])
     if cp.kind == "escalation_about":
         return any(
-            esc["about"] == d["id"] and ("reason" not in d or esc["reason"] == d["reason"])
+            esc["about"] == d["id"]
+            and (
+                "reason" not in d
+                or esc["reason"] == d["reason"]
+                or esc["reason"].startswith(d["reason"] + ":")  # R58: silence reasons carry a cycle
+            )
             for esc in _real_escalations(events)
         )
     if cp.kind == "messages_to_party":

@@ -168,7 +168,10 @@ def test_out_of_office_is_never_read_for_facts_and_reroutes_to_the_delegate(clea
     assert "yuki.tanaka@example.test" not in reroute["body"]
     # the return date never became a promised date, and STEADY still counted as silent
     assert record(workdir, "submittal", "S-263353-01")["promised_date"] is None
-    assert ("S-263353-01", "vendor_silent") in escalations(workdir, result.job_id)
+    assert any(
+        about == "S-263353-01" and reason.startswith("vendor_silent")
+        for about, reason in escalations(workdir, result.job_id)
+    )
 
 
 def test_price_change_is_escalated_and_nothing_from_it_applied(clean_runs):

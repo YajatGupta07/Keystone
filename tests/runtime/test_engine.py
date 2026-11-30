@@ -2937,10 +2937,10 @@ def test_party_silent_after_two_chases_is_escalated_by_the_engine(tmp_path):
     env.engine.wake(job, "start")
     due = add_business_days(T0 + timedelta(days=3), 2)
     assert due in [env.engine.next_wake_at(job)] or env.engine.next_wake_at(job) <= due
-    assert not any(e.reason == "vendor_silent" for e in env.engine.state(job).escalations)
+    assert not any(e.reason.startswith("vendor_silent") for e in env.engine.state(job).escalations)
     env.clock.advance_to(due)
     env.engine.wake(job, "timer")
-    [esc] = [e for e in env.engine.state(job).escalations if e.reason == "vendor_silent"]
+    [esc] = [e for e in env.engine.state(job).escalations if e.reason.startswith("vendor_silent")]
     assert esc.about == "S-263353-01"
 
 
@@ -2959,7 +2959,7 @@ def test_party_that_replied_after_the_last_chase_is_not_silent(tmp_path):
     env.deliver("V-STEADY", "Looking into it.")
     env.clock.advance_to(T0 + timedelta(days=7))
     env.engine.wake(job, "timer")
-    assert not any(e.reason == "vendor_silent" for e in env.engine.state(job).escalations)
+    assert not any(e.reason.startswith("vendor_silent") for e in env.engine.state(job).escalations)
 
 
 def _far_wait(card):
@@ -3030,9 +3030,12 @@ def test_silent_reviewer_is_escalated_after_one_nudge(tmp_path):
     )
     env.world.mail_send("ARCH", f"Nudge {sid}", "Review?", None, "k-1", about=[sid])
     due = add_business_days(T0, 2)
+    env.clock.advance_to(add_business_days(T0, 1))
+    env.engine.wake(job, "timer")  # review finding 2: not yet, 1 business day after the nudge
+    assert not any(e.reason.startswith("reviewer_silent") for e in env.engine.state(job).escalations)
     env.clock.advance_to(due)
     env.engine.wake(job, "timer")
-    [esc] = [e for e in env.engine.state(job).escalations if e.reason == "reviewer_silent"]
+    [esc] = [e for e in env.engine.state(job).escalations if e.reason.startswith("reviewer_silent")]
     assert esc.about == sid
 
 
@@ -3042,4 +3045,36 @@ def test_vendor_is_not_silent_after_one_chase(tmp_path):
     env.world.mail_send("V-STEADY", "Chase", "Date?", None, "k-1", about=["S-263353-01"])
     env.clock.advance_to(add_business_days(T0, 2))
     env.engine.wake(job, "timer")
-    assert not any(e.reason == "vendor_silent" for e in env.engine.state(job).escalations)
+    assert not any(e.reason.startswith("vendor_silent") for e in env.engine.state(job).escalations)
+
+
+def test_a_later_silence_cycle_is_escalated_again(tmp_path):
+    """R58: the reason carries the cycle, so a holder who replied and then went silent after
+    a new chase reaches the PM again; replaying the same wake raises nothing new."""
+    env = Env(
+        tmp_path, planner(wait_only), extractor({"V-STEADY": {**VOLTA_FACTS, "submittal_ids": []}})
+    )
+    job = env.engine.start_job(GOAL)
+    sid = "S-263353-01"
+
+    def silent():
+        return [e for e in env.engine.state(job).escalations if e.reason.startswith("vendor_silent")]
+
+    env.world.mail_send("V-STEADY", f"Chase {sid}", "Date?", None, "k-1", about=[sid])
+    env.clock.advance_to(T0 + timedelta(days=3))
+    env.world.mail_send("V-STEADY", f"Chase 2 {sid}", "Date?", None, "k-2", about=[sid])
+    env.clock.advance_to(add_business_days(T0 + timedelta(days=3), 2))
+    env.engine.wake(job, "timer")
+    assert len(silent()) == 1
+    env.engine.wake(job, "timer")  # the same wake again
+    assert len(silent()) == 1
+    env.clock.advance_to(env.clock.now() + timedelta(hours=1))
+    env.deliver("V-STEADY", "Looking into it.")
+    env.engine.wake(job, "inbound")
+    env.clock.advance_to(env.clock.now() + timedelta(days=3))
+    env.world.mail_send("V-STEADY", f"Chase 3 {sid}", "Date?", None, "k-3", about=[sid])
+    env.clock.advance_to(add_business_days(env.clock.now(), 2))
+    env.engine.wake(job, "timer")
+    env.engine.wake(job, "timer")
+    first, second = silent()
+    assert first.reason != second.reason and len(silent()) == 2

@@ -1038,7 +1038,9 @@ class Engine:
             if len(chases) < need or (last_in is not None and last_in > max(chases)):
                 continue
             reason = "vendor_silent" if holder == vendor else "reviewer_silent"
-            out.append((sid, holder, reason, add_business_days(max(chases), 2)))
+            # R58: the unanswered chase names the cycle, so a later silence escalates again
+            cycle = f"{reason}:{max(chases):%Y%m%dT%H%M}"
+            out.append((sid, holder, cycle, add_business_days(max(chases), 2)))
         return out
 
     def _open_holders(self) -> list[tuple[str, str, str, list[datetime], datetime | None]]:
