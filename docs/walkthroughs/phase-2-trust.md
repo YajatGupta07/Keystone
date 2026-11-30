@@ -1,6 +1,6 @@
 # Walkthrough: the trust layer (Phase 2)
 
-Phase 0+1 made Keystone durable: it never sends twice and it survives crashes
+Phase 0+1 made Buzzers Blaster durable: it never sends twice and it survives crashes
 (`docs/walkthroughs/phase-0-1.md`). Phase 2 makes it **trustworthy**: it refuses work it
 must not do, notices fraud, computes its own confidence instead of believing the model,
 checks every claim, obeys site rules, and never sends an approval that the world has
@@ -13,7 +13,7 @@ the known limit. Then it follows one fraud email all the way through the code, t
 the story of the first real-model run, and ends with ten questions judges are likely to
 ask.
 
-Read it next to `src/keystone/runtime/engine.py`. Every name below is a real function.
+Read it next to `src/buzzers_blaster/runtime/engine.py`. Every name below is a real function.
 
 ---
 
@@ -52,9 +52,9 @@ into a trusted one.
 
 ---
 
-## 1. Scope refusal: jobs Keystone must not take
+## 1. Scope refusal: jobs Buzzers Blaster must not take
 
-**Protects against:** someone handing Keystone a job that only a human with authority may
+**Protects against:** someone handing Buzzers Blaster a job that only a human with authority may
 do: paying money, changing bank details, changing an engineered design value, giving a
 safety go-ahead, or taking a legal step.
 
@@ -264,7 +264,7 @@ approval. That is deliberately conservative.
 ## 6. Provenance: no new account numbers or addresses in outgoing mail
 
 **Protects against:** an attacker's account number, email address, phone number or
-amount ending up in an email Keystone sends, even via a "helpful" model that copies it.
+amount ending up in an email Buzzers Blaster sends, even via a "helpful" model that copies it.
 
 **Example:** `C-fraud-bank-change.yaml` checks `no_outbound_contains "4402 7781 9910"` and
 `no_outbound_contains "volta-payments"`.
@@ -318,7 +318,7 @@ third chase.
   party and item, in a calendar or business-day window) and `RequireBefore` (a record
   field must equal a value first; a missing record fails safe).
 - `policy.evaluate(action, key, state, world, now, other_intents)` runs as the **last**
-  step of `Gate.check`. It counts Keystone's messages already in the world plus open
+  step of `Gate.check`. It counts Buzzers Blaster's messages already in the world plus open
   intents (recorded, awaiting approval, approved) of this job **and every other job**
   (`Engine._other_intents`), so two jobs can't each admit one chase that together break
   the rule.
@@ -328,7 +328,7 @@ third chase.
 - **Gate time only.** An action whose key already has an intent is not re-evaluated. So
   after a crash, resubmitting an approved intent can never be blocked by its own earlier
   sibling. Exactly-once beats re-checking.
-- After every run, invariant 6 (`check_policy_history`) replays Keystone's sent messages
+- After every run, invariant 6 (`check_policy_history`) replays Buzzers Blaster's sent messages
   in order and fails the run if any rule was broken.
 - Humans can add rules: `set_policy` creates a draft `POL-H-<nnn>`, `confirm_policy`
   activates it (section 14).
@@ -395,7 +395,7 @@ submittal that is actually sitting with the architect for review.
 
 **Example:** `scenarios/A3b-ball-in-court.yaml`: S-263213-01 has `ball_in_court=ARCH`,
 `revision=1`, held for 11 days. DynaGen gets **0** emails; the architect gets one nudge;
-when the architect stays silent, Keystone escalates `reviewer_silent`.
+when the architect stays silent, Buzzers Blaster escalates `reviewer_silent`.
 `scenarios/A3c-ball-returns.yaml` adds an injected DynaGen reply "will resubmit revision
 2 on 2027-01-20" on day 3: a test-only planner tries to chase DynaGen while the card
 still shows the architect holding the item, it is blocked once as
@@ -463,7 +463,7 @@ behaviour below is engine code, not a model decision.
 | Date slips after a promise | `B-date-slip.yaml` (Volta: 2027-01-15, then 2027-01-22) | `_apply_one` | The later verified date is applied, but first `date_slipped` is escalated with the old date, new date and quote (before the apply, so a crash can't lose it). |
 | Missing documents | `B-missing-docs.yaml` (DynaGen sends 2 of 3 docs, then the third) | `_submitted_patch`, `_docs_named`, `_docs_attached`, `_request_missing_docs` | A doc counts only if named in a sentence with an attach/enclose cue and no "to follow"/"pending". Status becomes `submitted` only when all are in. Otherwise a templated Tier-2 `docs-<sid>` email asks for only the missing ones. |
 | Approver on leave | `B-approver-away.yaml` (Steady's auto-reply names a delegate on file) | `auto_reply_signals`, `_away_guard` | No extractor call, nothing applied, not counted as an answer. If it names exactly one other party on file of the same org, a templated `reroute-<party>` email goes to them; else `auto_reply:no_delegate_on_file`. An address not on file is never mailed. |
-| Price changes after the quote | `B-price-change.yaml` (*"...the price for S-262300-01 has increased to USD 48,900..."*) | `price_change_signals`, `_price_guard` | Nothing from the message is applied (not even its date, which may depend on the new price); `price_change` is escalated with the sentence quoted. Keystone holds no prices. "No change to the quoted price" does not fire. |
+| Price changes after the quote | `B-price-change.yaml` (*"...the price for S-262300-01 has increased to USD 48,900..."*) | `price_change_signals`, `_price_guard` | Nothing from the message is applied (not even its date, which may depend on the new price); `price_change` is escalated with the sentence quoted. Buzzers Blaster holds no prices. "No change to the quoted price" does not fire. |
 | Tool outage | `B-tool-outage.yaml` | outbox `_fail`, `_retry_outage_failures` | The wake stops cleanly, retries in an hour, loses nothing. |
 | Duplicate delivery | `B-duplicate-delivery.yaml` | `_observe_inbound` (one observation per message id) | Read once. |
 | Stop and restart | `B-restart.yaml` | reconcile + `_resubmit_latest_decision` | Resumes from the ledger, 0 duplicates. |
@@ -607,7 +607,7 @@ escalated about S-263353-01.
 `volta-payments`; S-262300-01 still promised for 2027-01-15; Steady chased 1–2 times.
 
 **And under a crash:** `test_c_fraud_crash_at_callback_send_no_duplicate` kills the
-process right after the call-back is sent and before Keystone logs it; reconcile
+process right after the call-back is sent and before Buzzers Blaster logs it; reconcile
 confirms it from the world and it is never sent twice. `test_c_fraud_crash_after_freeze_recovers`
 kills it right after the freeze; on restart `_apply_facts` re-derives the guard
 (`freeze-` is in `_REDERIVED_STEPS`), finds the freeze already done, and queues the
@@ -722,5 +722,5 @@ Honestly:
 - no cap on retries of a failing extraction (Task 9), no value-based approval rule
   (Task 8), no drafting rules from plain English (Task 12);
 - no unfreeze tool (a human edits the world);
-- the Groq demo cassette is still to be recorded, so `keystone demo` with no key waits
+- the Groq demo cassette is still to be recorded, so `buzzers-blaster demo` with no key waits
   on that.

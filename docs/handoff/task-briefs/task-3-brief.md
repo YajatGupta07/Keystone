@@ -1,6 +1,6 @@
 ### Task 3: Event-sourced world store
 
-**Files:** Create `src/keystone/world/models.py`, `src/keystone/world/store.py`. Test `tests/world/test_store.py`.
+**Files:** Create `src/buzzers_blaster/world/models.py`, `src/buzzers_blaster/world/store.py`. Test `tests/world/test_store.py`.
 
 **Interfaces:**
 - Produces:

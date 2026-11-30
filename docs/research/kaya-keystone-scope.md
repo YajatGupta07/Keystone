@@ -1,4 +1,4 @@
-# Keystone, tilted toward Kaya: how general, and on what?
+# Buzzers Blaster, tilted toward Kaya: how general, and on what?
 
 Researched 2026-11-27. This builds on `kaya-track1-research.md`. Sources are at the end.
 
@@ -17,11 +17,11 @@ The other Kaya pages say the same thing in different words:
 - **Bluebeam interview (Selz):** Kaya cross-checks equipment lists against schedules and submittals. Its agents reach vendors by **text, phone or email**, in messages that look like "the usual lead-time confirmation requests." When a lead time changes, Jarvis alerts users "with a new submittal approval date." Selz: "if a generator lands on site four weeks early, nobody benefits."
 - **Users:** mission-critical **owners** (OFCI is owner-bought equipment), **GCs**, and supply-chain partners.
 
-**Takeaway:** Kaya's world is **one piece of long-lead equipment travelling from design to being set in place**, across six phases, with many parties communicating by email, text and phone. If Keystone's world and jobs mirror those six phases, judges will recognise their own product immediately.
+**Takeaway:** Kaya's world is **one piece of long-lead equipment travelling from design to being set in place**, across six phases, with many parties communicating by email, text and phone. If Buzzers Blaster's world and jobs mirror those six phases, judges will recognise their own product immediately.
 
 ## 2. The generality boundary
 
-**Keystone's claim:** *"Any job an owner's OFCI manager or a GC's procurement engineer does on long-lead equipment, from design to set-in-place."*
+**Buzzers Blaster's claim:** *"Any job an owner's OFCI manager or a GC's procurement engineer does on long-lead equipment, from design to set-in-place."*
 
 This is general **within a domain** (any job, any order, any combination, including job types never seen before) and honest about the edges.
 
@@ -37,7 +37,7 @@ This is general **within a domain** (any job, any order, any combination, includ
 2. **A small set of generic verbs** that work on any entity: `find / read / update / compare / compute (CPM, order-by, conflicts) / communicate (email, SMS, call) / book / ask_human`. A new job is a new *plan* over the same verbs. No new code needed.
 3. **Playbooks as memory.** Once a job type completes with human approval, its plan becomes a reusable playbook. Vendor memory (reply latency, slip history) tunes how often to chase. This mirrors Amber's "learns your vendors, your patterns."
 4. **Autonomy that depends on novelty.** Familiar job plus a reversible action means act. A novel job type or an irreversible action means **confirm the plan first and approve each external action**. This puts the HiL-Bench "know when to ask" idea into code: the agent is more careful exactly where it's least experienced.
-5. **Detecting out-of-scope work.** If a job needs entities or verbs the world doesn't have (design changes, payments, legal), Keystone says what's missing and hands it to a human. It never improvises.
+5. **Detecting out-of-scope work.** If a job needs entities or verbs the world doesn't have (design changes, payments, legal), Buzzers Blaster says what's missing and hands it to a human. It never improvises.
 
 ### Explicitly outside the boundary (refuse or hand off, by design)
 - **Payments, invoices, bank details:** fraud risk. Always human.
@@ -60,7 +60,7 @@ These are trust points. The "change our bank details" scenario proves the first 
 | **Cross-phase** | "Send the owner this week's long-lead status." · "What changed since yesterday?" | Digest with citations, like Kaya's exec voice summary (as text, optionally TTS) | Diff over the event log |
 
 ### The hero scenario: a cascade across phases (this is what makes it "Kaya")
-One event ripples through all six phases, and Keystone re-plans the whole chain. **It never hands off and never drops anything.**
+One event ripples through all six phases, and Buzzers Blaster re-plans the whole chain. **It never hands off and never drops anything.**
 
 > Day 12: the switchgear vendor reports a **failed FAT** (breaker trip test) → re-test in 3 weeks → **production** slip → **shipment release** blocked → the freight booking must move (**middle mile**) → the new ETA now lands *after* the slab is ready, so the **warehouse** booking is cancelled (one irreversible action, so ask first) → **last-mile** crane pick and gate slot re-booked without clashing with the generator delivery → CPM shows the slip **eats 9 of 12 days of float**, so the owner gets a cited alert → the process is **killed mid-reschedule** → it restarts and reconciles, with **no duplicate bookings and no duplicate emails**.
 
@@ -77,7 +77,7 @@ This is Kaya's "no hand-offs, no gaps, no black boxes" claim, demonstrated live.
 - **Never invent anything:** every vendor and contact comes from the world's contact list. Every lead time and storage rule is cited (public sources or manufacturer manuals). Every log update cites the message or record it came from.
 - **"Check with a human":** novelty- and reversibility-based autonomy, approval gates, and refusal of anything out of scope.
 - **Sources and confidence on every answer:** both are attached to every decision and report line.
-- **JSON and MCP:** the world server and Keystone runtime both expose typed MCP tools.
+- **JSON and MCP:** the world server and Buzzers Blaster runtime both expose typed MCP tools.
 - **Track 01 extras:** every action and specialist call goes into the event log, irreversible actions wait for a human, and state resumes after a restart.
 - **Data honesty:** synthetic parties and messages, labelled as such; public specs and manuals, cited; no real people tracked (no real voices or IDs).
 

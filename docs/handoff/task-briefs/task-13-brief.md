@@ -1,6 +1,6 @@
 ### Task 13: Engine wake loop
 
-**Files:** Create `src/keystone/runtime/engine.py`. Test `tests/runtime/test_engine.py`.
+**Files:** Create `src/buzzers_blaster/runtime/engine.py`. Test `tests/runtime/test_engine.py`.
 
 **Interfaces:**
 - Consumes: everything from Tasks 5 and 7–12.

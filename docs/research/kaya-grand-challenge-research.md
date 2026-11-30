@@ -132,7 +132,7 @@ Hints from the Resources "Inspiration" list, which tells you what the organisers
 
 ---
 
-### Idea 2: **Keystone**, a durable "Amber Computer" (Track 01, focused on 1.3 with 1.1 and 1.2 on top)
+### Idea 2: **Buzzers Blaster**, a durable "Amber Computer" (Track 01, focused on 1.3 with 1.1 and 1.2 on top)
 
 **One line:** a general construction agent built on an **event-sourced job ledger**. It holds a job open across simulated days, survives `kill -9`, never sends the same email or PO twice, asks before anything irreversible, and leaves a timeline a PM can audit.
 

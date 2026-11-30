@@ -1,7 +1,7 @@
-# Standard implementer instructions (Keystone phase 0+1)
+# Standard implementer instructions (Buzzers Blaster phase 0+1)
 
 ## Project
-Keystone is a Python 3.12 agent for a construction-procurement hackathon. Repo: /Users/yajatgupta/Desktop/keystone, branch `phase-0-1-durable-core`. Work and commit there; never touch `main`. Use `uv` for everything (`uv run pytest`, `uv add`). System python 3.15 must NOT be used. Layout: `src/keystone/...`, tests in `tests/` mirroring src (create `__init__.py`-free test dirs; pytest is configured in pyproject).
+Buzzers Blaster is a Python 3.12 agent for a construction-procurement hackathon. Repo: /Users/yajatgupta/Desktop/buzzers_blaster, branch `phase-0-1-durable-core`. Work and commit there; never touch `main`. Use `uv` for everything (`uv run pytest`, `uv add`). System python 3.15 must NOT be used. Layout: `src/buzzers_blaster/...`, tests in `tests/` mirroring src (create `__init__.py`-free test dirs; pytest is configured in pyproject).
 
 Binding constraints for every task: /Users/yajatgupta/Desktop/keystone/.superpowers/sdd/2026-11-27-keystone-phase0-1-durable-core/global-constraints.md (Global Constraints + controller Rulings R1–R6). Read it.
 

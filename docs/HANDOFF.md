@@ -1,4 +1,4 @@
-# Keystone: complete handoff (read this first)
+# Buzzers Blaster: complete handoff (read this first)
 
 > **Status 2026-11-29 (read this first, then the up-to-date docs).** This file below is the
 > 2026-11-28 Phase 0+1 handoff and is kept as history. The current picture is in
@@ -12,7 +12,7 @@
 >   policy rules (R44), approval freshness guard (R45), judge event injector `sim_inject` and
 >   one scenario per 1.3 brief situation (R46): A3, the seven `B-*` and four `C-*` scenarios,
 >   all clean and under crash.
-> - Still open: the Groq recording (needs `GROQ_API_KEY`) so `keystone demo` works with no key.
+> - Still open: the Groq recording (needs `GROQ_API_KEY`) so `buzzers-blaster demo` works with no key.
 
 > **For the Claude reading this:** you are continuing work that another Claude Code session started with Yajat Gupta. This document is the full context: the goal, every decision and why, what's built, how it's verified, what went wrong and how it was fixed, and exactly what to do next.
 >
@@ -30,9 +30,9 @@
 
 ## 0. TL;DR
 
-- **What:** Keystone is our entry for the **Kaya AI Grand Challenge** (Devpost, India Edition 2). It is entered in **Track 01 "Amber General Intelligence", challenge 1.3 "Work that takes days"**, Students division.
+- **What:** Buzzers Blaster is our entry for the **Kaya AI Grand Challenge** (Devpost, India Edition 2). It is entered in **Track 01 "Amber General Intelligence", challenge 1.3 "Work that takes days"**, Students division.
 - **Deadline:** Round 1 is due **Sun 2026-12-06**. The top 10 are announced 2026-12-12, and the finale is in Mumbai on 2026-12-17.
-- **What Keystone does:** it is a **durable job-owning agent** for construction procurement of long-lead data-center equipment.
+- **What Buzzers Blaster does:** it is a **durable job-owning agent** for construction procurement of long-lead data-center equipment.
   - You give it a job in plain English, such as "chase every submittal more than a week late, update the log, tell me which ones put the schedule at risk".
   - It runs that job over weeks of **simulated** time.
   - It **never does the same external action twice**, **survives crashes**, **asks a human before anything irreversible**, **cites a source for every claim**, and **escalates instead of guessing**.
@@ -80,26 +80,26 @@
 
 ## 2. How we chose this idea (decision history)
 1. Claude's first recommendation was Track 03 ("Long-Lead Desk": bid leveling and spec compliance). **Yajat chose Track 01.**
-2. Track 01 research led to **Keystone**, submitted under **1.3**, with 1.1 and 1.2 abilities built in. 1.3 has the crispest, most testable bar: recover, never duplicate, resume, leave a trail.
+2. Track 01 research led to **Buzzers Blaster**, submitted under **1.3**, with 1.1 and 1.2 abilities built in. 1.3 has the crispest, most testable bar: recover, never duplicate, resume, leave a trail.
 3. Yajat wanted it **tilted toward Kaya**, so the job universe is Kaya's six OFCI phases. The "general" claim is: *any job an owner's OFCI manager or a GC's procurement engineer does on long-lead equipment, design to set-in-place*. Out of scope by design: payments and bank details, design changes, legal, safety.
 4. Yajat wanted it **very ambitious**, which produced 8 hero features (§5).
 5. Build approach **A: simulation-first**, chosen by Claude after Yajat deferred. Deterministic world plus clock, with LLM calls recorded and replayed. B (real channels first) and C (LangGraph/Temporal first) were rejected; reasons are in design §4.
 6. **No AI budget.** The first plan was local Ollama models. Yajat **declined the ~30 GB download** (2026-11-28) and chose a **free online API**, so the setup is **Groq free tier** (§6).
 7. Yajat must be able to **explain every part** at the Mumbai finale, so Task 17 writes plain-English walkthroughs.
 
-## 3. Architecture (what exists in `src/keystone/`)
+## 3. Architecture (what exists in `src/buzzers_blaster/`)
 
 ```
 Harness / Simulation (virtual clock, scripted vendors, faults, crashes)
         │ world events                         │ wakes
-Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (event-sourced ledger)
+Project Alpha WORLD (event-sourced SQLite) ◄──► BUZZERS_BLASTER runtime (event-sourced ledger)
   world/store.py  world/service.py              runtime/engine.py (wake loop)
   world/seed.py   world/npc.py                  runtime/outbox.py (exactly-once)
                                                 runtime/gate.py (tiers) state.py (fold)
                                                 runtime/planner.py + prompts/ (state card)
                                                 specialists/cpm.py  specialists/extract.py
                                                 llm/gateway.py + cassette.py
-Interfaces: host.py · mcp/keystone_server.py · mcp/world_server.py · cli.py
+Interfaces: host.py · mcp/buzzers_blaster_server.py · mcp/world_server.py · cli.py
 ```
 
 ### World (`world/`)
@@ -107,7 +107,7 @@ Interfaces: host.py · mcp/keystone_server.py · mcp/world_server.py · cli.py
   - `rebuild(upto_seq)` gives time travel.
   - `fork()` gives what-if branches; the H3 groundwork.
 - `seed.py` + `data/alpha/base.json`: the synthetic Project Alpha seed.
-  - 7 parties, including the agent `KEYSTONE`.
+  - 7 parties, including the agent `BUZZERS_BLASTER`.
   - 6 equipment items, 9 schedule activities, 6 submittals.
   - All `@example.test`.
 - `service.py`: `WorldService`, the only way the agent touches the world. It provides mail_send, mail_search, records_*, schedule, contacts, effects_lookup and clock.
@@ -158,12 +158,12 @@ Interfaces: host.py · mcp/keystone_server.py · mcp/world_server.py · cli.py
 
 ### Interfaces
 - `host.py`: Host, which builds gateways from config or profile and wraps a Simulation.
-- `mcp/keystone_server.py`: the "keystone" MCP server, 12 tools:
+- `mcp/buzzers_blaster_server.py`: the "buzzers-blaster" MCP server, 12 tools:
   - `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`
   - `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`
   - MCP 2026-07-28 is stateless, so all state lives in Host.
 - `mcp/world_server.py`: "alpha-world". Read-only by default; `--world-writes` enables writes.
-- `cli.py`: `keystone run | demo | serve | serve-world | bench-models`, with `--mode` and `--profile`.
+- `cli.py`: `buzzers-blaster run | demo | serve | serve-world | bench-models`, with `--mode` and `--profile`.
 - `testing/fake_policy.py`: a **test-only** scripted LLM, used by tests and the demo. Never present it as a real model.
 
 ### Data and scenarios
@@ -192,8 +192,8 @@ These are from `docs/keystone-design.md` §13–14 and `docs/research/kaya-keyst
 
 | Hero | What | Phase | Must-ship? |
 |---|---|---|---|
-| H1 Cascade | A failed factory test (FAT) on Day 12 ripples through all six OFCI phases. Keystone re-plans, then is killed mid-rebook with zero duplicates | 3 | **Yes** |
-| H2 Crash-proof + chaos | Kill button; `keystone chaos --seeds 1..N`, deterministic simulation testing with reproducible seeds | 1 (done: core) / 4 | **Yes** |
+| H1 Cascade | A failed factory test (FAT) on Day 12 ripples through all six OFCI phases. Buzzers Blaster re-plans, then is killed mid-rebook with zero duplicates | 3 | **Yes** |
+| H2 Crash-proof + chaos | Kill button; `buzzers-blaster chaos --seeds 1..N`, deterministic simulation testing with reproducible seeds | 1 (done: core) / 4 | **Yes** |
 | H3 Time travel + fork | Scrub the timeline; "what if" forks run both futures (store/ledger fork already exist) | 4 (backend), 5 (UI) | **Yes** |
 | H4 Provenance + fraud guard | CaMeL-style taint; a bank-details-change email gets frozen, plus a callback to the contact on file | 2 | **Yes** |
 | H7 Plain-English site rules | Rules typed in English become a small policy DSL (rate_limit, approval_threshold, time_window, forbid, require_before) enforced in code | 2 (backend), 6 (UI) | Yes |
@@ -220,17 +220,17 @@ These are from `docs/keystone-design.md` §13–14 and `docs/research/kaya-keyst
 - Multilingual scorecard (ja/hi).
 - "No side effects outside scope" invariant.
 - Fork edge cases (atomic fork+rebuild, rewound flag).
-- "What Keystone refused" demo panel.
+- "What Buzzers Blaster refused" demo panel.
 
 ## 6. LLM setup (no budget)
-- **Default in `keystone.toml`:** local Ollama (`qwen3:14b` / `qwen3:8b`). **Not downloaded**: Yajat declined a 30 GB download. Don't download big models without asking.
+- **Default in `buzzers_blaster.toml`:** local Ollama (`qwen3:14b` / `qwen3:8b`). **Not downloaded**: Yajat declined a 30 GB download. Don't download big models without asking.
 - **Chosen for real runs: `--profile groq`.**
   - Planner `openai/gpt-oss-120b`, extractor `openai/gpt-oss-20b`.
   - `https://api.groq.com/openai/v1`, key from the env var **`GROQ_API_KEY`**.
   - Free tier per model: 30 RPM, 8K TPM, 200K TPD. That is about 2 calls a minute, hence the backoff.
   - Best-effort json_schema; no "strict", because our schemas have optional fields.
 - **Each developer uses their own key** in their own shell (`export GROQ_API_KEY=...` in `~/.zshrc`). **Never commit, paste into chat, or log a key.**
-- **The demo needs no key:** `uv run keystone demo` replays `cassettes/A3/calls.jsonl`. Once recorded, a Groq-recorded cassette replays only with `--profile groq`.
+- **The demo needs no key:** `uv run buzzers-blaster demo` replays `cassettes/A3/calls.jsonl`. Once recorded, a Groq-recorded cassette replays only with `--profile groq`.
 
 ## 7. What went wrong and was fixed (lessons; why reviews matter)
 - **Task 9:** after approval, a reworded resubmit could have sent **unapproved text**. Fix: always execute the recorded action.
@@ -265,24 +265,24 @@ These are from `docs/keystone-design.md` §13–14 and `docs/research/kaya-keyst
 
 ## 9. Get set up and verify (do this first)
 ```bash
-git clone <repo-url> keystone && cd keystone
+git clone <repo-url> buzzers-blaster && cd buzzers-blaster
 git checkout phase-0-1-durable-core
 brew install uv                       # or: curl -LsSf https://astral.sh/uv/install.sh | sh
 uv sync                               # uv installs Python 3.12 from .python-version
 uv run pytest -q -W error             # expect: 262 passed (or more), no warnings
 uv run ruff check .                   # expect: All checks passed
-uv run keystone --help
+uv run buzzers-blaster --help
 ```
-Expected caveat: `uv run keystone demo` currently exits 2 with "this job needs a model key…". That's correct, because the demo cassette hasn't been recorded yet (§10, step 3).
+Expected caveat: `uv run buzzers-blaster demo` currently exits 2 with "this job needs a model key…". That's correct, because the demo cassette hasn't been recorded yet (§10, step 3).
 
 ## 10. Exactly what to do next (in order)
 1. ~~Re-review of `df988de` (R34)~~: **done, passed.** Task 16 code is complete.
 2. **Yajat (or you) creates a free Groq key** at console.groq.com and sets `export GROQ_API_KEY=...`.
 3. **Task 16, steps 4–6, with Groq** instead of Ollama:
-   1. `uv run keystone bench-models --profile groq`. Write the table to `docs/model-bench.md`.
-   2. `uv run keystone run A3-late-submittals --profile groq --mode record`. Expect exit 0, 0 violations, all checkpoints. If checkpoints fail with the real model, iterate on the **prompts** (`runtime/prompts/decide.md`, the extractor prompt in `specialists/extract.py`), **not the tests**. Log each change.
-   3. `uv run keystone run A3-late-submittals --profile groq --mode replay --crash-at after_execute:send_email#2`. Expect exit 0, 1 restart.
-   4. Commit the cassette (`cassettes/A3/calls.jsonl`). Make `keystone demo` use the Groq profile, or record a default-profile cassette, so the no-key demo works.
+   1. `uv run buzzers-blaster bench-models --profile groq`. Write the table to `docs/model-bench.md`.
+   2. `uv run buzzers-blaster run A3-late-submittals --profile groq --mode record`. Expect exit 0, 0 violations, all checkpoints. If checkpoints fail with the real model, iterate on the **prompts** (`runtime/prompts/decide.md`, the extractor prompt in `specialists/extract.py`), **not the tests**. Log each change.
+   3. `uv run buzzers-blaster run A3-late-submittals --profile groq --mode replay --crash-at after_execute:send_email#2`. Expect exit 0, 1 restart.
+   4. Commit the cassette (`cassettes/A3/calls.jsonl`). Make `buzzers-blaster demo` use the Groq profile, or record a default-profile cassette, so the no-key demo works.
    5. Watch the free-tier limits: 200K tokens/day per model.
 4. **Task 17:** README covering:
    - what it is and the one-command demo

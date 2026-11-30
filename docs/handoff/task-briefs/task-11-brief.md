@@ -1,6 +1,6 @@
 ### Task 11: Reply extractor with quote verification
 
-**Files:** Create `src/keystone/specialists/extract.py`. Test `tests/specialists/test_extract.py`.
+**Files:** Create `src/buzzers_blaster/specialists/extract.py`. Test `tests/specialists/test_extract.py`.
 
 **Interfaces:**
 - Consumes: `Gateway`, `Message`.

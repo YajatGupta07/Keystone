@@ -14,7 +14,7 @@ it goes into the deck.
   also include "an approver is on leave" and "a price changes after the quote". The brief
   also says "the same agent should take on jobs it was never built for".
   ([overview](https://kaya-ai-grand-challenge.devpost.com/))
-- **The keystone MCP server has no way for a judge to inject an arbitrary event.** It only
+- **The buzzers-blaster MCP server has no way for a judge to inject an arbitrary event.** It only
   has `sim_load_scenario`, `sim_advance` and kill/restart. Idea #1 fills this gap.
 - **The design already covers most of the obvious ideas:** order-by, logistics, disagree,
   pass^k, Ask-F1, world import, Tier B held-out jobs, multilingual, voice briefing, OTel.
@@ -26,11 +26,11 @@ Effort: S ≤ half a day, M ≈ 1–2 days, L > 2 days.
 
 | # | Feature | What it does | Why judges care | Effort | Round | Sources |
 |---|---|---|---|---|---|---|
-| 1 | **Judge event injector** (`sim_inject` MCP tool + YAML event stream) | A judge injects an event mid-run: a vendor reply in their own words, a date slip, a tool outage, an approver away, a price change. Keystone reacts live, with no new scenario authoring | A: matches the 1.3 input exactly. BQ: unscripted inputs. Free-text replies need a model key or cassette | S–M | R1 | [Devpost 1.3](https://kaya-ai-grand-challenge.devpost.com/) |
+| 1 | **Judge event injector** (`sim_inject` MCP tool + YAML event stream) | A judge injects an event mid-run: a vendor reply in their own words, a date slip, a tool outage, an approver away, a price change. Buzzers Blaster reacts live, with no new scenario authoring | A: matches the 1.3 input exactly. BQ: unscripted inputs. Free-text replies need a model key or cassette | S–M | R1 | [Devpost 1.3](https://kaya-ai-grand-challenge.devpost.com/) |
 | 2 | **1.3 brief-coverage matrix** | One scenario and test per brief perturbation. Adds **approver on leave** (backup approver, approval expiry and re-route) and **price changed after quote** (quote-validity check, escalate). Table goes in the README | A: covers every case the judges will try | M | R1 | [Devpost 1.3](https://kaya-ai-grand-challenge.devpost.com/) |
-| 3 | **Naive-checkpoint baseline ablation** | Runs the same crash on a "re-run the node" baseline, which sends a duplicate email, then on Keystone (0 duplicates). LangGraph's docs say nodes after a checkpoint re-execute, "including any LLM calls, API requests" | T and BQ: proves exactly-once against a named alternative. A strong video opener | S–M | R1 | [LangGraph time travel](https://docs.langchain.com/oss/python/langgraph/use-time-travel), [durable frameworks compared](https://www.developersdigest.tech/blog/durable-ai-agent-frameworks-compared-2026) |
+| 3 | **Naive-checkpoint baseline ablation** | Runs the same crash on a "re-run the node" baseline, which sends a duplicate email, then on Buzzers Blaster (0 duplicates). LangGraph's docs say nodes after a checkpoint re-execute, "including any LLM calls, API requests" | T and BQ: proves exactly-once against a named alternative. A strong video opener | S–M | R1 | [LangGraph time travel](https://docs.langchain.com/oss/python/langgraph/use-time-travel), [durable frameworks compared](https://www.developersdigest.tech/blog/durable-ai-agent-frameworks-compared-2026) |
 | 4 | **Date-semantics normalizer** | Tags each vendor date as ship / ex-works / delivered / ROS / FAT. Flags mismatches, such as "ships 3/10" compared against an on-site date | A: a common extraction trap | S | R1 | [Build.inc procurement sequence](https://build.inc/insights/data-center-electrical-procurement-sequence-workflow) |
-| 5 | **Early-warning-days metric** | The scorecard measures days between the first signal and Keystone's risk flag, and days of warning before the impact date | CV: mirrors Kaya's Turner claim of risks found "2–4 weeks earlier" | S | R1 | [Turner case study](https://www.usekaya.ai/case-study/turner-case-study) |
+| 5 | **Early-warning-days metric** | The scorecard measures days between the first signal and Buzzers Blaster's risk flag, and days of warning before the impact date | CV: mirrors Kaya's Turner claim of risks found "2–4 weeks earlier" | S | R1 | [Turner case study](https://www.usekaya.ai/case-study/turner-case-study) |
 | 6 | **"Confirmed / At risk / Needs action" board + daily text digest** | Triage view and digest in Kaya's own words. A text-first version of the planned voice briefing | CV: judges recognise their product | S | R1 | [Turner](https://www.usekaya.ai/case-study/turner-case-study), [Last Mile](https://www.usekaya.ai/products/last-mile) |
 | 7 | **FAT evidence chain → release-to-ship gate** | Per asset tag: every FAT step passed, witness sign-off, punch items closed or owner-accepted. Otherwise ship release is blocked and the PM is asked. Strengthens H1 | A and T: a concrete, checkable rule | S–M | R1 | [Archdesk commissioning](https://archdesk.com/blog/data-center-commissioning-levels), [SGS FAT/SAT](https://www.sgs.com/en-us/news/2026/09/why-fat-and-sat-matter-more-than-ever-for-critical-data-equipment) |
 | 8 | **Superload permit / route-survey timers** | Middle-mile waits with real validity windows, e.g. a MnDOT survey within 14 days of permit start, valid up to 60 days. The H1 slip then also triggers "permit/survey expires → re-survey" | A and CV: a realistic cascade with sources (verify the WA rule) | S–M | R1 | [MnDOT](https://dot.state.mn.us/cvo/oversize/route-survey.html), [WAC 468-38-405](https://lawfilesext.leg.wa.gov/law/WAC/WAC%20468%20%20TITLE/WAC%20468%20-%2038%20%20CHAPTER/WAC%20468%20-%2038%20-405.htm) |
@@ -50,7 +50,7 @@ H5 voice, H6 weather and the H8 graph for Round 2.
 
 ## Quick wins for the video and deck
 1. **Show the failure first, then a working fix within 90 seconds.** Open on the baseline (#3)
-   sending a duplicate email after a crash, then Keystone with 0 duplicates.
+   sending a duplicate email after a crash, then Buzzers Blaster with 0 duplicates.
    ([JetBrains](https://blog.jetbrains.com/ai/2026/06/how-to-win-a-hackathon-notes-from-the-judging-table/))
 2. **Show a judge injecting an event live** (#1, #2).
 3. **Use Kaya's vocabulary and UI patterns:** OFCI, ROS, "confirmed / at risk / needs action",
@@ -61,7 +61,7 @@ H5 voice, H6 weather and the H8 graph for Round 2.
 
 ## Risks and rule clarifications
 - **Originality window: resolved.** The Rules require "original work created during the
-  hackathon period"; Round 1 started Nov 9, 2026 and Keystone started Nov 26.
+  hackathon period"; Round 1 started Nov 9, 2026 and Buzzers Blaster started Nov 26.
 - **Team size: confirmed.** 2 to 4 members; solo entries are not accepted.
 - **IP terms: not published.** The Updates page is empty. Email hackathon@usekaya.ai.
 - **Missing repo or video means ineligible.** A fabricated vendor, product or model number is

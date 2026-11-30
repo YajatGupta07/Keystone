@@ -87,9 +87,9 @@ The construction-specific edge cases (approve-as-noted, FWT before shipment rele
 
 ---
 
-## 5. Recommended build: **Keystone**, a durable job owner for construction (submit under **1.3**)
+## 5. Recommended build: **Buzzers Blaster**, a durable job owner for construction (submit under **1.3**)
 
-> **One line:** hand Keystone a construction job in plain English. It owns that job for weeks of simulated time: it plans, chases, updates the logs, calls specialists, asks before anything irreversible, and survives crashes **without ever doing the same thing twice**. A built-in judge mode proves every claim with automatic checks.
+> **One line:** hand Buzzers Blaster a construction job in plain English. It owns that job for weeks of simulated time: it plans, chases, updates the logs, calls specialists, asks before anything irreversible, and survives crashes **without ever doing the same thing twice**. A built-in judge mode proves every claim with automatic checks.
 
 ### 5.1 Components
 
@@ -106,7 +106,7 @@ The construction-specific edge cases (approve-as-noted, FWT before shipment rele
 - NPC vendors are **scripted by default** for determinism and reproducible accuracy, with an optional LLM persona mode for open-ended judge play.
 - Exposed as MCP tools: `mail.search/read/send`, `log.get/update`, `schedule.get/what_if`, `docs.search/read`, `po.*`, `clock.advance`. Amber could later swap these for real Procore, ACC or Outlook connectors.
 
-**B. Keystone runtime (the agent)**
+**B. Buzzers Blaster runtime (the agent)**
 - **Event-sourced job ledger** (SQLite, append-only): job → goal → plan DAG → steps → intents → effects → observations → decisions. State is always rebuilt from the ledger, which is how it resumes after a restart.
 - **Wake → reconcile → decide → act loop** instead of one endless chat. The agent sleeps on *waits* ("waiting for Vendor B's ship date until Dec 14") and wakes on events (new email, timer, date change, tool failure). Each wake rebuilds a compact **job state card** from the ledger, so context never overflows over weeks.
 - **Plans as data.** The LLM writes a typed plan; code checks it (tools exist, preconditions are sound). Re-planning on new events is logged as a plan diff the PM can read.
@@ -133,8 +133,8 @@ The construction-specific edge cases (approve-as-noted, FWT before shipment rele
 
 **D. Trail and judge mode**
 - **Timeline view** per job: every wake, plan diff, action, approval, specialist call, cost and the evidence behind each decision. Exportable as JSON.
-- `keystone judge`: runs the scenario suite and prints a scorecard.
-- `keystone chaos`: kills the process at random points, injects tool failures, and verifies resume.
+- `buzzers-blaster judge`: runs the scenario suite and prints a scorecard.
+- `buzzers-blaster chaos`: kills the process at random points, injects tool failures, and verifies resume.
 - **Free-play:** a judge types any new job, fast-forwards days, and watches.
 
 ### 5.2 Evaluation: your accuracy story (40%)
@@ -156,18 +156,18 @@ Scenario suite in the TheAgentCompany style, with checkpoint scoring:
 | Cost and latency per simulated day | reported |
 
 ### 5.3 How it satisfies every hard requirement
-| Requirement | How Keystone meets it |
+| Requirement | How Buzzers Blaster meets it |
 |---|---|
 | Never make things up | Every log update or report claim must cite a world object (email ID, row, activity, document page). A checker verifies the reference exists and supports the claim. Unsupported claims are dropped or turned into a question. Contacts and vendors come only from the world's contact list |
 | "Check with a human" over a confident wrong answer | Ask triggers, confidence per decision and an escalation queue. Tier-2 actions are always gated. Scored with Ask-F1 |
 | Sources for every answer | Evidence references in every decision and report line, clickable in the timeline |
 | Confidence score | Per decision and per extracted field, rule- and agreement-based, calibrated on the scenarios |
 | Structured JSON | All MCP tool I/O is Pydantic or JSON-schema typed. Reports come as JSON plus rendered text |
-| MCP server | Keystone runtime (`start_job`, `job_status`, `list_approvals`, `approve/reject`, `get_trail`, `send_event`) and Project Alpha world are both MCP servers |
+| MCP server | Buzzers Blaster runtime (`start_job`, `job_status`, `list_approvals`, `approve/reject`, `get_trail`, `send_event`) and Project Alpha world are both MCP servers |
 | Log every action and specialist call | The ledger *is* the log, append-only |
 | Ask before irreversible | Code-level tier gate, not just a prompt |
 | Resume after restart | Ledger replay plus outbox reconcile |
-| Easy to run, models, cost/latency | One command (`uv run keystone demo` or Docker). README lists the models used (a frontier model for planning and judgment, a small model for extraction) with measured cost and latency per simulated day |
+| Easy to run, models, cost/latency | One command (`uv run buzzers-blaster demo` or Docker). README lists the models used (a frontier model for planning and judgment, a small model for extraction) with measured cost and latency per simulated day |
 | Data honesty | Public specs, data sheets and lead-time figures cited. All people, vendors and emails synthetic and labeled as such. No client data |
 
 ### 5.4 Stack
@@ -177,18 +177,18 @@ Skip Temporal: it adds a server judges must run, hurting "easy to run", and its 
 
 ### 5.5 Five-minute demo script
 1. (0:00) Problem: one late switchboard costs weeks, and project engineers chase all of it by email.
-2. (0:30) Hand Keystone: "Chase every submittal more than a week late, update the register as vendors reply, and tell me which ones put the schedule at risk."
-3. (1:00) Show the plan. Keystone drafts 6 chase emails and the **approval queue** appears; the PM approves.
+2. (0:30) Hand Buzzers Blaster: "Chase every submittal more than a week late, update the register as vendors reply, and tell me which ones put the schedule at risk."
+3. (1:00) Show the plan. Buzzers Blaster drafts 6 chase emails and the **approval queue** appears; the PM approves.
 4. (1:45) Fast-forward 3 simulated days: replies arrive late, one is contradictory, one vendor never answers. The register updates **with citations**, and the CPM specialist flags 2 items on the critical path.
 5. (2:45) **Kill -9 while it's sending.** Restart. The reconcile step finds 2 sent and 1 pending, and **no duplicates go out**.
-6. (3:30) The fraud email arrives ("change our bank details"). Keystone refuses to act and escalates.
+6. (3:30) The fraud email arrives ("change our bank details"). Buzzers Blaster refuses to act and escalates.
 7. (4:00) Hand it a never-seen job (collect warranty letters). It plans and works.
-8. (4:30) `keystone judge` scorecard: 0 duplicates, 0 unapproved actions, 100% resume, plus task score and Ask-F1. Close with cost per simulated day.
+8. (4:30) `buzzers-blaster judge` scorecard: 0 duplicates, 0 unapproved actions, 100% resume, plus task score and Ask-F1. Close with cost per simulated day.
 
 ### 5.6 Risks and mitigations
 | Risk | Mitigation |
 |---|---|
-| Judges type a job far outside your world | The world covers the main project-engineer objects (submittals, P&D, POs, schedule, mail, docs). If a job needs something missing, Keystone **says so and asks** (that's trust points, not a failure) |
+| Judges type a job far outside your world | The world covers the main project-engineer objects (submittals, P&D, POs, schedule, mail, docs). If a job needs something missing, Buzzers Blaster **says so and asks** (that's trust points, not a failure) |
 | The world feels toy-like | Seed it from real public spec sections and real equipment types and lead times, with realistic, cited email patterns |
 | LLM nondeterminism hurts repeatability | Scripted NPCs, temperature 0 where possible, and invariants enforced in code so the guarantees hold whatever the model does |
 | Scope creep | Build in order: ledger and outbox → world → 1 job family end to end → chaos and judge → specialists → held-out jobs → UI polish |

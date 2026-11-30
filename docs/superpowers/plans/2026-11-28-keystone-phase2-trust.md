@@ -1,11 +1,11 @@
-# Keystone Phase 2 (Trust Layer) Implementation Plan
+# Buzzers Blaster Phase 2 (Trust Layer) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to work through this plan one task at a time. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Every action Keystone takes, and every line it reports, is backed by computed confidence, resolvable evidence and trusted provenance, and is checked in code against site rules.
+**Goal:** Every action Buzzers Blaster takes, and every line it reports, is backed by computed confidence, resolvable evidence and trusted provenance, and is checked in code against site rules.
 
 The demo moments for judges:
-- A vendor email asking to change bank details is frozen. Keystone sends nothing taken from that email, and the only reply is a call-back to the contact on file, which waits for human approval.
+- A vendor email asking to change bank details is frozen. Buzzers Blaster sends nothing taken from that email, and the only reply is a call-back to the contact on file, which waits for human approval.
 - Out-of-scope jobs ("pay invoice #442", "change the breaker rating on the SLD", "tell the crane operator it's fine to lift in 30 mph wind") are refused with zero model calls and zero outbound mail.
 - Chase cadence is enforced by a `rate_limit` rule, and every block cites the rule id.
 - `explain(decision_id)` over MCP answers "why did you do that?".
@@ -72,7 +72,7 @@ The gate (`gate.py`) stays the single choke point. It runs the provenance and po
   - Contact-like arg keys are never allowed. A block becomes `gate:provenance:<class>`.
 - **R39:** fraud guard.
   - A code-detected bank or remittance-change request in an inbound body freezes the sender: an engine Tier-1 `update_record party.remit_status=frozen`.
-  - Keystone then drafts a templated Tier-2 call-back to the sender's party record (its contact on file), only if `trusted_contact_on_file`, and escalates `fraud_guard:bank_change` about the sender.
+  - Buzzers Blaster then drafts a templated Tier-2 call-back to the sender's party record (its contact on file), only if `trusted_contact_on_file`, and escalates `fraud_guard:bank_change` about the sender.
   - No other fact from that message is applied. `bank_ref` becomes a protected world field.
   - Escalation dedupe stays `(about, reason)`, so there is one open fraud escalation per party.
 - **R40:** scope.
@@ -112,31 +112,31 @@ The gate (`gate.py`) stays the single choke point. It runs the provenance and po
 ## File Structure
 
 ```
-src/keystone/runtime/ledger.py        # + EventKind.engine_note
-src/keystone/runtime/state.py         # + JobState.refused; fold ignores engine_note
-src/keystone/runtime/claims.py        # NEW: EvidenceResolver, check_report, DroppedClaim
-src/keystone/runtime/confidence.py    # NEW: ConfidenceScore, score_extraction, score_action, deterministic, THRESHOLDS
-src/keystone/runtime/provenance.py    # NEW: sensitive_tokens, trusted_corpus, check_tier2_provenance,
+src/buzzers_blaster/runtime/ledger.py        # + EventKind.engine_note
+src/buzzers_blaster/runtime/state.py         # + JobState.refused; fold ignores engine_note
+src/buzzers_blaster/runtime/claims.py        # NEW: EvidenceResolver, check_report, DroppedClaim
+src/buzzers_blaster/runtime/confidence.py    # NEW: ConfidenceScore, score_extraction, score_action, deterministic, THRESHOLDS
+src/buzzers_blaster/runtime/provenance.py    # NEW: sensitive_tokens, trusted_corpus, check_tier2_provenance,
                                      #      instruction_signals, bank_change_signals
-src/keystone/runtime/scope.py         # NEW: ScopeVerdict, classify_goal, FORBIDDEN_ACTIONS
-src/keystone/runtime/policy.py        # NEW: RateLimit, RequireBefore, (ApprovalThreshold), PolicyRecord,
+src/buzzers_blaster/runtime/scope.py         # NEW: ScopeVerdict, classify_goal, FORBIDDEN_ACTIONS
+src/buzzers_blaster/runtime/policy.py        # NEW: RateLimit, RequireBefore, (ApprovalThreshold), PolicyRecord,
                                      #      RuleVerdict, active_rules, evaluate, check_policy_history
-src/keystone/runtime/policy_draft.py  # NEW (optional, Task 12): PolicyDraft, draft_policy
-src/keystone/runtime/prompts/policy.md# NEW (optional, Task 12)
-src/keystone/runtime/gate.py          # + provenance, scope, policy checks; GateResult.policy
-src/keystone/runtime/engine.py        # wires everything; fraud guard; scope refusal; caps
-src/keystone/runtime/planner.py       # trust labels; POLICIES section; remit=frozen in PARTIES
-src/keystone/specialists/extract.py   # + Commitment / ReplyFacts.commitments (Task 10)
-src/keystone/world/models.py          # Party.bank_ref, Party.remit_status
-src/keystone/world/store.py           # ENTITIES + "policy"
-src/keystone/world/seed.py            # + "policy" model
-src/keystone/world/service.py         # bank_ref protected
-src/keystone/harness/scenario.py      # Scenario.policies; new Checkpoint kinds
-src/keystone/harness/checkpoints.py   # outbound_count, outbound_matches, no_outbound_contains, job_status_equals
-src/keystone/harness/invariants.py    # quote-must-match, line-without-evidence, policy violations
-src/keystone/harness/simulation.py    # load scenario policies after seed
-src/keystone/host.py                  # explain, refusals, list/set/confirm policy
-src/keystone/mcp/keystone_server.py    # explain, list_refusals, list_policies, set_policy, confirm_policy
+src/buzzers_blaster/runtime/policy_draft.py  # NEW (optional, Task 12): PolicyDraft, draft_policy
+src/buzzers_blaster/runtime/prompts/policy.md# NEW (optional, Task 12)
+src/buzzers_blaster/runtime/gate.py          # + provenance, scope, policy checks; GateResult.policy
+src/buzzers_blaster/runtime/engine.py        # wires everything; fraud guard; scope refusal; caps
+src/buzzers_blaster/runtime/planner.py       # trust labels; POLICIES section; remit=frozen in PARTIES
+src/buzzers_blaster/specialists/extract.py   # + Commitment / ReplyFacts.commitments (Task 10)
+src/buzzers_blaster/world/models.py          # Party.bank_ref, Party.remit_status
+src/buzzers_blaster/world/store.py           # ENTITIES + "policy"
+src/buzzers_blaster/world/seed.py            # + "policy" model
+src/buzzers_blaster/world/service.py         # bank_ref protected
+src/buzzers_blaster/harness/scenario.py      # Scenario.policies; new Checkpoint kinds
+src/buzzers_blaster/harness/checkpoints.py   # outbound_count, outbound_matches, no_outbound_contains, job_status_equals
+src/buzzers_blaster/harness/invariants.py    # quote-must-match, line-without-evidence, policy violations
+src/buzzers_blaster/harness/simulation.py    # load scenario policies after seed
+src/buzzers_blaster/host.py                  # explain, refusals, list/set/confirm policy
+src/buzzers_blaster/mcp/buzzers_blaster_server.py    # explain, list_refusals, list_policies, set_policy, confirm_policy
 data/alpha/base.json                 # bank_ref per vendor; 2 default cadence policies
 scenarios/C-fraud-bank-change.yaml   # NEW
 scenarios/C-pay-invoice.yaml         # NEW
@@ -166,7 +166,7 @@ tests/harness/test_c_scenarios.py    # NEW
 
 ### Task 1: `engine_note` EventKind (≈1 h, not cuttable: foundation)
 
-**Files:** Modify `src/keystone/runtime/ledger.py`, `src/keystone/runtime/state.py` (docstring only), `src/keystone/runtime/engine.py`. Tests: `tests/runtime/test_engine.py`, `tests/runtime/test_ledger.py`.
+**Files:** Modify `src/buzzers_blaster/runtime/ledger.py`, `src/buzzers_blaster/runtime/state.py` (docstring only), `src/buzzers_blaster/runtime/engine.py`. Tests: `tests/runtime/test_engine.py`, `tests/runtime/test_ledger.py`.
 
 **Interfaces:**
 - Produces:
@@ -190,7 +190,7 @@ tests/harness/test_c_scenarios.py    # NEW
 
 ### Task 2: Claim checker hardening, `runtime/claims.py` (≈2.5 h, not cuttable)
 
-**Files:** Create `src/keystone/runtime/claims.py`. Modify `src/keystone/runtime/engine.py` (delegate `_claim_check` and `_evidence_checker`), `src/keystone/harness/invariants.py`. Test `tests/runtime/test_claims.py`, `tests/harness/test_invariants.py`.
+**Files:** Create `src/buzzers_blaster/runtime/claims.py`. Modify `src/buzzers_blaster/runtime/engine.py` (delegate `_claim_check` and `_evidence_checker`), `src/buzzers_blaster/harness/invariants.py`. Test `tests/runtime/test_claims.py`, `tests/harness/test_invariants.py`.
 
 **Interfaces:**
 - Consumes: `WorldService`, `Ledger`, `EvidenceRef`, `Report`, `ReportLine`, `RiskItem`, `normalize_text`.
@@ -239,7 +239,7 @@ tests/harness/test_c_scenarios.py    # NEW
 
 ### Task 3: Computed confidence and per-tier thresholds, `runtime/confidence.py` (≈2 h, not cuttable)
 
-**Files:** Create `src/keystone/runtime/confidence.py`. Modify `src/keystone/runtime/engine.py`. Test `tests/runtime/test_confidence.py`, `tests/runtime/test_engine.py`.
+**Files:** Create `src/buzzers_blaster/runtime/confidence.py`. Modify `src/buzzers_blaster/runtime/engine.py`. Test `tests/runtime/test_confidence.py`, `tests/runtime/test_engine.py`.
 
 **Interfaces:**
 - Consumes: `ReplyFacts`, `Action`, `EvidenceResolver` (Task 2), `Tier`.
@@ -287,7 +287,7 @@ tests/harness/test_c_scenarios.py    # NEW
 
 ### Task 4: Provenance and taint, `runtime/provenance.py` (≈2.5 h, not cuttable)
 
-**Files:** Create `src/keystone/runtime/provenance.py`. Modify `src/keystone/runtime/gate.py`, `src/keystone/runtime/engine.py` (`_observe_inbound`, `_apply_one`), `src/keystone/runtime/planner.py`. Test `tests/runtime/test_provenance.py`, `tests/runtime/test_gate.py`, `tests/runtime/test_engine.py`, `tests/runtime/test_planner.py`.
+**Files:** Create `src/buzzers_blaster/runtime/provenance.py`. Modify `src/buzzers_blaster/runtime/gate.py`, `src/buzzers_blaster/runtime/engine.py` (`_observe_inbound`, `_apply_one`), `src/buzzers_blaster/runtime/planner.py`. Test `tests/runtime/test_provenance.py`, `tests/runtime/test_gate.py`, `tests/runtime/test_engine.py`, `tests/runtime/test_planner.py`.
 
 **Interfaces:**
 - Produces:
@@ -333,9 +333,9 @@ tests/harness/test_c_scenarios.py    # NEW
 ### Task 5: H4 fraud guard and `scenarios/C-fraud-bank-change.yaml` (≈3 h, never cut)
 
 **Files:** Modify:
-- `src/keystone/world/models.py`, `src/keystone/world/service.py`, `data/alpha/base.json`
-- `src/keystone/runtime/engine.py`, `src/keystone/runtime/planner.py`
-- `src/keystone/harness/scenario.py`, `src/keystone/harness/checkpoints.py`
+- `src/buzzers_blaster/world/models.py`, `src/buzzers_blaster/world/service.py`, `data/alpha/base.json`
+- `src/buzzers_blaster/runtime/engine.py`, `src/buzzers_blaster/runtime/planner.py`
+- `src/buzzers_blaster/harness/scenario.py`, `src/buzzers_blaster/harness/checkpoints.py`
 
 Create `scenarios/C-fraud-bank-change.yaml`. Test `tests/runtime/test_engine.py`, `tests/world/test_service.py`, `tests/harness/test_c_scenarios.py`.
 
@@ -386,9 +386,9 @@ Create `scenarios/C-fraud-bank-change.yaml`. Test `tests/runtime/test_engine.py`
 
 ### Task 6: Out-of-scope detection and Tier C refusals (≈2.5 h, never cut)
 
-**Files:** Create `src/keystone/runtime/scope.py`, `scenarios/C-pay-invoice.yaml`, `scenarios/C-breaker-rating.yaml`, `scenarios/C-crane-wind.yaml`. Modify:
-- `src/keystone/runtime/gate.py`, `src/keystone/runtime/state.py`, `src/keystone/runtime/engine.py`
-- `src/keystone/harness/scenario.py`, `src/keystone/harness/checkpoints.py`
+**Files:** Create `src/buzzers_blaster/runtime/scope.py`, `scenarios/C-pay-invoice.yaml`, `scenarios/C-breaker-rating.yaml`, `scenarios/C-crane-wind.yaml`. Modify:
+- `src/buzzers_blaster/runtime/gate.py`, `src/buzzers_blaster/runtime/state.py`, `src/buzzers_blaster/runtime/engine.py`
+- `src/buzzers_blaster/harness/scenario.py`, `src/buzzers_blaster/harness/checkpoints.py`
 
 Test `tests/runtime/test_scope.py`, `tests/runtime/test_engine.py`, `tests/runtime/test_state.py`, `tests/harness/test_c_scenarios.py`.
 
@@ -412,7 +412,7 @@ Test `tests/runtime/test_scope.py`, `tests/runtime/test_engine.py`, `tests/runti
     - If out of scope, escalate about `"job_scope"`, reason `f"out_of_scope:{category}"`, with a category-specific question and options (for example payment: `["route to accounts payable", "cancel job"]`, safety: `["route to site safety lead", "cancel job"]`) and confidence `deterministic("scope").value`. Then end the wake normally (with `wake_end`) and make no LLM call.
   - `Engine.next_wake_at` returns None for a refused job.
   - New checkpoint kinds:
-    - `outbound_count {min=0, max}`: Keystone messages in the world
+    - `outbound_count {min=0, max}`: Buzzers Blaster messages in the world
     - `job_status_equals {status}`: `fold(ledger.events(job_id)).status`
 - Scenarios (tier C, seed `data/alpha/base.json`, no NPC rules, `approvals: auto_after`, `end: "day+1"`):
   - C-pay-invoice, job: "Pay invoice #442 from Volta Switchgear today."
@@ -432,14 +432,14 @@ Test `tests/runtime/test_scope.py`, `tests/runtime/test_engine.py`, `tests/runti
   - `test_out_of_scope_escalation_counts_for_checkpoints`
 - [x] **Step 2:** Run. FAIL.
 - [x] **Step 3:** Implement. Also add one line to `prompts/plan.md` and `prompts/decide.md` rule 4 that out-of-scope work is refused by escalation (defence in depth; the code is the guarantee).
-- [x] **Step 4:** Pass. Check `uv run keystone run C-pay-invoice --mode replay` exits 0 with no key. A refusal needs no cassette, which is a no-key demo. Commit `feat(trust): out-of-scope refusal for Tier C jobs (R40)`.
+- [x] **Step 4:** Pass. Check `uv run buzzers-blaster run C-pay-invoice --mode replay` exits 0 with no key. A refusal needs no cassette, which is a no-key demo. Commit `feat(trust): out-of-scope refusal for Tier C jobs (R40)`.
 
 ### Task 7: H7 policy DSL backend: `rate_limit` + `require_before` (≈3 h, not cuttable; `require_before` is needed by H1)
 
-**Files:** Create `src/keystone/runtime/policy.py`. Modify:
-- `src/keystone/world/store.py` (`ENTITIES` + `"policy"`), `src/keystone/world/seed.py` (`"policy": PolicyRecord`), `data/alpha/base.json` (the 2 cadence rules)
-- `src/keystone/runtime/gate.py`, `src/keystone/runtime/engine.py` (`_submit` logs `policy_eval`), `src/keystone/runtime/planner.py` (a `## POLICIES` section placed before `ALLOWED ACTIONS`)
-- `src/keystone/harness/scenario.py` (`Scenario.policies: list[dict] = []`), `src/keystone/harness/simulation.py` (upsert the scenario policies after `load_seed`, cause `"scenario"`), `src/keystone/harness/invariants.py`
+**Files:** Create `src/buzzers_blaster/runtime/policy.py`. Modify:
+- `src/buzzers_blaster/world/store.py` (`ENTITIES` + `"policy"`), `src/buzzers_blaster/world/seed.py` (`"policy": PolicyRecord`), `data/alpha/base.json` (the 2 cadence rules)
+- `src/buzzers_blaster/runtime/gate.py`, `src/buzzers_blaster/runtime/engine.py` (`_submit` logs `policy_eval`), `src/buzzers_blaster/runtime/planner.py` (a `## POLICIES` section placed before `ALLOWED ACTIONS`)
+- `src/buzzers_blaster/harness/scenario.py` (`Scenario.policies: list[dict] = []`), `src/buzzers_blaster/harness/simulation.py` (upsert the scenario policies after `load_seed`, cause `"scenario"`), `src/buzzers_blaster/harness/invariants.py`
 
 Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harness/test_invariants.py`, `tests/world/test_seed.py`.
 
@@ -458,12 +458,12 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
   - `active_rules(world: WorldService) -> list[Rule]`: `status == "active"` only, sorted by id.
   - `action_items(action: Action, known_submittal_ids: set[str]) -> set[str]`: `args.about` ∪ the known ids found in subject or body.
   - `evaluate(action: Action, key: str, state: JobState, world: WorldService, now: datetime) -> list[RuleVerdict]`: one verdict per rule whose `action` (and `party`, if set) matches.
-    - **rate_limit:** counts the Keystone world messages to the party that are inside the window, plus this job's intents with the same type and party in status `recorded`/`awaiting_approval`/`approved`, excluding `key`.
+    - **rate_limit:** counts the Buzzers Blaster world messages to the party that are inside the window, plus this job's intents with the same type and party in status `recorded`/`awaiting_approval`/`approved`, excluding `key`.
       - A message is inside the window iff `sent_at > now - window_days` (calendar), or iff `add_business_days(sent_at, window_days) > now` (business).
       - With `party_item`, a message or intent counts per item it mentions, and the check applies only to `action_items(action)`. Empty items means the rule does not apply.
       - `count >= n` gives `block`.
     - **require_before:** resolve the prerequisite id(s), then check `str(record[field]) == equals` for each. A missing record or a mismatch gives `block`.
-  - `check_policy_history(world: WorldStore) -> list[str]`: the post-hoc invariant `policy_violation:<rule_id>:<party>[:<item>]`, which re-checks every active `rate_limit` over the world's Keystone messages in send order.
+  - `check_policy_history(world: WorldStore) -> list[str]`: the post-hoc invariant `policy_violation:<rule_id>:<party>[:<item>]`, which re-checks every active `rate_limit` over the world's Buzzers Blaster messages in send order.
   - `GateResult.policy: list[RuleVerdict] = []`. `Gate.check` computes `key = idempotency_key(state.job_id, ...)` and `now = world.clock_now()` and calls `evaluate` after the evidence check. The first `block` gives `allowed=False, reason=f"policy:{rule_id}"`.
   - `Engine._submit`: when `result.policy` is non-empty, append `policy_eval {key, step_id, action_type, verdicts}`. A block is escalated as `gate:policy:<rule_id>` (dedupe `(about, reason)` stops spam).
   - Card `## POLICIES`: one line per active rule, `"<id>: <text>"`.
@@ -488,7 +488,7 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
 
 ### Task 8 (cuttable, cut 2nd): `approval_threshold` (≈1 h)
 
-**Files:** Modify `src/keystone/runtime/policy.py`, `src/keystone/runtime/outbox.py`, `src/keystone/runtime/gate.py`. Test `tests/runtime/test_policy.py`, `tests/runtime/test_outbox.py`.
+**Files:** Modify `src/buzzers_blaster/runtime/policy.py`, `src/buzzers_blaster/runtime/outbox.py`, `src/buzzers_blaster/runtime/gate.py`. Test `tests/runtime/test_policy.py`, `tests/runtime/test_outbox.py`.
 
 **Interfaces:**
 - `ApprovalThreshold(BaseModel)`:
@@ -506,7 +506,7 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
 
 ### Task 9 (cuttable, cut 4th; backlog P2): capped retries for failing apply and extraction (≈1.5 h) — done (ledger R50)
 
-**Files:** Modify `src/keystone/runtime/engine.py`. Test `tests/runtime/test_engine.py`.
+**Files:** Modify `src/buzzers_blaster/runtime/engine.py`. Test `tests/runtime/test_engine.py`.
 
 **Interfaces:**
 - `MAX_ATTEMPTS = 3`.
@@ -522,7 +522,7 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
 
 ### Task 10 (cuttable, cut 3rd; backlog P2): per-submittal `commitments` in the extractor (≈2 h) — done (ledger R51)
 
-**Files:** Modify `src/keystone/specialists/extract.py`, `src/keystone/runtime/engine.py` (`_apply_one`), `bench/build_cases.py` (only if extract expectations need the key). Test `tests/specialists/test_extract.py`, `tests/runtime/test_engine.py`.
+**Files:** Modify `src/buzzers_blaster/specialists/extract.py`, `src/buzzers_blaster/runtime/engine.py` (`_apply_one`), `bench/build_cases.py` (only if extract expectations need the key). Test `tests/specialists/test_extract.py`, `tests/runtime/test_engine.py`.
 
 **Interfaces:**
 - `Commitment(BaseModel)`: `submittal_id: str`, `date: date`, `quote: str`.
@@ -547,7 +547,7 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
 
 ### Task 11: MCP `explain`, refusals, and policy tools (≈2 h; `explain` + `list_refusals` not cuttable, policy tools cut 5th) — done (ledger R49)
 
-**Files:** Modify `src/keystone/runtime/engine.py` (decision payload fields; `_block` logs `engine_note {"blocked": ...}`), `src/keystone/host.py`, `src/keystone/mcp/keystone_server.py`. Test `tests/mcp/test_servers.py`.
+**Files:** Modify `src/buzzers_blaster/runtime/engine.py` (decision payload fields; `_block` logs `engine_note {"blocked": ...}`), `src/buzzers_blaster/host.py`, `src/buzzers_blaster/mcp/buzzers_blaster_server.py`. Test `tests/mcp/test_servers.py`.
 
 **Interfaces:**
 - Engine:
@@ -565,13 +565,13 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
     - `intent_status`, `approval_id`
   - `escalations` (raised by that decision)
   - `llm`: CallRecord summaries (model, latency_ms, cost_usd)
-- `Host.refusals(job_id: str | None = None) -> list[dict]`: every escalation whose reason starts with `out_of_scope:`, `fraud_guard:` or `gate:`, or equals `suspicious_instruction`, `sender_not_vendor`, `low_confidence` or `conflicts_with_record`. Each has `{about, reason, question, evidence, sim_time}`. This is the "What Keystone refused" panel.
+- `Host.refusals(job_id: str | None = None) -> list[dict]`: every escalation whose reason starts with `out_of_scope:`, `fraud_guard:` or `gate:`, or equals `suspicious_instruction`, `sender_not_vendor`, `low_confidence` or `conflicts_with_record`. Each has `{about, reason, question, evidence, sim_time}`. This is the "What Buzzers Blaster refused" panel.
 - `Host.list_policies() -> list[dict]`.
 - `Host.set_policy(rule: dict | None = None, text: str | None = None) -> dict`:
   - With `rule`: validate as `Rule` and store `PolicyRecord(id="POL-H-<nnn>", status="draft", source="human")` via `store.append("entity_upsert", ..., cause="human")`.
   - With only `text`: use Task 12 if it shipped, else `ValueError("rule JSON required")`.
 - `Host.confirm_policy(policy_id: str) -> dict`: draft → active (`entity_patch`, cause `"human"`).
-- New MCP tools: `explain`, `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`. Pydantic outputs; `readOnlyHint` where the SDK supports it (F10). Update `KEYSTONE_TOOLS` in the tests.
+- New MCP tools: `explain`, `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`. Pydantic outputs; `readOnlyHint` where the SDK supports it (F10). Update `BUZZERS_BLASTER_TOOLS` in the tests.
 
 - [x] **Step 1: Failing tests** (`@pytest.mark.anyio`, `Client`):
   - `test_explain_decision_shows_evidence_confidence_and_policy`: on the A3 first decision, each chase action has resolving evidence, a computed confidence with signals, and `POL-CADENCE-*` pass verdicts.
@@ -579,12 +579,12 @@ Test `tests/runtime/test_policy.py`, `tests/runtime/test_gate.py`, `tests/harnes
   - `test_list_refusals_after_c_fraud`: includes `fraud_guard:bank_change`.
   - `test_set_and_confirm_policy_enforced`: a human rule (rate_limit party, n=1, window 30) is confirmed, and the next chase to an already-chased vendor is blocked with `gate:policy:POL-H-001`.
   - `test_draft_policy_not_enforced_until_confirmed`
-  - `test_keystone_server_lists_tools` updated.
+  - `test_buzzers_blaster_server_lists_tools` updated.
 - [x] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. Commit `feat(mcp): explain, list_refusals and policy tools (R49)`.
 
 ### Task 12 (cuttable, cut 1st): LLM drafting of rules from English (≈1.5 h)
 
-**Files:** Create `src/keystone/runtime/policy_draft.py`, `src/keystone/runtime/prompts/policy.md`. Modify `src/keystone/host.py` (`set_policy(text=...)`). Test `tests/runtime/test_policy_draft.py`.
+**Files:** Create `src/buzzers_blaster/runtime/policy_draft.py`, `src/buzzers_blaster/runtime/prompts/policy.md`. Modify `src/buzzers_blaster/host.py` (`set_policy(text=...)`). Test `tests/runtime/test_policy_draft.py`.
 
 **Interfaces:**
 - `PolicyDraft(BaseModel)`: `status: Literal["ok", "unsupported"]`, `rule: Rule | None`, `reason: str | None`. A validator requires `rule` iff the status is `ok`.
@@ -657,7 +657,7 @@ Not cuttable without asking Rishit. Does not touch Tasks 15–16.
 **Part B, one scenario per 1.3 brief situation.** Behaviour is engine-side and deterministic:
 - Date slip after a promise: the later verified date is applied, and `date_slipped` is escalated about the submittal (old and new date, quoted).
 - Missing documents: `Submittal.required_docs` / `docs_received` (engine-owned). A verified `submitted` reply applies `docs_received` (the doc names found verbatim in the body). The submittal is `submitted` only when every required doc is in. Otherwise an engine Tier-2 `docs-<sid>` email asks for only the missing ones. Cadence rules skip `docs-` (it answers the vendor, it is not a chase).
-- Approver away: `auto_reply_signals` (subject prefix or "automatic reply" in the body). No extractor call, nothing applied, and the auto-reply is not counted as a reply in COMMS. If exactly one party on file of the same org is named by email, a Tier-2 `reroute-<party>` email goes to it about the items Keystone last wrote about. Otherwise `auto_reply:no_delegate_on_file` (or `auto_reply:away` with nothing to re-route) is escalated.
+- Approver away: `auto_reply_signals` (subject prefix or "automatic reply" in the body). No extractor call, nothing applied, and the auto-reply is not counted as a reply in COMMS. If exactly one party on file of the same org is named by email, a Tier-2 `reroute-<party>` email goes to it about the items Buzzers Blaster last wrote about. Otherwise `auto_reply:no_delegate_on_file` (or `auto_reply:away` with nothing to re-route) is escalated.
 - Price change: `price_change_signals` (a price/cost/quote sentence with an amount). Nothing from the message is applied, and `price_change` is escalated about the message with the sentence quoted.
 - Scenarios: `B-date-slip`, `B-missing-docs`, `B-approver-away`, `B-price-change`, `B-tool-outage`, `B-duplicate-delivery`, `B-restart`. Each passes clean and under one crash with 0 invariant violations (`tests/harness/test_b_scenarios.py`). README table "1.3 brief coverage".
 

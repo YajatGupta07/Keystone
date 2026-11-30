@@ -1,6 +1,6 @@
 ### Task 5: Faults and the WorldService tool surface
 
-**Files:** Create `src/keystone/harness/faults.py`, `src/keystone/world/service.py`. Test `tests/world/test_service.py`, `tests/harness/test_faults.py`.
+**Files:** Create `src/buzzers_blaster/harness/faults.py`, `src/buzzers_blaster/world/service.py`. Test `tests/world/test_service.py`, `tests/harness/test_faults.py`.
 
 **Interfaces:**
 - Consumes: `WorldStore`, `VirtualClock`.
@@ -28,6 +28,6 @@
   - `test_effects_lookup_after_send`
   - `test_fault_raises_then_recovers`: count=2 means two raises, then success.
 - [ ] **Step 2:** Run. FAIL.
-- [ ] **Step 3:** Implement. Outbound messages use `from_party="KEYSTONE"` (seed a `KEYSTONE` party: role `agent`, email `keystone@example.test`). The `effect_recorded` event is appended in the same `append` sequence as `message_delivered`.
+- [ ] **Step 3:** Implement. Outbound messages use `from_party="BUZZERS_BLASTER"` (seed a `BUZZERS_BLASTER` party: role `agent`, email `buzzers-blaster@example.test`). The `effect_recorded` event is appended in the same `append` sequence as `message_delivered`.
 - [ ] **Step 4:** Pass. Commit `feat(world): world service tools with idempotency and faults`.
 

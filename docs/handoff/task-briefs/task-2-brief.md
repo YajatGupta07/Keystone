@@ -1,6 +1,6 @@
 ### Task 2: Virtual clock and business days
 
-**Files:** Create `src/keystone/harness/clock.py`. Test `tests/harness/test_clock.py`.
+**Files:** Create `src/buzzers_blaster/harness/clock.py`. Test `tests/harness/test_clock.py`.
 
 **Interfaces:**
 - Produces:

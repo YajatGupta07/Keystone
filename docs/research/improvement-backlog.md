@@ -1,4 +1,4 @@
-# Keystone: improvement backlog (living document)
+# Buzzers Blaster: improvement backlog (living document)
 
 Claude updates this after each research pass. Every entry lists:
 - what we learned (from outside research or from our own reviews)
@@ -14,7 +14,7 @@ Claude updates this after each research pass. Every entry lists:
 ## Research pass 1 (2026-11-27, after Tasks 1–13)
 
 ### Outside the project
-| Finding | Source | What it means for Keystone | Phase | Priority |
+| Finding | Source | What it means for Buzzers Blaster | Phase | Priority |
 |---|---|---|---|---|
 | No new Kaya announcements this month, and no Devpost updates yet. | Devpost updates page; web search | Nothing changes. Yajat should still join the Discord and ask the mentors our 4 open questions (design §17). | — | P1 (Yajat) |
 | **MCP 2026-07-28 spec is stateless.** Sessions and the initialize handshake are gone. Elicitation moved to multi-round-trip requests, and Tasks became an extension. The SDK's `Client` negotiates 2026-07-28 by default. | [MCP changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog), [WorkOS on the stateless spec](https://workos.com/blog/mcp-stateless-spec-2026-07-28) | Our choice to use plain tools plus `job_id` polling, with no elicitation-based approvals, is the right one and needs no change. Task 15 must keep Host state server-side and not rely on MCP sessions. Add a test that connects with the default (2026-07-28) client. | 1 (Task 15) | P1 |
@@ -22,7 +22,7 @@ Claude updates this after each research pass. Every entry lists:
 | **Multilingual long-horizon workflows degrade sharply**, even for strong agents. | [PolyWorkBench, arXiv 2607.06008](https://arxiv.org/abs/2607.06008) | Kaya's vendors speak Spanish, Japanese and Hindi. Add replies in ja and hi to the scenarios and the benchmark, and report accuracy per language in the scorecard. A measured multilingual result is a differentiator. | 4 | P2 |
 | **Enterprise agent evaluation checks "policy compliance and unintended side effects" with scripts.** | [EnterpriseOps-Gym, arXiv 2603.13594](https://arxiv.org/abs/2603.13594) | Add an invariant that checks for no side effects outside scope: the world diff after a job may touch only entities the job's evidence or targets name. It strengthens the trust story and costs little. | 4 | P2 |
 | **Reliability decays with task duration.** pass@1 overstates reliability. | ["Beyond pass@1", arXiv 2603.29231](https://arxiv.org/abs/2603.29231) | The scorecard should plot success against simulated days, and report pass^k. Already planned for Phase 4; keep it. | 4 | P2 |
-| **Hackathon judges increasingly reward "trajectory over snapshot"**: behaviour shown over time, a working demo, and something explainable in one minute. | [TechTimes on spring 2026 hackathon judging](https://www.techtimes.com/articles/319046/20260625/spring-2026-hackathon-tested-ai-projects-through-product-review.htm), [dev.to on hackathon winners](https://dev.to/jsb-securedme/what-ai-hackathon-winners-actually-have-in-common-1kla) | Confirms the demo should lead with the timeline scrubber and the cascade, plus a one-line pitch: "Keystone owns a construction job for weeks and never does anything twice." | 5, 8 | P2 |
+| **Hackathon judges increasingly reward "trajectory over snapshot"**: behaviour shown over time, a working demo, and something explainable in one minute. | [TechTimes on spring 2026 hackathon judging](https://www.techtimes.com/articles/319046/20260625/spring-2026-hackathon-tested-ai-projects-through-product-review.htm), [dev.to on hackathon winners](https://dev.to/jsb-securedme/what-ai-hackathon-winners-actually-have-in-common-1kla) | Confirms the demo should lead with the timeline scrubber and the cascade, plus a one-line pitch: "Buzzers Blaster owns a construction job for weeks and never does anything twice." | 5, 8 | P2 |
 
 ### Inside the project (from the per-task reviews)
 | Finding | Improvement | Phase | Priority |
@@ -36,7 +36,7 @@ Claude updates this after each research pass. Every entry lists:
 | A failed apply is retried without limit, and so is extraction of a message that keeps failing. | Cap retries (for example 3) and then escalate. | 2 | P2 |
 
 ### Ideas worth considering (not yet scheduled)
-- **"What Keystone refused" panel:** in the demo, list everything it escalated or refused (fraud email, engine-owned field, conflicting record) with the reason. Judges score trust at 20%, and this makes it visible.
+- **"What Buzzers Blaster refused" panel:** in the demo, list everything it escalated or refused (fraud email, engine-owned field, conflicting record) with the reason. Judges score trust at 20%, and this makes it visible.
 - **Explain-this-decision MCP tool** (`explain(decision_id)`, already in design §12.1): pull it into Phase 2 so Amber or judges can ask "why did you do that?" over MCP.
 - **Seeded "messy" vendor replies:** typos, a forwarded thread, an out-of-office auto-reply, a reply-all from the wrong person. These cheaply raise realism and test the extractor plus the sender check.
 

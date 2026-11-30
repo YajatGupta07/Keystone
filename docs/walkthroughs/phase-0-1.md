@@ -1,6 +1,6 @@
 # Walkthrough: the life of one chase email (Phase 0+1)
 
-This explains, in plain English, what happens inside Keystone when it chases one late
+This explains, in plain English, what happens inside Buzzers Blaster when it chases one late
 submittal. It follows a single email from the job text to the vendor's inbox, including a
 crash in the middle, and names the exact file and function for each step. Read it next to
 the code. At the end are five questions judges are likely to ask, with answers.
@@ -17,7 +17,7 @@ chase to **Volta Switchgear** (`V-VOLTA`) about submittals `S-262300-01` and `S-
 | Piece | File | One-line job |
 |---|---|---|
 | World | `world/store.py`, `world/service.py` | The fake project's systems: mailbox, submittal log, schedule, contacts. Event-sourced SQLite. |
-| Ledger | `runtime/ledger.py` | Keystone's diary. Append-only, never edited. |
+| Ledger | `runtime/ledger.py` | Buzzers Blaster's diary. Append-only, never edited. |
 | Fold | `runtime/state.py` `fold` | Reads the diary from the top and works out "where does this job stand?" |
 | Engine | `runtime/engine.py` `Engine.wake` | One wake = one unit of work. |
 | State card | `runtime/planner.py` `build_state_card` | The short, safe summary the model is shown. |
@@ -31,7 +31,7 @@ chase to **Volta Switchgear** (`V-VOLTA`) about submittals `S-262300-01` and `S-
 `Simulation.start_job` → `Engine.start_job` (`engine.py`).
 
 The engine writes one ledger event, `job_created {goal}`, and returns job id `J-0001`.
-That's all the state there is. From now on, *everything* Keystone knows about the job is
+That's all the state there is. From now on, *everything* Buzzers Blaster knows about the job is
 re-derived by `fold(events)` (`state.py`), so there is nothing else in memory to lose.
 
 ## 2. The first wake
@@ -81,7 +81,7 @@ runs `_run`, which does these steps in order:
 - `send_email` is **Tier 2** (external, can't be undone). Unknown action types are also
   Tier 2, so the gate fails safe.
 - The recipient must be a real party id from the world (`world.contacts_get`). A free-text
-  email address, an unknown id or Keystone itself is blocked (`unknown_party`,
+  email address, an unknown id or Buzzers Blaster itself is blocked (`unknown_party`,
   `self_recipient`).
 - Tier 1 and 2 actions must cite evidence (`no_evidence`).
 
@@ -120,7 +120,7 @@ runs `_execute` on the **recorded** action:
      message id.
 2. Back in the outbox: append `effect_executed`, then `effect_confirmed`.
 
-Now suppose the process dies **right after the world sent the email but before Keystone
+Now suppose the process dies **right after the world sent the email but before Buzzers Blaster
 wrote `effect_executed`**. That's the `--crash-at after_execute:send_email#2` run. On disk:
 the world has the email; the ledger has `intent` and `approval_granted`, but no
 `effect_executed`.
@@ -205,7 +205,7 @@ story: who said what, which rule fired, which specialist ran, who approved.
 **1. "What stops it sending the same email twice after a crash?"**
 Three layers. Every action gets an idempotency key before it runs (`gate.idempotency_key`).
 The world refuses to apply the same key twice (`WorldService.mail_send`). After any restart,
-the first thing Keystone does is ask the world which keys already took effect
+the first thing Buzzers Blaster does is ask the world which keys already took effect
 (`Outbox.reconcile`), and it never retries one that did. The crash-mid-send test and the
 `_duplicate_effects` invariant prove it.
 

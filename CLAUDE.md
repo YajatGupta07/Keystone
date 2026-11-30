@@ -1,6 +1,6 @@
-# Keystone: project guide for Claude
+# Buzzers Blaster: project guide for Claude
 
-Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, challenge 1.3). It owns construction-procurement jobs for weeks of simulated time, never repeats an external action, survives crashes, and asks a human before anything irreversible.
+Buzzers Blaster is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, challenge 1.3). It owns construction-procurement jobs for weeks of simulated time, never repeats an external action, survives crashes, and asks a human before anything irreversible.
 
 - **Spec (binding):** `docs/keystone-design.md`
 - **Current plan:** `docs/superpowers/plans/`
@@ -11,14 +11,14 @@ Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, 
 ## Commands
 - Run tests: `uv run pytest -q -W error`. Always use uv. The project pins Python 3.12; never use the system Python 3.15.
 - Lint: `uv run ruff check .` (`ruff format` is pending a one-time cleanup).
-- Demo, no keys: `uv run keystone demo` (replays `cassettes/<scenario>/calls.jsonl`).
-- A scenario: `uv run keystone run A3-late-submittals --mode live|record|replay [--crash-at after_execute:send_email#2]`
-- MCP: `uv run keystone serve` (keystone server, stdio) and `uv run keystone serve-world` (alpha-world, read-only unless `--world-writes`).
-- Model benchmark: `uv run keystone bench-models --models ...`
+- Demo, no keys: `uv run buzzers-blaster demo` (replays `cassettes/<scenario>/calls.jsonl`).
+- A scenario: `uv run buzzers-blaster run A3-late-submittals --mode live|record|replay [--crash-at after_execute:send_email#2]`
+- MCP: `uv run buzzers-blaster serve` (buzzers-blaster server, stdio) and `uv run buzzers-blaster serve-world` (alpha-world, read-only unless `--world-writes`).
+- Model benchmark: `uv run buzzers-blaster bench-models --models ...`
 
 ## Layout
-- `src/keystone/world/`: the event-sourced Project Alpha world (store, seed, service tools, scripted NPCs).
-- `src/keystone/runtime/`: the agent.
+- `src/buzzers_blaster/world/`: the event-sourced Project Alpha world (store, seed, service tools, scripted NPCs).
+- `src/buzzers_blaster/runtime/`: the agent.
   - `ledger.py`: append-only events.
   - `state.py`: `fold`.
   - `gate.py`: reversibility tiers.
@@ -33,17 +33,17 @@ Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, 
     - `policy.py`: site rules (`rate_limit`, `require_before`) evaluated in the gate.
     - `freshness.py`: the approval freshness guard (`approval_stale`).
     - `explain.py`: read-only `explain(ref)` and `list_refusals` behind the MCP tools (R49).
-- `src/keystone/specialists/`:
+- `src/buzzers_blaster/specialists/`:
   - `cpm.py`: deterministic schedule risk.
   - `extract.py`: quarantined reply extractor with quote verification.
-- `src/keystone/harness/`:
+- `src/buzzers_blaster/harness/`:
   - `clock.py`, `scenario.py`, `faults.py`
   - `simulation.py`: the one shared loop.
   - `inject.py`: the judge event injector behind MCP `sim_inject`.
   - `runner.py`, `invariants.py`, `checkpoints.py`
-- `src/keystone/llm/`: the gateway (schema-validated JSON, repair loop, record/replay cassettes).
-- `src/keystone/mcp/`, `host.py`, `cli.py`: the interfaces.
-- `src/keystone/testing/fake_policy.py`: a TEST-ONLY scripted LLM. Never offer it as a real model choice.
+- `src/buzzers_blaster/llm/`: the gateway (schema-validated JSON, repair loop, record/replay cassettes).
+- `src/buzzers_blaster/mcp/`, `host.py`, `cli.py`: the interfaces.
+- `src/buzzers_blaster/testing/fake_policy.py`: a TEST-ONLY scripted LLM. Never offer it as a real model choice.
 
 ## Hard rules (from the Kaya brief; check every change against these)
 1. **Never fabricate.** Don't invent vendors, dates, ids or sources, and never hard-code answers. Report claims must resolve to real world or ledger objects.

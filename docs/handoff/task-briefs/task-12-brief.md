@@ -1,6 +1,6 @@
 ### Task 12: State card, planner and decide
 
-**Files:** Create `src/keystone/runtime/planner.py`, `src/keystone/runtime/prompts/plan.md`, `src/keystone/runtime/prompts/decide.md`. Test `tests/runtime/test_planner.py`.
+**Files:** Create `src/buzzers_blaster/runtime/planner.py`, `src/buzzers_blaster/runtime/prompts/plan.md`, `src/buzzers_blaster/runtime/prompts/decide.md`. Test `tests/runtime/test_planner.py`.
 
 **Interfaces:**
 - Consumes: `JobState`, `WorldService`, `ReplyFacts`, `RiskItem`, `Gateway`, `Plan`, `Decision`.

@@ -1,6 +1,6 @@
 ### Task 14: Harness runner, invariants and checkpoints
 
-**Files:** Create `src/keystone/harness/runner.py`, `src/keystone/harness/invariants.py`, `src/keystone/harness/checkpoints.py`, `src/keystone/testing/fake_policy.py` (test-only scripted responder: `a3_fake_responder(messages: list[dict]) -> str`, deciding only from the state card text and implementing the behaviour described in Step 1). Test `tests/harness/test_runner.py`, `tests/harness/test_invariants.py`.
+**Files:** Create `src/buzzers_blaster/harness/runner.py`, `src/buzzers_blaster/harness/invariants.py`, `src/buzzers_blaster/harness/checkpoints.py`, `src/buzzers_blaster/testing/fake_policy.py` (test-only scripted responder: `a3_fake_responder(messages: list[dict]) -> str`, deciding only from the state card text and implementing the behaviour described in Step 1). Test `tests/harness/test_runner.py`, `tests/harness/test_invariants.py`.
 
 **Interfaces:**
 - Consumes: Engine, NpcEngine, Scenario, VirtualClock, FaultInjector, WorldStore, Ledger, `load_seed`.

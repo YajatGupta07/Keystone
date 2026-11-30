@@ -1,6 +1,6 @@
 ### Task 4: Seed data and loader
 
-**Files:** Create `data/alpha/base.json`, `src/keystone/world/seed.py`. Test `tests/world/test_seed.py`.
+**Files:** Create `data/alpha/base.json`, `src/buzzers_blaster/world/seed.py`. Test `tests/world/test_seed.py`.
 
 **Interfaces:**
 - Consumes: `WorldStore`, models.

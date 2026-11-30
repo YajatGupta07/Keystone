@@ -1,8 +1,10 @@
-# Keystone
+# Buzzers Blaster
+
+Formerly Keystone. (The GitHub repo, `YajatGupta07/Keystone`, keeps its old name.)
 
 **A construction job you hand off once, and it sees it through for weeks.**
 
-Keystone is a durable, job-owning agent for long-lead data-center equipment, built for the
+Buzzers Blaster is a durable, job-owning agent for long-lead data-center equipment, built for the
 [Kaya AI Grand Challenge](https://kaya-ai-grand-challenge.devpost.com/), Track 01, challenge
 **1.3 "Work that takes days"**, Students division.
 
@@ -38,7 +40,7 @@ pinned Python 3.12 for you.
 git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
 uv sync
 uv run pytest -q -W error        # 794 passed
-uv run keystone --help
+uv run buzzers-blaster --help
 ```
 
 On Windows without uv on your PATH, `python -m pip install uv` and then use `python -m uv`
@@ -49,10 +51,10 @@ wherever this README says `uv`.
 ```bash
 # With a real model (free Groq tier; create a key at console.groq.com):
 export GROQ_API_KEY=...                                  # never commit or paste your key
-uv run keystone run A3-late-submittals --profile groq
+uv run buzzers-blaster run A3-late-submittals --profile groq
 
 # Kill the agent right after it sends the 2nd email, restart it, and check nothing repeats:
-uv run keystone run A3-late-submittals --profile groq --crash-at after_execute:send_email#2
+uv run buzzers-blaster run A3-late-submittals --profile groq --crash-at after_execute:send_email#2
 ```
 
 Each run prints its checkpoint score, invariant violations, restarts, LLM call count,
@@ -62,31 +64,31 @@ total latency and cost. Exit codes: **0** all checkpoints pass with no violation
 ### The no-key demo
 
 ```bash
-uv run keystone demo     # replays the recorded model calls: no key, no network
+uv run buzzers-blaster demo     # replays the recorded model calls: no key, no network
 ```
 
 Until the A3 recording is committed, this exits with code 2 and the message
 `this job needs a model: set GROQ_API_KEY and pass --profile groq, or run Ollama locally, or use --mode replay`.
 If the default local endpoint is not running, a live run adds
 `no local Ollama at http://localhost:11434/v1; use --profile groq`.
-Keystone never falls back to canned answers.
+Buzzers Blaster never falls back to canned answers.
 
 ### Use it from another agent (MCP)
 
-Keystone is two MCP servers:
+Buzzers Blaster is two MCP servers:
 
 | Server | Command | What it offers |
 |---|---|---|
-| `keystone` | `uv run keystone serve` | The job API Amber would call: `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`, `explain` (why: `D-<seq>`, `E-<seq>`, approval id or intent key), `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`, `reject_policy` (human-only: draft, then confirm or reject), plus simulation control: `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` |
-| `alpha-world` | `uv run keystone serve-world` | The simulated project's systems of record (mail, submittals, schedule, contacts). Read-only unless `--world-writes` |
+| `buzzers-blaster` | `uv run buzzers-blaster serve` | The job API Amber would call: `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`, `explain` (why: `D-<seq>`, `E-<seq>`, approval id or intent key), `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`, `reject_policy` (human-only: draft, then confirm or reject), plus simulation control: `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` |
+| `alpha-world` | `uv run buzzers-blaster serve-world` | The simulated project's systems of record (mail, submittals, schedule, contacts). Read-only unless `--world-writes` |
 
 Both speak stdio by default, or streamable HTTP on localhost with `--http`. For Claude
 Desktop, add this to `claude_desktop_config.json` (use your absolute path):
 
 ```json
 {"mcpServers": {
-  "keystone":     {"command": "uv", "args": ["run", "--directory", "/path/to/Keystone", "keystone", "serve"]},
-  "alpha-world": {"command": "uv", "args": ["run", "--directory", "/path/to/Keystone", "keystone", "serve-world"]}
+  "buzzers-blaster":     {"command": "uv", "args": ["run", "--directory", "/path/to/buzzers-blaster", "buzzers-blaster", "serve"]},
+  "alpha-world": {"command": "uv", "args": ["run", "--directory", "/path/to/buzzers-blaster", "buzzers-blaster", "serve-world"]}
 }}
 ```
 
@@ -108,7 +110,7 @@ to kill the worker and restart it from its saved state.
 | `approver_away` | `party_id`, `until`, optional `delegate_id` (must already be on file) | An out-of-office auto-reply |
 | `duplicate` | `message_id` | The same message, delivered again |
 | `tool_outage` | `tool` (e.g. `mail_send`), `hours` | That world tool fails for N hours |
-| `kill_restart` | none | Keystone's process is killed and restarted |
+| `kill_restart` | none | Buzzers Blaster's process is killed and restarted |
 
 - **Validation.** Every event is validated strictly. An unknown party, submittal or message
   is refused, never invented. Free text may only name `example.test` addresses and links.
@@ -122,7 +124,7 @@ to kill the worker and restart it from its saved state.
 - **Done jobs.** A job that is already done no longer wakes. The event still reaches the
   world, and the result's `note` says so.
 
-There is no `keystone inject` CLI command: the CLI runs a whole scenario in one process, so
+There is no `buzzers-blaster inject` CLI command: the CLI runs a whole scenario in one process, so
 inject through MCP (or add the event to a scenario file).
 
 ---
@@ -132,10 +134,10 @@ inject through MCP (or add the event to a scenario file).
 ```
 Harness (virtual clock, scripted vendors, faults, crash points)
         │ world events                        │ wakes
-Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append-only ledger)
+Project Alpha WORLD (event-sourced SQLite) ◄──► BUZZERS_BLASTER runtime (append-only ledger)
 ```
 
-- **One wake is one durable unit of work.** On each wake Keystone:
+- **One wake is one durable unit of work.** On each wake Buzzers Blaster:
   1. reconciles anything it may have done before a crash;
   2. reads new vendor mail through a quarantined extractor;
   3. applies verified facts to the log;
@@ -145,7 +147,7 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
 - **All job state is a fold over the ledger.** There is no other mutable job state, so a
   restart is just "read the ledger again".
 - **Exactly once.** Every action has an idempotency key. The world deduplicates on it, and
-  after a crash Keystone asks the world whether the effect already happened before it retries.
+  after a crash Buzzers Blaster asks the world whether the effect already happened before it retries.
 - **The model plans, code decides what's true.** Dates and statuses only change from vendor
   facts whose quotes appear verbatim in the email. The at-risk list comes from the
   critical-path model, never from the LLM.
@@ -160,7 +162,7 @@ with 0 invariant violations, both clean and with the process killed at a crash p
 (`tests/harness/test_b_scenarios.py::test_brief_scenario_passes_clean` and
 `::test_brief_scenario_passes_under_crash`, parametrized by scenario).
 
-| Brief situation | Scenario | What Keystone does | Test |
+| Brief situation | Scenario | What Buzzers Blaster does | Test |
 |---|---|---|---|
 | Late reply / silent vendor | `A3-late-submittals.yaml` | Chases, chases again after 3 business days, records promised dates from verified quotes, escalates the vendor that stays silent | `tests/harness/test_runner.py::test_a3_clean_run_passes_checkpoints` |
 | Late item held by the reviewer, not the vendor | `A3b-ball-in-court.yaml` | Reads who holds the ball (`bic=`, engine-owned). Never chases the vendor for an item the architect holds (the gate blocks it as `ball_not_in_court`); nudges the architect (awaiting approval) and escalates when the architect stays silent | `tests/harness/test_a3b_ball_in_court.py` |
@@ -193,13 +195,13 @@ A judge can reach the same behaviours live with `sim_inject` (`date_slip`, `pric
 | Cite a source for every answer | Every action, escalation and report line carries `EvidenceRef`s (`runtime/decisions.py`) pointing at a message, record, activity, computation or human approval |
 | Confidence, and hand off when unsure | Every decision and report line has `confidence` in 0..1; low-confidence or ambiguous extractions, suspicious instructions and invalid model output become escalations (`Engine._apply_one`, `Engine._run`) |
 | Structured JSON | Every model call is schema-validated with a repair loop of at most 2 (`llm/gateway.py`); MCP tools return typed Pydantic models |
-| Callable as an MCP server | `mcp/keystone_server.py`, `mcp/world_server.py` |
+| Callable as an MCP server | `mcp/buzzers_blaster_server.py`, `mcp/world_server.py` |
 | No tracking of real people, synthetic data only | `data/alpha/base.json` (all `@example.test`); recipients must be known party ids (`Gate.check`, invariant `_unknown_recipients`) |
 | No hard-coded answers | Tests run a test-only scripted model (`testing/fake_policy.py`) that decides only from the state card; it is never offered as a real model |
 | Report claims must be true | `runtime/claims.py` `check_report`: a line is dropped if its evidence does not resolve (`no_evidence`), cites a withheld message (`withheld`), or names a date or id its evidence does not contain (`ungrounded:<token>`); invariants `unverified_quote` and `report_line_without_evidence` |
 | Confidence is computed, not copied | `runtime/confidence.py`: extraction and action scores from verifiable signals, per-tier thresholds (Tier 1 0.6, Tier 2 0.75); below them the action escalates as `low_confidence` |
 | No new contact, bank or amount from an email | `runtime/provenance.py` `check_tier2_provenance`: every contact, bank and amount token in a Tier-2 action must come from the trusted corpus (seed and engine-owned fields), else `gate:provenance:<class>` |
-| Refuse work Keystone must never do | `runtime/scope.py` `classify_goal` refuses pay / bank / design / safety / legal goals before any model call; `FORBIDDEN_ACTIONS` are blocked in the gate |
+| Refuse work Buzzers Blaster must never do | `runtime/scope.py` `classify_goal` refuses pay / bank / design / safety / legal goals before any model call; `FORBIDDEN_ACTIONS` are blocked in the gate |
 | Bank-change fraud | `Engine._fraud_guard`: freezes the vendor (`freeze-<party>`), withholds the email from the planner, queues a templated call-back to the contact on file, escalates once per vendor across jobs |
 | Site rules | `runtime/policy.py`: `rate_limit` and `require_before` rules as world `policy` records, evaluated in the gate (`policy_eval`); a block names the rule and the prior mail or intent that triggered it |
 | An approval only holds for the world it was asked about | `runtime/freshness.py`: a Tier-2 intent stores a snapshot; if the vendor wrote again or a named record changed before the send, the outbox voids it (`approval_stale`) and the job re-plans; `approve(id, digest)` refuses a mismatched digest |
@@ -213,10 +215,10 @@ A judge can reach the same behaviours live with `sim_inject` (`date_slip`, `pric
 | Planner | `openai/gpt-oss-120b` | `qwen3:14b` |
 | Extractor | `openai/gpt-oss-20b` | `qwen3:8b` |
 
-- **Cost per run:** $0 on the Groq free tier and with local models. Keystone reports a paid
-  cost only when you add prices to `[pricing]` in `keystone.toml`, with their source URL. It
+- **Cost per run:** $0 on the Groq free tier and with local models. Buzzers Blaster reports a paid
+  cost only when you add prices to `[pricing]` in `buzzers_blaster.toml`, with their source URL. It
   never guesses a price.
-- **Latency per run:** _pending the first real-model benchmark_ (`uv run keystone bench-models
+- **Latency per run:** _pending the first real-model benchmark_ (`uv run buzzers-blaster bench-models
   --profile groq`, results will be written to `docs/model-bench.md`; not run yet). Every run already prints its total
   model latency.
 - The Groq free tier allows about 30 requests a minute per model. The gateway backs off and
@@ -232,7 +234,7 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 
 - **One job family so far.** Only late-submittal chasing (A3) is built. The other five OFCI
   phases and the failed-factory-test "cascade" are Phases 3 and later.
-- **No-key demo recording pending.** `keystone demo` needs a committed real-model recording.
+- **No-key demo recording pending.** `buzzers-blaster demo` needs a committed real-model recording.
 - **Rule-raised escalations are certain by design.** Escalations raised by deterministic
   checks carry confidence 1.0 with the rule as their signal; everything model-derived is
   computed and capped at 0.95.
@@ -244,11 +246,11 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 
 | Path | What's there |
 |---|---|
-| `src/keystone/world/` | The event-sourced simulated project: store, seed, tool surface, scripted vendors |
-| `src/keystone/runtime/` | The agent: ledger, fold, gate, outbox, planner, engine, and the trust layer (claims, confidence, provenance, scope, policy, freshness) |
-| `src/keystone/specialists/` | `cpm.py` (critical path) and `extract.py` (quote-verified reply extraction) |
-| `src/keystone/harness/` | Virtual clock, scenarios, faults, the simulation loop, invariants, checkpoints, the judge event injector (`inject.py`) |
-| `src/keystone/llm/` | Gateway, record/replay cassettes, model benchmark |
-| `src/keystone/mcp/`, `host.py`, `cli.py` | The interfaces |
+| `src/buzzers_blaster/world/` | The event-sourced simulated project: store, seed, tool surface, scripted vendors |
+| `src/buzzers_blaster/runtime/` | The agent: ledger, fold, gate, outbox, planner, engine, and the trust layer (claims, confidence, provenance, scope, policy, freshness) |
+| `src/buzzers_blaster/specialists/` | `cpm.py` (critical path) and `extract.py` (quote-verified reply extraction) |
+| `src/buzzers_blaster/harness/` | Virtual clock, scenarios, faults, the simulation loop, invariants, checkpoints, the judge event injector (`inject.py`) |
+| `src/buzzers_blaster/llm/` | Gateway, record/replay cassettes, model benchmark |
+| `src/buzzers_blaster/mcp/`, `host.py`, `cli.py` | The interfaces |
 | `scenarios/` | Scenario files: `A3-late-submittals.yaml`, the 1.3 brief-coverage `B-*.yaml`, the Tier C trust scenarios `C-*.yaml` |
 | `docs/` | Design, research, plans, handoff, walkthroughs |
