@@ -300,3 +300,27 @@ def test_confidence_on_a_0_to_100_scale_is_rescaled():
     assert Escalation(about="x", question="q", confidence=85, reason="r").confidence == 0.85
     assert ReportLine(text="t", confidence=90).confidence == 0.9
     assert ReportLine(text="t", confidence=0.4).confidence == 0.4
+
+
+def test_comms_line_shows_citable_message_ids(world):
+    out1 = world.mail_send("V-VOLTA", "S-262300-01", "Please update S-262300-01.", None, "k1")
+    out2 = world.mail_send("V-VOLTA", "Again", "Again: S-262300-01.", None, "k2")
+    card = build_state_card(state(), world, [], None)
+    head = card.split("## COMMS\n")[1].splitlines()[0]
+    assert f"last_outbound_id={out2.message_id}" in head and "last_inbound_id=none" in head
+    assert out1.message_id != out2.message_id
+
+
+def test_chase_citing_last_outbound_id_resolves_but_invented_does_not(world, tmp_path):
+    from keystone.runtime.claims import EvidenceResolver
+    from keystone.runtime.ledger import Ledger
+
+    sent = world.mail_send("V-VOLTA", "S-262300-01", "Please update S-262300-01.", None, "k1")
+    card = build_state_card(state(), world, [], None)
+    head = card.split("## COMMS\n")[1].splitlines()[0]
+    mid = head.split("last_outbound_id=")[1].split()[0]
+    assert mid == sent.message_id
+    res = EvidenceResolver(world, Ledger(tmp_path / "l.db"), "J1", set())
+    assert res.resolves(EvidenceRef(kind="message", id=mid))
+    assert not res.resolves(EvidenceRef(kind="message", id="COMMS-V-VOLTA-2027-01-11"))
+    assert "last_outbound_id" in load_prompt("decide")

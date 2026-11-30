@@ -68,7 +68,7 @@ _RECORD = re.compile(
 )
 _BIC = re.compile(r" bic=(\S+)")
 _COMMS = re.compile(
-    r"^(\S+): outbound=(\d+) last_outbound=(\S+) about=(\S+) last_inbound=(\S+)$"
+    r"^(\S+): outbound=(\d+) last_outbound=(\S+) about=(\S+) last_inbound=(\S+)(?: last_outbound_id=\S+ last_inbound_id=\S+)?$"
 )
 _INTENT = re.compile(r"\bstep=(\S+) .*\bstatus=(\S+)")
 _OPEN = frozenset({"recorded", "awaiting_approval", "approved", "executed"})

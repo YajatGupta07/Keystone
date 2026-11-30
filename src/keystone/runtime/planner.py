@@ -133,12 +133,14 @@ def _comms_lines(world: WorldService, known_ids: list[str]) -> list[str]:
         outbound = m.from_party == AGENT_ID
         info = by_party.setdefault(
             m.to_party if outbound else m.from_party,
-            {"out": 0, "last_out": None, "about": [], "last_in": None, "items": {}},
+            {"out": 0, "last_out": None, "about": [], "last_in": None, "items": {},
+             "out_id": None, "in_id": None},
         )
         if outbound:
             text = f"{m.subject} {m.body}"
             info["out"] += 1
             info["last_out"] = m.sent_at
+            info["out_id"] = m.id
             info["about"] = [s for s in known_ids if s in text]
             for sid in info["about"]:
                 count, _ = info["items"].get(sid, (0, None))
@@ -146,6 +148,7 @@ def _comms_lines(world: WorldService, known_ids: list[str]) -> list[str]:
         elif not auto_reply_signals(m.subject, m.body):
             # an out-of-office auto-reply is not an answer (R46): the party stays silent
             info["last_in"] = m.sent_at
+            info["in_id"] = m.id
     entries = []
     for pid in sorted(by_party):
         i = by_party[pid]
@@ -153,7 +156,8 @@ def _comms_lines(world: WorldService, known_ids: list[str]) -> list[str]:
         last_in = _iso(i["last_in"]) if i["last_in"] else "never"
         head = (
             f"{pid}: outbound={i['out']} last_outbound={last_out} "
-            f"about={','.join(i['about']) or 'none'} last_inbound={last_in}"
+            f"about={','.join(i['about']) or 'none'} last_inbound={last_in} "
+            f"last_outbound_id={i['out_id'] or 'none'} last_inbound_id={i['in_id'] or 'none'}"
         )
         rows = [head]
         for sid in sorted(i["items"]):
