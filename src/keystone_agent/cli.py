@@ -60,8 +60,13 @@ NEEDS_KEY = (
 DEMO_SCENARIO = "A3-late-submittals"
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
 
-ModeOpt = Annotated[Mode, typer.Option(help="live: call the model; record: call and save to the "
-                                       "cassette; replay: serve calls from the cassette.")]
+ModeOpt = Annotated[
+    Mode,
+    typer.Option(
+        help="live: call the model; record: call and save to the "
+        "cassette; replay: serve calls from the cassette."
+    ),
+]
 ConfigOpt = Annotated[Path | None, typer.Option(help="Path to keystone.toml.")]
 ProfileOpt = Annotated[
     str | None,
@@ -174,7 +179,16 @@ def run(
 @app.command()
 def demo(config: ConfigOpt = None, profile: ProfileOpt = None) -> None:
     """Run the scripted demo: A3-late-submittals replayed from its cassette."""
-    run(DEMO_SCENARIO, mode="replay", crash_at=None, workdir=None, config=config, profile=profile)
+    # the committed cassette is recorded with the groq profile (unless a config is given);
+    # replay needs no key
+    run(
+        DEMO_SCENARIO,
+        mode="replay",
+        crash_at=None,
+        workdir=None,
+        config=config,
+        profile=profile or (None if config else "groq"),
+    )
 
 
 def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer]:
@@ -186,7 +200,9 @@ def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer
 
 
 def _host(config: Path | None, mode: Mode, profile: str | None = None) -> Host:
-    return Host(_load(config, profile, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT)
+    return Host(
+        _load(config, profile, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT
+    )
 
 
 @app.command()
@@ -245,12 +261,10 @@ def bench_models(
     ] = None,
     profile: ProfileOpt = None,
     config: ConfigOpt = None,
-    cases: Annotated[
-        Path, typer.Option(help="Directory of bench case JSON files.")
-    ] = REPO_ROOT / "bench" / "prompts",
-    out_dir: Annotated[Path, typer.Option(help="Where the JSON results go.")] = Path(
-        "runs/bench"
-    ),
+    cases: Annotated[Path, typer.Option(help="Directory of bench case JSON files.")] = REPO_ROOT
+    / "bench"
+    / "prompts",
+    out_dir: Annotated[Path, typer.Option(help="Where the JSON results go.")] = Path("runs/bench"),
 ) -> None:
     """Benchmark candidate models on extraction and decision cases."""
     api_key = None
@@ -271,7 +285,9 @@ def bench_models(
     except (ValueError, OSError) as e:
         raise typer.BadParameter(str(e), param_hint="--cases") from e
     rows = bench.bench_models(names, cases, base_url, api_key=api_key)
-    header = f"{'model':<24}{'cases':>6}{'valid_json':>12}{'accuracy':>10}{'p50_ms':>10}{'unavail':>9}"
+    header = (
+        f"{'model':<24}{'cases':>6}{'valid_json':>12}{'accuracy':>10}{'p50_ms':>10}{'unavail':>9}"
+    )
     typer.echo(header)
     for r in rows:
         typer.echo(

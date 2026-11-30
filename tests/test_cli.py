@@ -85,7 +85,16 @@ def test_cli_replay_miss_exits_2(tmp_path, monkeypatch):
     config = write_config(tmp_path, REAL_TOML)  # empty cassette dir, no network is reachable
     result = runner.invoke(
         app,
-        ["run", "A3", "--mode", "replay", "--workdir", str(tmp_path / "w"), "--config", str(config)],
+        [
+            "run",
+            "A3",
+            "--mode",
+            "replay",
+            "--workdir",
+            str(tmp_path / "w"),
+            "--config",
+            str(config),
+        ],
     )
     assert result.exit_code == 2
     lines = result.output.splitlines()
@@ -125,7 +134,16 @@ def test_cli_run_fake_mode_exit_0(tmp_path):
     workdir = tmp_path / "w"
     result = runner.invoke(
         app,
-        ["run", "A3", "--mode", "live", "--workdir", str(workdir), "--config", str(write_config(tmp_path))],
+        [
+            "run",
+            "A3",
+            "--mode",
+            "live",
+            "--workdir",
+            str(workdir),
+            "--config",
+            str(write_config(tmp_path)),
+        ],
     )
     assert result.exit_code == 0, result.output
     assert "checkpoints: 7/7 passed (score 1.00)" in result.output
@@ -158,7 +176,9 @@ def test_cli_run_exit_1_when_a_checkpoint_fails(tmp_path, monkeypatch):
 
     def failing(*args, **kwargs):
         result = real(*args, **kwargs)
-        cp = result.checkpoints.model_copy(update={"failed": ["record_field_equals:x"], "score": 0.5})
+        cp = result.checkpoints.model_copy(
+            update={"failed": ["record_field_equals:x"], "score": 0.5}
+        )
         return result.model_copy(update={"checkpoints": cp})
 
     monkeypatch.setattr(cli, "run_scenario", failing)
@@ -207,7 +227,16 @@ def test_bench_models_prints_table_and_writes_json(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.bench, "bench_models", fake_bench)
     out = tmp_path / "out"
     result = runner.invoke(
-        app, ["bench-models", "--models", "a:1b, b:2b", "--out-dir", str(out), "--base-url", "http://x.test/v1"]
+        app,
+        [
+            "bench-models",
+            "--models",
+            "a:1b, b:2b",
+            "--out-dir",
+            str(out),
+            "--base-url",
+            "http://x.test/v1",
+        ],
     )
     assert result.exit_code == 0, result.output
     assert seen["models"] == ["a:1b", "b:2b"] and seen["base_url"] == "http://x.test/v1"
@@ -309,12 +338,16 @@ def test_bench_models_with_groq_profile(tmp_path, monkeypatch):
 
 
 def test_bench_models_bad_cases_dir_is_a_usage_error(tmp_path):
-    missing = runner.invoke(app, ["bench-models", "--models", "m", "--cases", str(tmp_path / "nope")])
+    missing = runner.invoke(
+        app, ["bench-models", "--models", "m", "--cases", str(tmp_path / "nope")]
+    )
     assert missing.exit_code == 2 and "no bench cases" in missing.output
     (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
     broken = runner.invoke(app, ["bench-models", "--models", "m", "--cases", str(tmp_path)])
     assert broken.exit_code == 2 and "bad.json" in broken.output
-    (tmp_path / "bad.json").write_text('{"kind": "decide", "name": "x", "expect": {}}', encoding="utf-8")
+    (tmp_path / "bad.json").write_text(
+        '{"kind": "decide", "name": "x", "expect": {}}', encoding="utf-8"
+    )
     partial = runner.invoke(app, ["bench-models", "--models", "m", "--cases", str(tmp_path)])
     assert partial.exit_code == 2 and "missing" in partial.output
 
@@ -339,3 +372,13 @@ def test_unreachable_remote_endpoint_gets_no_ollama_hint(tmp_path):
               "--config", str(write_config(tmp_path, REAL_TOML))],
     )  # fmt: skip
     assert result.exit_code == 2 and "no local Ollama" not in result.output
+
+
+def test_cli_demo_defaults_to_the_groq_cassette(monkeypatch):
+    """With no --config/--profile, demo replays the groq-recorded cassette (needs no key)."""
+    seen = {}
+    from keystone_agent import cli
+
+    monkeypatch.setattr(cli, "run", lambda *a, **k: seen.update(k))
+    runner.invoke(app, ["demo"])
+    assert seen["profile"] == "groq" and seen["mode"] == "replay"
