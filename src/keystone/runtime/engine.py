@@ -124,7 +124,7 @@ from keystone.runtime.confidence import (
 )
 from keystone.runtime.decisions import Action, Escalation, EvidenceRef, Report
 from keystone.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
-from keystone.runtime.ledger import EventKind, Ledger
+from keystone.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone.runtime.outbox import Outbox, Outcome
 from keystone.runtime.planner import build_state_card, decide, plan_job
 from keystone.runtime.policy import active_rules
@@ -341,6 +341,8 @@ class _Wake:
     # every other job's intents, folded once per wake (review B8): only this job appends
     # while the wake runs, so they cannot change under it
     other_intents: list[IntentRecord] | None = None
+    # this job's events, read once and dropped whenever the wake appends (R60)
+    events: list[LedgerEvent] | None = None
 
 
 class Engine:
@@ -515,11 +517,12 @@ class Engine:
             if stale_before is None or w.until > stale_before
         ]
         candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
+        holders = self._open_holders()  # R60: one scan of the store for both checks
         candidates += [  # R53: the moment a twice-chased item becomes "silent"
-            due for _, _, _, due in self._silent_items() if not wakes or due > wakes[-1]
+            due for _, _, _, due in self._silent_items(holders) if not wakes or due > wakes[-1]
         ]
         candidates += [  # R56: the next follow-up the spacing rule allows
-            due for due in self._follow_up_wakes() if not wakes or due > wakes[-1]
+            due for due in self._follow_up_wakes(holders) if not wakes or due > wakes[-1]
         ]
         # R52: an empty decision's engine wait (only the latest decision's counts)
         last_decision = max((e.seq for e in events if e.kind is EventKind.decision), default=-1)
@@ -563,6 +566,7 @@ class Engine:
         # 2. reconcile; finish intents a dead process left recorded or approved; retry
         #    approved work that failed on a tool outage; finish the latest decision's
         #    actions that a stopped or dead wake never submitted
+        ctx.events = None  # the outbox appends
         self.outbox.reconcile(ctx.job_id, ctx.now)
         self._close_out_stale(ctx)  # R45: a crash may have come before the close-out
         self._resubmit_open_intents(ctx)
@@ -1019,7 +1023,9 @@ class Engine:
             if e.kind is EventKind.engine_note and "reconfirm" in e.payload
         ]
 
-    def _silent_items(self) -> list[tuple[str, str, str, datetime]]:
+    def _silent_items(
+        self, holders: list[tuple[str, str, str, list[datetime], datetime | None]] | None = None
+    ) -> list[tuple[str, str, str, datetime]]:
         """R53/R57: (submittal, holder, reason, due) for every open submittal whose holder got
         2 or more chases (1 for a reviewer, who is not the vendor) and has not written since
         the last one; due = that chase + 2
@@ -1027,7 +1033,9 @@ class Engine:
         Escalating a silent party is the engine's job, not a prompt rule the model may skip
         (first live run of A3b: the model kept waiting past the scenario's end)."""
         out = []
-        for sid, holder, vendor, chases, last_in in self._open_holders():
+        for sid, holder, vendor, chases, last_in in (
+            self._open_holders() if holders is None else holders
+        ):
             # R57: an internal reviewer is escalated after one unanswered nudge, a vendor
             # only after two chases
             need = 2 if holder == vendor else 1
@@ -1061,7 +1069,9 @@ class Engine:
             out.append((sid, holder, sub["vendor_id"], chases, max(heard, default=None)))
         return out
 
-    def _follow_up_wakes(self) -> list[datetime]:
+    def _follow_up_wakes(
+        self, holders: list[tuple[str, str, str, list[datetime], datetime | None]] | None = None
+    ) -> list[datetime]:
         """R56: when the next chase becomes allowed, for each open item whose holder has
         been chased fewer times than the active cap and has not written since. Cap and
         spacing come from the active rate_limit rules (n>=2 caps; n=1 spaces), never from
@@ -1076,7 +1086,7 @@ class Engine:
             return []
         cap = min((r.n for r in rules if r.n >= 2), default=None)
         out = []
-        for _, _, _, chases, last_in in self._open_holders():
+        for _, _, _, chases, last_in in self._open_holders() if holders is None else holders:
             if not chases or (cap is not None and len(chases) >= cap):
                 continue
             last = max(chases)
@@ -1914,7 +1924,11 @@ class Engine:
 
         Logged as ``engine_note {key, outcome}`` (fold ignores it; ``next_wake_at`` reads it).
         """
-        if intent is None or intent.status in _SETTLED or intent.key in self._closed(ctx.job_id):
+        if (
+            intent is None
+            or intent.status in _SETTLED
+            or intent.key in self._closed(ctx.job_id, self._events(ctx))
+        ):
             return
         self._append(ctx, EventKind.engine_note, {"key": intent.key, "outcome": outcome})
 
@@ -1925,7 +1939,7 @@ class Engine:
         rather than losing it) and closed out, so ``next_wake_at`` stops retrying it."""
         if intent is None or intent.status != "failed":
             return False
-        if intent.key in self._closed(ctx.job_id):
+        if intent.key in self._closed(ctx.job_id, self._events(ctx)):
             return True
         failures = sum(
             1
@@ -1972,10 +1986,16 @@ class Engine:
             candidate = action.model_copy(update={"step_id": f"{action.step_id}~r{n}"})
         return candidate
 
-    def _closed(self, job_id: str) -> set[str]:
+    def _events(self, ctx: _Wake) -> list[LedgerEvent]:
+        """R60: this job's events, read once per wake until the engine or outbox appends."""
+        if ctx.events is None:
+            ctx.events = self.ledger.events(ctx.job_id)
+        return ctx.events
+
+    def _closed(self, job_id: str, events: list[LedgerEvent] | None = None) -> set[str]:
         return {
             e.payload["key"]
-            for e in self.ledger.events(job_id)
+            for e in (self.ledger.events(job_id) if events is None else events)
             if e.kind is EventKind.engine_note and "key" in e.payload
         }
 
@@ -2160,7 +2180,7 @@ class Engine:
         ``apply-`` and ``freeze-`` updates are left to ``_apply_facts``, which re-derives
         them first.
         """
-        closed = self._closed(ctx.job_id)
+        closed = self._closed(ctx.job_id, self._events(ctx))
         for record in self.state(ctx.job_id).intents.values():
             if record.status not in ("recorded", "approved") or record.key in closed:
                 continue
@@ -2200,7 +2220,7 @@ class Engine:
         blocked = {"step_id": action.step_id, "key": key, "type": action.type, "reason": reason}
         if any(
             e.kind is EventKind.engine_note and e.payload.get("blocked") == blocked
-            for e in self.ledger.events(ctx.job_id)
+            for e in self._events(ctx)
         ):
             return  # this action was already blocked and escalated
         # One escalation per blocked ACTION, not per (party, reason): a later, different
@@ -2240,6 +2260,7 @@ class Engine:
         if not result.allowed:
             self._block(ctx, action, result.reason)
             return False
+        ctx.events = None  # the outbox appends
         outcome = self.outbox.submit(ctx.job_id, action, result, ctx.now)
         if outcome.status == "executed":
             ctx.executed.append(outcome.key)
@@ -2310,6 +2331,7 @@ class Engine:
     # ---- helpers ------------------------------------------------------------
 
     def _append(self, ctx: _Wake, kind: EventKind, payload: dict) -> int:
+        ctx.events = None
         return self.ledger.append(ctx.job_id, kind, payload, ctx.now)
 
     def _escalate(
@@ -2342,7 +2364,7 @@ class Engine:
     ) -> None:
         """Log a computed score as ``engine_note {confidence}``, once per step and key (a
         replayed decision or a re-derived observation is not logged again)."""
-        for ev in self.ledger.events(ctx.job_id):
+        for ev in self._events(ctx):
             c = ev.payload.get("confidence") if ev.kind is EventKind.engine_note else None
             if c is not None and c.get("step_id") == step_id and c.get("key") == key:
                 return
