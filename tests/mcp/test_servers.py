@@ -755,6 +755,7 @@ REASONS = {
     "llm_output_invalid": None,
     "retry_cap_reached": None,
     "extraction_abandoned": None,
+    "vendor_silent": None,
     "incomplete_done": None,
     "no_progress": None,
     "out_of_scope:payment": "scope_refusal",

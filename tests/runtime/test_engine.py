@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from keystone.harness.clock import VirtualClock
+from keystone.harness.clock import VirtualClock, add_business_days
 from keystone.harness.faults import FaultInjector, FaultRule, SimulatedCrash
 from keystone.llm.cassette import Cassette
 from keystone.llm.gateway import FakeProvider, Gateway, ReplayMiss
@@ -2920,3 +2920,43 @@ def test_chase_that_names_items_only_in_about_gets_them_in_the_body(tmp_path):
     for m in env.outbound():
         assert "Regarding submittal(s): S-" in m.body
         assert all(i in m.body for i in m.about)
+
+
+def test_party_silent_after_two_chases_is_escalated_by_the_engine(tmp_path):
+    """R53 (live A3b run): the engine, not the prompt, escalates a twice-chased silent
+    party 2 business days after the last chase, and wakes the job for it."""
+    env = Env(tmp_path, planner(wait_only))
+    job = env.engine.start_job(GOAL)
+    env.world.mail_send(
+        "V-STEADY", "Chase S-263353-01", "Date?", None, "k-1", about=["S-263353-01"]
+    )
+    env.clock.advance_to(T0 + timedelta(days=3))
+    env.world.mail_send(
+        "V-STEADY", "Chase 2 S-263353-01", "Date?", None, "k-2", about=["S-263353-01"]
+    )
+    env.engine.wake(job, "start")
+    due = add_business_days(T0 + timedelta(days=3), 2)
+    assert due in [env.engine.next_wake_at(job)] or env.engine.next_wake_at(job) <= due
+    assert not any(e.reason == "vendor_silent" for e in env.engine.state(job).escalations)
+    env.clock.advance_to(due)
+    env.engine.wake(job, "timer")
+    [esc] = [e for e in env.engine.state(job).escalations if e.reason == "vendor_silent"]
+    assert esc.about == "S-263353-01"
+
+
+def test_party_that_replied_after_the_last_chase_is_not_silent(tmp_path):
+    env = Env(
+        tmp_path, planner(wait_only), extractor({"V-STEADY": {**VOLTA_FACTS, "submittal_ids": []}})
+    )
+    job = env.engine.start_job(GOAL)
+    env.world.mail_send(
+        "V-STEADY", "Chase S-263353-01", "Date?", None, "k-1", about=["S-263353-01"]
+    )
+    env.world.mail_send(
+        "V-STEADY", "Chase 2 S-263353-01", "Date?", None, "k-2", about=["S-263353-01"]
+    )
+    env.clock.advance_to(T0 + timedelta(hours=1))
+    env.deliver("V-STEADY", "Looking into it.")
+    env.clock.advance_to(T0 + timedelta(days=7))
+    env.engine.wake(job, "timer")
+    assert not any(e.reason == "vendor_silent" for e in env.engine.state(job).escalations)

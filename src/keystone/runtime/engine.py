@@ -514,6 +514,9 @@ class Engine:
             if stale_before is None or w.until > stale_before
         ]
         candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
+        candidates += [  # R53: the moment a twice-chased item becomes "silent"
+            due for _, _, _, due in self._silent_items() if not wakes or due > wakes[-1]
+        ]
         # R52: an empty decision's engine wait (only the latest decision's counts)
         last_decision = max((e.seq for e in events if e.kind is EventKind.decision), default=-1)
         candidates += [
@@ -572,6 +575,7 @@ class Engine:
 
         # 5. schedule risk
         risk = self._risk(ctx)
+        self._silence_guard(ctx)
 
         # 6. plan (first wake) and decide
         state = self.state(ctx.job_id)
@@ -1014,6 +1018,58 @@ class Engine:
             for e in self.ledger.events(job_id)
             if e.kind is EventKind.engine_note and "reconfirm" in e.payload
         ]
+
+    def _silent_items(self) -> list[tuple[str, str, str, datetime]]:
+        """R53: (submittal, holder, reason, due) for every open submittal whose holder got 2
+        or more chases and has not written since the last one; due = that chase + 2
+        business days. Read from the store directly, so a tool fault never hides one.
+        Escalating a silent party is the engine's job, not a prompt rule the model may skip
+        (first live run of A3b: the model kept waiting past the scenario's end)."""
+        store = self.world.store
+        msgs = store.query("message")
+        out = []
+        for sub in store.query("submittal"):
+            if sub["status"] in _CLOSED_STATUSES or sub["status"] == "approved":
+                continue
+            sid = sub["id"]
+            holder = sub.get("ball_in_court") or sub["vendor_id"]
+            chases = [
+                datetime.fromisoformat(m["sent_at"])
+                for m in msgs
+                if m["from_party"] == AGENT_ID
+                and m["to_party"] == holder
+                and (sid in (m.get("about") or []) or sid in f"{m['subject']} {m['body']}")
+            ]
+            if len(chases) < 2:
+                continue
+            last = max(chases)
+            if any(
+                m["from_party"] == holder and datetime.fromisoformat(m["sent_at"]) > last
+                for m in msgs
+            ):
+                continue
+            reason = "vendor_silent" if holder == sub["vendor_id"] else "reviewer_silent"
+            out.append((sid, holder, reason, add_business_days(last, 2)))
+        return out
+
+    def _silence_guard(self, ctx: _Wake) -> None:
+        """R53: escalate (once per submittal and reason) every item silent past its due."""
+        for sid, holder, reason, due in self._silent_items():
+            if due > ctx.now:
+                continue
+            self._escalate(
+                ctx,
+                Escalation(
+                    about=sid,
+                    question=f"{holder} has not answered 2 chases about {sid} (the last one "
+                    "2 business days ago); call them, ask someone else, or accept the delay?",
+                    options=["call", "ask someone else", "accept the delay"],
+                    evidence=[EvidenceRef(kind="record", id=sid)],
+                    confidence=deterministic(reason).value,
+                    reason=reason,
+                ),
+                score=deterministic(reason),
+            )
 
     def _reconfirm_wakes(self, job_id: str, after: datetime | None) -> list[datetime]:
         """Re-confirm times (R48) still pending: later than ``after`` (the latest wake) and
