@@ -838,6 +838,14 @@ class Engine:
                 )
                 ctx.seen_messages.add(msg.id)
                 continue
+            # code-side signals (R41/R61): computed once, used by every observation below;
+            # they can only add caution, never remove it
+            signals = {
+                "instruction": instruction_signals(msg.body),
+                "bank_change": bank_change,
+                "auto_reply": [],
+                "price_change": price_change_signals(msg.body),
+            }
             try:
                 facts, record = extract_reply(self.gateway_extractor, msg, known)
             except LLMOutputInvalid:
@@ -886,25 +894,13 @@ class Engine:
                             "from_party": msg.from_party,
                             "sent_at": msg.sent_at.isoformat(),
                             "facts": None,
-                            "signals": {
-                                "instruction": instruction_signals(msg.body),
-                                "bank_change": bank_change,
-                                "auto_reply": [],
-                                "price_change": price_change_signals(msg.body),
-                            },
+                            "signals": signals,
                             "error": "extraction_failed",
                             "llm": [],
                         },
                     )
                     ctx.seen_messages.add(msg.id)
                 continue
-            # code-side signals (R41): they can only add caution, never remove it
-            signals = {
-                "instruction": instruction_signals(msg.body),
-                "bank_change": bank_change,
-                "auto_reply": [],
-                "price_change": price_change_signals(msg.body),
-            }
             if signals["instruction"] and not facts.suspicious_instruction:
                 facts = facts.model_copy(update={"suspicious_instruction": True})
             # scored once, now: later wakes re-derive from this, never re-score (R40)
