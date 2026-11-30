@@ -5,11 +5,11 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from buzzers_blaster import cli
-from buzzers_blaster.cli import NEEDS_KEY, app, build_servers
-from buzzers_blaster.config import load_config
-from buzzers_blaster.host import Host
-from buzzers_blaster.llm.bench import BenchRow
+from keystone_agent import cli
+from keystone_agent.cli import NEEDS_KEY, app, build_servers
+from keystone_agent.config import load_config
+from keystone_agent.host import Host
+from keystone_agent.llm.bench import BenchRow
 
 runner = CliRunner()
 REPO = Path(__file__).resolve().parents[1]
@@ -43,7 +43,7 @@ def _refused(request: httpx.Request) -> httpx.Response:
 def no_network(monkeypatch):
     """Rule 9: every real provider built in these tests talks to a MockTransport that refuses
     the connection, so no test can open a socket."""
-    from buzzers_blaster.llm import gateway
+    from keystone_agent.llm import gateway
 
     real_init = gateway.OpenAICompatProvider.__init__
 
@@ -55,7 +55,7 @@ def no_network(monkeypatch):
 
 
 def write_config(tmp_path: Path, toml: str = FAKE_TOML) -> Path:
-    path = tmp_path / "buzzers_blaster.toml"
+    path = tmp_path / "keystone.toml"
     path.write_text(toml.format(cassettes=(tmp_path / "cassettes").as_posix()), encoding="utf-8")
     return path
 
@@ -81,7 +81,7 @@ def test_cli_replay_miss_exits_2(tmp_path, monkeypatch):
     def never(self, *args, **kwargs):
         raise AssertionError("replay mode must not call the provider")
 
-    monkeypatch.setattr("buzzers_blaster.llm.gateway.OpenAICompatProvider.complete", never)
+    monkeypatch.setattr("keystone_agent.llm.gateway.OpenAICompatProvider.complete", never)
     config = write_config(tmp_path, REAL_TOML)  # empty cassette dir, no network is reachable
     result = runner.invoke(
         app,
@@ -93,7 +93,7 @@ def test_cli_replay_miss_exits_2(tmp_path, monkeypatch):
         "this job needs a model: set GROQ_API_KEY and pass --profile groq, "
         "or run Ollama locally, or use --mode replay"
     )
-    assert NEEDS_KEY == lines[0] and "BUZZERS_BLASTER_API_KEY" not in result.output
+    assert NEEDS_KEY == lines[0] and "KEYSTONE_API_KEY" not in result.output
     assert "no cassette entry" in lines[1]  # the underlying cause
 
 
@@ -111,7 +111,7 @@ def test_cli_corrupt_cassette_exits_2(tmp_path):
 
 
 def test_default_cassette_dir_is_repo_root_cassettes():
-    assert load_config(REPO / "buzzers_blaster.toml").paths.cassette_dir == Path("cassettes")
+    assert load_config(REPO / "keystone.toml").paths.cassette_dir == Path("cassettes")
 
 
 def test_cli_demo_without_cassette_exits_2(tmp_path, monkeypatch):
@@ -188,8 +188,8 @@ def test_build_servers_builds_both_without_a_transport(tmp_path):
     )
     try:
         servers = build_servers(host)
-        assert set(servers) == {"buzzers-blaster", "alpha-world"}
-        assert servers["buzzers-blaster"].name == "buzzers-blaster"
+        assert set(servers) == {"keystone", "alpha-world"}
+        assert servers["keystone"].name == "keystone"
         assert servers["alpha-world"].name == "alpha-world"
     finally:
         host.close()
@@ -242,7 +242,7 @@ def test_run_with_groq_profile_and_no_key_exits_2_before_any_call(tmp_path, monk
     def never(self, *args, **kwargs):
         raise AssertionError("no call may be made without a key")
 
-    monkeypatch.setattr("buzzers_blaster.llm.gateway.OpenAICompatProvider.complete", never)
+    monkeypatch.setattr("keystone_agent.llm.gateway.OpenAICompatProvider.complete", never)
     result = runner.invoke(
         app, ["run", "A3", "--profile", "groq", "--workdir", str(tmp_path / "w")]
     )
@@ -258,7 +258,7 @@ def test_run_with_groq_profile_and_key_reaches_the_provider(tmp_path, monkeypatc
         seen["model"], seen["base_url"], seen["key"] = self.model, self.base_url, self.api_key
         raise cli.LLMUnavailable("stop here")
 
-    monkeypatch.setattr("buzzers_blaster.llm.gateway.OpenAICompatProvider.complete", fake_complete)
+    monkeypatch.setattr("keystone_agent.llm.gateway.OpenAICompatProvider.complete", fake_complete)
     result = runner.invoke(
         app, ["run", "A3", "--profile", "groq", "--workdir", str(tmp_path / "w")]
     )

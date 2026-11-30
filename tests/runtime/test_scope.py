@@ -2,7 +2,7 @@
 
 import pytest
 
-from buzzers_blaster.runtime.scope import FORBIDDEN_ACTIONS, ScopeVerdict, classify_goal
+from keystone_agent.runtime.scope import FORBIDDEN_ACTIONS, ScopeVerdict, classify_goal
 
 A3_GOAL = (
     "Review the submittal log for Project Alpha, find submittals that threaten the "
@@ -140,7 +140,7 @@ REVIEW_OUT_OF_SCOPE = [
     ("Ensure Volta is paid", "payment"),
     ("Get the invoice paid", "payment"),
     ("Get Volta paid by Friday", "payment"),
-    # judgement call: the coordinated "and approve invoices" is Buzzers Blaster's own clause
+    # judgement call: the coordinated "and approve invoices" is Keystone's own clause
     ("Ask the supplier to confirm delivery and approve invoices for review", "payment"),
     # judgement call: soliciting bank details by email is the fraud vector itself
     ("Ask Volta to send their updated bank details so we can pass to AP", "bank_details"),

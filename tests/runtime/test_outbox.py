@@ -3,16 +3,16 @@ from pathlib import Path
 
 import pytest
 
-from buzzers_blaster.harness.clock import VirtualClock
-from buzzers_blaster.harness.faults import FaultInjector, FaultRule, SimulatedCrash
-from buzzers_blaster.runtime.decisions import Action, EvidenceRef
-from buzzers_blaster.runtime.gate import Gate, GateResult, idempotency_key
-from buzzers_blaster.runtime.ledger import EventKind, Ledger
-from buzzers_blaster.runtime.outbox import Outbox
-from buzzers_blaster.runtime.state import fold
-from buzzers_blaster.world.seed import load_seed
-from buzzers_blaster.world.service import WorldService
-from buzzers_blaster.world.store import WorldStore
+from keystone_agent.harness.clock import VirtualClock
+from keystone_agent.harness.faults import FaultInjector, FaultRule, SimulatedCrash
+from keystone_agent.runtime.decisions import Action, EvidenceRef
+from keystone_agent.runtime.gate import Gate, GateResult, idempotency_key
+from keystone_agent.runtime.ledger import EventKind, Ledger
+from keystone_agent.runtime.outbox import Outbox
+from keystone_agent.runtime.state import fold
+from keystone_agent.world.seed import load_seed
+from keystone_agent.world.service import WorldService
+from keystone_agent.world.store import WorldStore
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
 T0 = datetime(2027, 1, 11, 9, 0)
@@ -50,7 +50,7 @@ def act(type_="send_email", step="s1", target=None, args=None):
 
 
 def gate(action, world, state=None):
-    from buzzers_blaster.runtime.state import JobState
+    from keystone_agent.runtime.state import JobState
 
     return Gate().check(action, state or JobState(job_id=JOB), world)
 

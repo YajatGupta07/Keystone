@@ -3,12 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from buzzers_blaster.harness.clock import VirtualClock
-from buzzers_blaster.harness.faults import FaultInjector, FaultRule, ToolUnavailable
-from buzzers_blaster.world.models import Message
-from buzzers_blaster.world.seed import load_seed
-from buzzers_blaster.world.service import UnknownParty, WorldService
-from buzzers_blaster.world.store import WorldStore
+from keystone_agent.harness.clock import VirtualClock
+from keystone_agent.harness.faults import FaultInjector, FaultRule, ToolUnavailable
+from keystone_agent.world.models import Message
+from keystone_agent.world.seed import load_seed
+from keystone_agent.world.service import UnknownParty, WorldService
+from keystone_agent.world.store import WorldStore
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
 T0 = datetime(2027, 1, 11, 9, 0)
@@ -49,7 +49,7 @@ def test_mail_send_idempotent_same_key(svc, store, sent):
     assert len(store.query("message")) == 1
     assert len(sent) == 1 and isinstance(sent[0], Message)
     msg = svc.mail_read("M-0001")
-    assert msg.from_party == "BUZZERS_BLASTER" and msg.to_party == "V-VOLTA"
+    assert msg.from_party == "KEYSTONE" and msg.to_party == "V-VOLTA"
     assert msg.thread_id == "T-M-0001" and msg.sent_at == T0
     assert msg.idempotency_key == "k1"
 
@@ -72,7 +72,7 @@ def test_mail_send_unknown_party_raises(svc, store, sent):
 def test_mail_send_recovers_missing_effect(svc, store, clock, sent):
     # Simulate a crash between message_delivered and effect_recorded.
     msg = Message(
-        id="M-0001", channel="email", thread_id="T-M-0001", from_party="BUZZERS_BLASTER",
+        id="M-0001", channel="email", thread_id="T-M-0001", from_party="KEYSTONE",
         to_party="V-VOLTA", sent_at=T0, subject="s", body="b", idempotency_key="k1",
     )  # fmt: skip
     store.append("message_delivered", {"message": msg.model_dump(mode="json")}, T0)
@@ -98,7 +98,7 @@ def test_mail_search_filters(svc, store, clock):
     send(svc, "k2", to="V-POLAR")
     inbound = Message(
         id=svc.next_message_id(), channel="email", thread_id="T-M-0001", from_party="V-VOLTA",
-        to_party="BUZZERS_BLASTER", sent_at=clock.now() + timedelta(hours=1), subject="re", body="ok",
+        to_party="KEYSTONE", sent_at=clock.now() + timedelta(hours=1), subject="re", body="ok",
     )  # fmt: skip
     store.append("message_delivered", {"message": inbound.model_dump(mode="json")}, clock.now())
     assert [m.id for m in svc.mail_search()] == ["M-0001", "M-0002", "M-0003"]

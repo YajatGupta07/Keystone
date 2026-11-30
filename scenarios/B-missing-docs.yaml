@@ -1,6 +1,6 @@
 # Scenario B-missing-docs (1.3 brief: "missing documents"; synthetic data only).
 # A3, but S-263213-01 must contain three documents and DynaGen first sends only two.
-# Buzzers Blaster records what arrived, asks DynaGen for ONLY the missing one, and marks the
+# Keystone records what arrived, asks DynaGen for ONLY the missing one, and marks the
 # submittal submitted when it arrives (ruling R46).
 id: B-missing-docs
 tier: B
@@ -30,7 +30,7 @@ npc_rules:
         subject: ""
         language: en
         body: "Hi Lee, attached for S-263213-01: the outline drawing and the seismic certificate. Regards, Diego (DynaGen, synthetic)"
-      # sent only when Buzzers Blaster asks for the missing document by name
+      # sent only when Keystone asks for the missing document by name
       - at: "day+3 10:00"
         about: [certified vendor data]
         subject: ""

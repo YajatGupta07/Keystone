@@ -3,8 +3,8 @@ from datetime import date, datetime
 
 import pytest
 
-from buzzers_blaster.llm.gateway import FakeProvider, Gateway
-from buzzers_blaster.specialists.extract import (
+from keystone_agent.llm.gateway import FakeProvider, Gateway
+from keystone_agent.specialists.extract import (
     EXTRACTOR_PROMPT,
     Quote,
     ReplyFacts,
@@ -13,7 +13,7 @@ from buzzers_blaster.specialists.extract import (
     extract_reply,
     verify_quotes,
 )
-from buzzers_blaster.world.models import Message
+from keystone_agent.world.models import Message
 
 # A3 vendor bodies, verbatim from scenarios/A3-late-submittals.yaml (synthetic).
 VOLTA_BODY = (
@@ -33,7 +33,7 @@ def msg(body: str, language: str = "en", mid: str = "M-1", sender: str = "V-DYNA
         channel="email",
         thread_id="T-1",
         from_party=sender,
-        to_party="BUZZERS_BLASTER",
+        to_party="KEYSTONE",
         sent_at=datetime(2027, 1, 14, 16, 0),
         subject="",
         body=body,
@@ -563,7 +563,7 @@ def test_commitment_strength_graded_per_commitment():
 
 
 def test_fake_extractor_emits_commitments_from_text():
-    from buzzers_blaster.testing.fake_policy import a3_fake_responder
+    from keystone_agent.testing.fake_policy import a3_fake_responder
 
     gw = Gateway(FakeProvider(a3_fake_responder), "live", None, {})
     facts, _ = extract_reply(gw, msg(SPLIT_BODY, sender="V-VOLTA"), KNOWN)

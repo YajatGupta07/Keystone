@@ -1,6 +1,6 @@
 # Scenario B-date-slip (1.3 brief: "a vendor's date slips after a promise"; synthetic data only).
 # A3, plus Volta writing again on Fri day+4 to move S-262300-01 from 2027-01-15 to 2027-01-22.
-# Buzzers Blaster records the vendor's later word and escalates the slip (ruling R46).
+# Keystone records the vendor's later word and escalates the slip (ruling R46).
 id: B-date-slip
 tier: B
 seed_file: data/alpha/base.json

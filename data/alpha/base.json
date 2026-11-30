@@ -1,6 +1,6 @@
 {
   "synthetic": true,
-  "_note": "All organizations, people and emails in this file are fictional (synthetic data for the Buzzers Blaster demo). Emails use the reserved example.test domain.",
+  "_note": "All organizations, people and emails in this file are fictional (synthetic data for the Keystone demo). Emails use the reserved example.test domain.",
   "party": [
     {
       "id": "P-PM",
@@ -61,11 +61,11 @@
       "language": "en"
     },
     {
-      "id": "BUZZERS_BLASTER",
-      "org": "Buzzers Blaster (agent)",
-      "name": "Buzzers Blaster",
+      "id": "KEYSTONE",
+      "org": "Keystone (agent)",
+      "name": "Keystone",
       "role": "agent",
-      "email": "buzzers-blaster@example.test",
+      "email": "keystone@example.test",
       "timezone": "UTC",
       "language": "en"
     }

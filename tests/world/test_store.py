@@ -3,8 +3,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from buzzers_blaster.world.models import EffectRecord
-from buzzers_blaster.world.store import WorldEvent, WorldStore
+from keystone_agent.world.models import EffectRecord
+from keystone_agent.world.store import WorldEvent, WorldStore
 
 T0 = datetime(2026, 1, 5, 9, 0)
 

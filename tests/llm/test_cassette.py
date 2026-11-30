@@ -1,8 +1,8 @@
 import json
 from pathlib import Path
 
-from buzzers_blaster.llm.cassette import Cassette
-from buzzers_blaster.llm.gateway import RawCompletion
+from keystone_agent.llm.cassette import Cassette
+from keystone_agent.llm.gateway import RawCompletion
 
 MSGS = [{"role": "user", "content": "héllo"}]
 PARAMS = {"temperature": 0.0, "seed": 0}
@@ -64,7 +64,7 @@ def test_put_after_torn_trailing_line_drops_the_torn_tail(tmp_path: Path):
 def test_malformed_middle_line_raises_corrupt(tmp_path: Path):
     import pytest
 
-    from buzzers_blaster.llm.cassette import CassetteCorrupt
+    from keystone_agent.llm.cassette import CassetteCorrupt
 
     path = tmp_path / "c.jsonl"
     c = Cassette(path)

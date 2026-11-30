@@ -2,7 +2,7 @@ from datetime import date, datetime
 
 import pytest
 
-from buzzers_blaster.harness.clock import Timer, VirtualClock, add_business_days
+from keystone_agent.harness.clock import Timer, VirtualClock, add_business_days
 
 
 def test_add_business_days_skips_weekend():

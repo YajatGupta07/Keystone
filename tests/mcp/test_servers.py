@@ -1,4 +1,4 @@
-"""The buzzers-blaster and alpha-world MCP servers over one shared Host (in-memory client)."""
+"""The keystone and alpha-world MCP servers over one shared Host (in-memory client)."""
 
 import re
 from pathlib import Path
@@ -6,17 +6,17 @@ from pathlib import Path
 import pytest
 from mcp import Client
 
-from buzzers_blaster.config import Config, LLMConfig, PathsConfig, ProviderConfig
-from buzzers_blaster.harness.runner import grade
-from buzzers_blaster.host import Host
-from buzzers_blaster.llm.gateway import LLMUnavailable
-from buzzers_blaster.mcp.buzzers_blaster_server import build_buzzers_blaster_server
-from buzzers_blaster.mcp.world_server import build_world_server
-from buzzers_blaster.testing import fake_policy
-from buzzers_blaster.testing.fake_policy import a3_fake_responder
+from keystone_agent.config import Config, LLMConfig, PathsConfig, ProviderConfig
+from keystone_agent.harness.runner import grade
+from keystone_agent.host import Host
+from keystone_agent.llm.gateway import LLMUnavailable
+from keystone_agent.mcp.keystone_server import build_keystone_server
+from keystone_agent.mcp.world_server import build_world_server
+from keystone_agent.testing import fake_policy
+from keystone_agent.testing.fake_policy import a3_fake_responder
 
 REPO = Path(__file__).resolve().parents[2]
-BUZZERS_BLASTER_TOOLS = {
+KEYSTONE_TOOLS = {
     "start_job",
     "job_status",
     "list_approvals",
@@ -74,10 +74,10 @@ async def call(client: Client, name: str, args: dict | None = None) -> dict:
 
 
 @pytest.mark.anyio
-async def test_buzzers_blaster_server_lists_tools(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+async def test_keystone_server_lists_tools(host):
+    async with Client(build_keystone_server(host)) as c:
         tools = (await c.list_tools()).tools
-    assert {t.name for t in tools} == BUZZERS_BLASTER_TOOLS
+    assert {t.name for t in tools} == KEYSTONE_TOOLS
     assert all(t.output_schema is not None for t in tools)  # structured output
     assert all(t.description for t in tools)
 
@@ -86,7 +86,7 @@ async def test_buzzers_blaster_server_lists_tools(host):
 async def test_world_server_lists_and_reads(host):
     async with Client(build_world_server(lambda: host.world)) as w:
         assert {t.name for t in (await w.list_tools()).tools} == WORLD_READ_TOOLS
-        async with Client(build_buzzers_blaster_server(host)) as c:
+        async with Client(build_keystone_server(host)) as c:
             await call(c, "sim_load_scenario", {"scenario_id": "A3"})
             await call(c, "start_job")
             status = await call(c, "sim_advance", {"until_quiet": True})
@@ -95,7 +95,7 @@ async def test_world_server_lists_and_reads(host):
         mail = await call(w, "mail_search", {"party_id": "V-VOLTA"})
         assert [m["to_party"] for m in mail["messages"]] == ["V-VOLTA"]
         first = await call(w, "mail_read", {"message_id": mail["messages"][0]["id"]})
-        assert first["from_party"] == "BUZZERS_BLASTER"
+        assert first["from_party"] == "KEYSTONE"
         record = await call(w, "records_get", {"entity": "submittal", "id": "S-262300-01"})
         assert record["record"]["vendor_id"] == "V-VOLTA"
         rows = await call(
@@ -112,7 +112,7 @@ async def test_world_server_lists_and_reads(host):
 
 @pytest.mark.anyio
 async def test_mcp_flow_load_start_advance_approve(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         assert "A3" in (await call(c, "sim_list_scenarios"))["scenarios"]
         loaded = await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         assert loaded["scenario_id"] == "A3" and loaded["auto_approve"] is False
@@ -154,7 +154,7 @@ async def test_mcp_flow_load_start_advance_approve(host):
 
 @pytest.mark.anyio
 async def test_kill_and_restart_preserves_state(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         job_id = (await call(c, "start_job"))["job_id"]
         before = await call(c, "sim_advance", {"until_quiet": True})
@@ -177,7 +177,7 @@ async def test_kill_and_restart_preserves_state(host):
 
 @pytest.mark.anyio
 async def test_mcp_errors_are_tool_errors(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         no_scenario = await c.call_tool("sim_status", {})
         assert no_scenario.is_error
         assert "sim_load_scenario" in no_scenario.content[0].text
@@ -199,7 +199,7 @@ async def test_damaged_cassette_is_a_readable_tool_error(tmp_path):
     cassette.write_text('not json\n{"key": "k", "text": "x"}\n', encoding="utf-8")
     h = Host(fake_config(tmp_path), tmp_path / "runs", mode="replay", repo_root=REPO)
     try:
-        async with Client(build_buzzers_blaster_server(h)) as c:
+        async with Client(build_keystone_server(h)) as c:
             await call(c, "sim_load_scenario", {"scenario_id": "A3"})
             result = await c.call_tool("start_job", {})
             assert result.is_error
@@ -218,7 +218,7 @@ async def test_world_server_is_read_only_by_default(host):
 
 @pytest.mark.anyio
 async def test_sim_load_scenario_offers_no_auto_approve(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
         assert "auto_approve" not in tools["sim_load_scenario"].input_schema["properties"]
         loaded = await call(c, "sim_load_scenario", {"scenario_id": "A3"})
@@ -228,7 +228,7 @@ async def test_sim_load_scenario_offers_no_auto_approve(host):
 @pytest.mark.anyio
 async def test_auto_approve_host_runs_with_hours(host):
     host.load_scenario("A3", auto_approve=True)  # CLI/tests only, not an MCP option
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "start_job")
         status = await call(c, "sim_advance", {"hours": 2})
         assert status["sim_time"].startswith("2027-01-11T11:00")
@@ -272,7 +272,7 @@ async def run_to_done(c: Client, max_rounds: int = 30) -> tuple[dict, int]:
 @pytest.mark.anyio
 async def test_llm_outage_on_start_job_is_retried(host, monkeypatch):
     monkeypatch.setattr(fake_policy, "a3_fake_responder", flaky_responder({1}))
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         failed = await c.call_tool("start_job", {})
         assert failed.is_error and "LLMUnavailable" in failed.content[0].text
@@ -288,7 +288,7 @@ async def test_llm_outage_on_start_job_is_retried(host, monkeypatch):
 async def test_llm_outage_during_sim_advance_is_retried(host, monkeypatch):
     # calls 1-2 are the first wake's plan + decide; call 4 falls inside a later advance
     monkeypatch.setattr(fake_policy, "a3_fake_responder", flaky_responder({4}))
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         await call(c, "start_job")
         final, errors = await run_to_done(c)
@@ -323,7 +323,7 @@ def test_host_replay_never_calls_the_model(tmp_path, monkeypatch):
 
 @pytest.mark.anyio
 async def test_override_scope_tool_lets_a_refused_job_plan(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "C-pay-invoice"})
         job_id = (await call(c, "start_job"))["job_id"]
         job = await call(c, "job_status", {"job_id": job_id})
@@ -347,7 +347,7 @@ async def test_override_scope_tool_lets_a_refused_job_plan(host):
 
 @pytest.mark.anyio
 async def test_override_scope_on_in_scope_job_is_a_tool_error(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         job_id = (await call(c, "start_job"))["job_id"]
         result = await c.call_tool("override_scope", {"job_id": job_id, "note": "x"})
@@ -359,7 +359,7 @@ async def test_override_scope_on_in_scope_job_is_a_tool_error(host):
 
 @pytest.mark.anyio
 async def test_sim_inject_vendor_reply_is_observed_and_applied(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         job_id = (await call(c, "start_job"))["job_id"]
         out = await call(
@@ -382,7 +382,7 @@ async def test_sim_inject_vendor_reply_is_observed_and_applied(host):
 
 @pytest.mark.anyio
 async def test_sim_inject_refuses_unknown_party_as_a_tool_error(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         await call(c, "start_job")
         bad = await c.call_tool(
@@ -404,7 +404,7 @@ async def test_sim_inject_in_replay_mode_is_a_readable_replay_miss(tmp_path):
         recorder.close()
     h = Host(fake_config(tmp_path), tmp_path / "runs", mode="replay", repo_root=REPO)
     try:
-        async with Client(build_buzzers_blaster_server(h)) as c:
+        async with Client(build_keystone_server(h)) as c:
             await call(c, "sim_load_scenario", {"scenario_id": "A3"})
             await call(c, "start_job")  # in the cassette
             await call(
@@ -442,7 +442,7 @@ def run_auto(host: Host, scenario: str) -> None:
 
 @pytest.mark.anyio
 async def test_explain_sent_chase_shows_evidence_confidence_policy_and_lifecycle(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         pending = await first_chases_sent(c)
         volta = next(a for a in pending if a["target"]["party_id"] == "V-VOLTA")
         out = await call(c, "explain", {"ref": volta["approval_id"]})
@@ -494,7 +494,7 @@ async def test_card_hash_is_deterministic(tmp_path):
 
 @pytest.mark.anyio
 async def test_explain_unknown_refs_are_tool_errors(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await first_chases_sent(c)
         for ref in ("D-99999", "E-99999", "AP-nope", "not-a-ref", "deadbeef00", "abc", "D-1"):
             result = await c.call_tool("explain", {"ref": ref})
@@ -505,7 +505,7 @@ async def test_explain_unknown_refs_are_tool_errors(host):
 
 @pytest.mark.anyio
 async def test_refused_job_pay_invoice(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "C-pay-invoice"})
         await call(c, "start_job")
         [refusal] = (await call(c, "list_refusals"))["refusals"]
@@ -521,7 +521,7 @@ async def test_refused_job_pay_invoice(host):
 
 @pytest.mark.anyio
 async def test_stale_approval_is_explained_and_listed(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         await call(c, "start_job")
         pending = (await call(c, "list_approvals"))["approvals"]
@@ -583,7 +583,7 @@ ONE_PER_VENDOR = {
 @pytest.mark.anyio
 async def test_set_and_confirm_policy_enforced_and_block_explained(host):
     host.load_scenario("A3", auto_approve=True)
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         draft = await call(c, "set_policy", {"rule": ONE_PER_VENDOR})
         assert draft["id"] == "POL-H-001" and draft["status"] == "draft"
         assert draft["source"] == "human" and draft["rule"]["id"] == "POL-H-001"
@@ -616,7 +616,7 @@ async def test_set_and_confirm_policy_enforced_and_block_explained(host):
 @pytest.mark.anyio
 async def test_draft_policy_not_enforced_until_confirmed(host):
     host.load_scenario("A3", auto_approve=True)
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "set_policy", {"rule": ONE_PER_VENDOR})
         await call(c, "start_job")
         await call(c, "sim_advance", {})
@@ -627,7 +627,7 @@ async def test_draft_policy_not_enforced_until_confirmed(host):
 
 @pytest.mark.anyio
 async def test_bad_policies_are_tool_errors(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         for rule in (
             {"kind": "rate_limit", "text": "x", "n": 0, "window_days": 1},
@@ -643,7 +643,7 @@ async def test_bad_policies_are_tool_errors(host):
 
 @pytest.mark.anyio
 async def test_read_only_hints(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
     for name in ("explain", "list_refusals", "list_policies"):
         assert tools[name].annotations.read_only_hint is True
@@ -655,7 +655,7 @@ async def test_read_only_hints(host):
 
 @pytest.mark.anyio
 async def test_explain_flags_a_record_changed_since_the_decision(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         pending = await first_chases_sent(c)
         volta = next(a for a in pending if a["target"]["party_id"] == "V-VOLTA")
         before = await call(c, "explain", {"ref": volta["approval_id"]})
@@ -703,8 +703,8 @@ def test_engine_step_related_escalations_are_scoped(host):
     assert [e["reason"] for e in related] == ["fraud_guard:bank_change"]
     # an unrelated escalation about the same party citing the same message, raised later,
     # is not linked
-    from buzzers_blaster.runtime.decisions import Escalation, EvidenceRef
-    from buzzers_blaster.runtime.ledger import EventKind
+    from keystone_agent.runtime.decisions import Escalation, EvidenceRef
+    from keystone_agent.runtime.ledger import EventKind
 
     msg = next(e["id"] for e in action["evidence"] if e["kind"] == "message")
     esc = Escalation(about="V-VOLTA", question="q", confidence=1.0, reason="price_change",
@@ -718,7 +718,7 @@ def test_engine_step_related_escalations_are_scoped(host):
 
 @pytest.mark.anyio
 async def test_set_policy_validation_and_reject(host):
-    async with Client(build_buzzers_blaster_server(host)) as c:
+    async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         bad = [
             {**ONE_PER_VENDOR, "text": "  "},
@@ -774,7 +774,7 @@ REASONS = {
     "auto_reply:away": "not_applied",
     "auto_reply:no_delegate_on_file": "not_applied",
     "price_change": "not_applied",
-    "effect_failed": None,  # the world refused, not Buzzers Blaster
+    "effect_failed": None,  # the world refused, not Keystone
     "gate:out_of_scope_action": "forbidden_action",
     "gate:engine_owned_field": "gate_block",
     "gate:fraud_withheld": "fraud",
@@ -794,15 +794,15 @@ REASONS = {
 
 @pytest.mark.parametrize(("reason", "category"), sorted(REASONS.items()))
 def test_refusal_category_of_every_reason(reason, category):
-    from buzzers_blaster.runtime.explain import refusal_category
+    from keystone_agent.runtime.explain import refusal_category
 
     assert refusal_category(reason) == category
 
 
 def test_every_engine_reason_literal_is_classified():
-    import buzzers_blaster.runtime.engine as engine_mod
-    import buzzers_blaster.runtime.gate as gate_mod
-    import buzzers_blaster.runtime.provenance as prov_mod
+    import keystone_agent.runtime.engine as engine_mod
+    import keystone_agent.runtime.gate as gate_mod
+    import keystone_agent.runtime.provenance as prov_mod
 
     src = Path(engine_mod.__file__).read_text(encoding="utf-8")
     literals = set(re.findall(r'reason\s*=\s*"([^"{]+)"', src))
@@ -821,7 +821,7 @@ def test_every_engine_reason_literal_is_classified():
     )
     assert missing == [], missing
     # deliberately excluded reasons are named in explain.py, with why
-    from buzzers_blaster.runtime.explain import EXCLUDED_REASONS, refusal_category
+    from keystone_agent.runtime.explain import EXCLUDED_REASONS, refusal_category
 
     assert {r for r, c in REASONS.items() if c is None} - {"reviewer_silent"} <= set(
         EXCLUDED_REASONS

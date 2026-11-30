@@ -15,10 +15,10 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from buzzers_blaster.harness.runner import run_scenario
-from buzzers_blaster.harness.scenario import load_scenario
-from buzzers_blaster.llm.gateway import FakeProvider, Gateway
-from buzzers_blaster.testing.fake_policy import a3_fake_responder
+from keystone_agent.harness.runner import run_scenario
+from keystone_agent.harness.scenario import load_scenario
+from keystone_agent.llm.gateway import FakeProvider, Gateway
+from keystone_agent.testing.fake_policy import a3_fake_responder
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "bench" / "prompts"

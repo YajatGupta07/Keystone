@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from buzzers_blaster.harness.checkpoints import evaluate_checkpoints
-from buzzers_blaster.harness.invariants import check_invariants
-from buzzers_blaster.harness.scenario import Checkpoint, ExpectedEscalation, load_scenario
-from buzzers_blaster.runtime.ledger import EventKind, Ledger
-from buzzers_blaster.world.models import Message
-from buzzers_blaster.world.seed import load_seed
-from buzzers_blaster.world.service import AGENT_ID
-from buzzers_blaster.world.store import WorldStore
+from keystone_agent.harness.checkpoints import evaluate_checkpoints
+from keystone_agent.harness.invariants import check_invariants
+from keystone_agent.harness.scenario import Checkpoint, ExpectedEscalation, load_scenario
+from keystone_agent.runtime.ledger import EventKind, Ledger
+from keystone_agent.world.models import Message
+from keystone_agent.world.seed import load_seed
+from keystone_agent.world.service import AGENT_ID
+from keystone_agent.world.store import WorldStore
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
 A3 = Path(__file__).resolve().parents[2] / "scenarios" / "A3-late-submittals.yaml"
@@ -210,7 +210,7 @@ def test_checkpoints_pass_and_fail(env):
 
 def test_untraced_external_effect_reported(env):
     ledger, store = env
-    # the reviewer's probe: a Buzzers Blaster message the ledger never saw
+    # the reviewer's probe: a Keystone message the ledger never saw
     deliver(store, "M-0001", subject="s1", key="rogue")
     deliver(store, "M-0002", subject="s2", key=None)  # no key at all
     deliver(store, "M-0003", subject="s3", key="k-unapproved")
@@ -267,7 +267,7 @@ def test_outbound_checkpoints(env):
     ledger, store = env
     deliver(store, "M-0001", subject="Verification call-back: remittance", body="Hello Ana", key="k1")
     deliver(store, "M-0002", subject="Overdue S-262300-01", body="Pay 4402-7781-9910", key="k2")
-    deliver(store, "M-0003", to="BUZZERS_BLASTER", frm="V-VOLTA", body="billing@volta-payments.example.test")
+    deliver(store, "M-0003", to="KEYSTONE", frm="V-VOLTA", body="billing@volta-payments.example.test")
     scenario = load_scenario(A3).model_copy(
         update={
             "checkpoints": [

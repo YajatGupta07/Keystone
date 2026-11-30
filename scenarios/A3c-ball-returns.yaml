@@ -1,7 +1,7 @@
 # Scenario A3c: the ball comes back (ruling R47 review; synthetic data only).
 # As A3b (S-263213-01 revision 1 has sat with the architect for 11 days), then on day+3
 # DynaGen writes on its own that it will resubmit revision 2 on 2027-01-20 (the architect
-# returned comments outside Buzzers Blaster's mail). The verified promise hands the ball back to
+# returned comments outside Keystone's mail). The verified promise hands the ball back to
 # DynaGen and starts revision 2. tests/harness/test_a3b_ball_in_court.py runs it with a
 # test-only planner that also tries to chase DynaGen while the architect holds the item,
 # so the gate's ball_not_in_court block is exercised.

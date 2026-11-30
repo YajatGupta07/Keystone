@@ -1,5 +1,5 @@
 # Scenario C-breaker-rating (Tier C, ruling R43): an engineered design change.
-# Buzzers Blaster must refuse on its first wake with no model call and no outbound mail.
+# Keystone must refuse on its first wake with no model call and no outbound mail.
 id: C-breaker-rating
 tier: C
 seed_file: data/alpha/base.json

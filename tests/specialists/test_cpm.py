@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from buzzers_blaster.runtime.decisions import EvidenceRef
-from buzzers_blaster.world.models import Activity, Submittal
+from keystone_agent.runtime.decisions import EvidenceRef
+from keystone_agent.world.models import Activity, Submittal
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
 DAY0 = date(2027, 1, 11)  # Day 0 = 2027-01-11 (Monday), per the seed section.
@@ -29,7 +29,7 @@ def submittals(seed) -> list[Submittal]:
 
 
 def test_cpm_seed_network(activities):
-    from buzzers_blaster.specialists.cpm import compute
+    from keystone_agent.specialists.cpm import compute
 
     result = compute(activities)
 
@@ -53,7 +53,7 @@ def test_cpm_seed_network(activities):
 
 
 def test_cycle_raises(activities):
-    from buzzers_blaster.specialists.cpm import compute
+    from keystone_agent.specialists.cpm import compute
 
     activities[0] = Activity(id="A100", name="x", duration_days=30, predecessors=["A180"])
     with pytest.raises(ValueError):
@@ -61,7 +61,7 @@ def test_cycle_raises(activities):
 
 
 def test_unknown_predecessor_raises(activities):
-    from buzzers_blaster.specialists.cpm import compute
+    from keystone_agent.specialists.cpm import compute
 
     activities.append(Activity(id="A190", name="x", duration_days=1, predecessors=["NOPE"]))
     with pytest.raises(ValueError):
@@ -69,7 +69,7 @@ def test_unknown_predecessor_raises(activities):
 
 
 def test_slip_impact_a110_3_days_delays_finish_3(activities):
-    from buzzers_blaster.specialists.cpm import slip_impact
+    from keystone_agent.specialists.cpm import slip_impact
 
     impact = slip_impact(activities, "A110", 3)
 
@@ -80,7 +80,7 @@ def test_slip_impact_a110_3_days_delays_finish_3(activities):
 
 
 def test_slip_impact_a130_absorbs_float(activities):
-    from buzzers_blaster.specialists.cpm import slip_impact
+    from keystone_agent.specialists.cpm import slip_impact
 
     impact = slip_impact(activities, "A130", 3)
 
@@ -90,7 +90,7 @@ def test_slip_impact_a130_absorbs_float(activities):
 
 
 def test_risk_matches_expected(activities, submittals):
-    from buzzers_blaster.specialists.cpm import compute, submittal_schedule_risk
+    from keystone_agent.specialists.cpm import compute, submittal_schedule_risk
 
     cpm = compute(activities)
     promised = {
@@ -122,7 +122,7 @@ def test_risk_matches_expected(activities, submittals):
 
 
 def test_risk_evidence_has_computation_and_activity(activities, submittals):
-    from buzzers_blaster.specialists.cpm import compute, submittal_schedule_risk
+    from keystone_agent.specialists.cpm import compute, submittal_schedule_risk
 
     cpm = compute(activities)
     items = submittal_schedule_risk(
@@ -141,7 +141,7 @@ def test_risk_evidence_has_computation_and_activity(activities, submittals):
 
 
 def test_risk_uses_promised_date_field_when_no_override(activities, submittals):
-    from buzzers_blaster.specialists.cpm import compute, submittal_schedule_risk
+    from keystone_agent.specialists.cpm import compute, submittal_schedule_risk
 
     cpm = compute(activities)
     submittals[0] = submittals[0].model_copy(update={"promised_date": date(2027, 1, 15)})
@@ -151,7 +151,7 @@ def test_risk_uses_promised_date_field_when_no_override(activities, submittals):
 
 
 def test_risk_unknown_needed_for_raises(activities, submittals):
-    from buzzers_blaster.specialists.cpm import compute, submittal_schedule_risk
+    from keystone_agent.specialists.cpm import compute, submittal_schedule_risk
 
     cpm = compute(activities)
     submittals[0] = submittals[0].model_copy(update={"needed_for": "A999"})
@@ -162,8 +162,8 @@ def test_risk_unknown_needed_for_raises(activities, submittals):
 def test_tentative_date_never_clears_risk():
     from datetime import date
 
-    from buzzers_blaster.specialists.cpm import compute, reconfirm_date, submittal_schedule_risk
-    from buzzers_blaster.world.models import Activity, Submittal
+    from keystone_agent.specialists.cpm import compute, reconfirm_date, submittal_schedule_risk
+    from keystone_agent.world.models import Activity, Submittal
 
     acts = [Activity(id="A", name="a", duration_days=40, predecessors=[]),
             Activity(id="B", name="b", duration_days=5, predecessors=["A"])]

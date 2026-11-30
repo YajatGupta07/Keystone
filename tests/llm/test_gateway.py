@@ -5,9 +5,9 @@ import httpx
 import pytest
 from pydantic import BaseModel
 
-from buzzers_blaster.config import Price, ProviderConfig
-from buzzers_blaster.llm.cassette import Cassette
-from buzzers_blaster.llm.gateway import (
+from keystone_agent.config import Price, ProviderConfig
+from keystone_agent.llm.cassette import Cassette
+from keystone_agent.llm.gateway import (
     FakeProvider,
     Gateway,
     LLMOutputInvalid,
@@ -435,16 +435,16 @@ def _groq_400_then_ok():
 
 
 def test_call_record_counts_repairs_and_provider_errors(monkeypatch):
-    monkeypatch.delenv("BUZZERS_BLASTER_LLM_DEBUG_DIR", raising=False)
+    monkeypatch.delenv("KEYSTONE_LLM_DEBUG_DIR", raising=False)
     out, rec = _groq_400_then_ok().complete_json("decide", MSGS, Out)
     assert out.n == 3 and rec.repairs == 1 and rec.provider_errors == ["json_validate_failed"]
 
 
 def test_debug_file_only_when_env_set_and_never_has_the_key(monkeypatch, tmp_path):
-    monkeypatch.delenv("BUZZERS_BLASTER_LLM_DEBUG_DIR", raising=False)
+    monkeypatch.delenv("KEYSTONE_LLM_DEBUG_DIR", raising=False)
     _groq_400_then_ok().complete_json("decide", MSGS, Out)
     assert not list(tmp_path.iterdir())
-    monkeypatch.setenv("BUZZERS_BLASTER_LLM_DEBUG_DIR", str(tmp_path))
+    monkeypatch.setenv("KEYSTONE_LLM_DEBUG_DIR", str(tmp_path))
     _groq_400_then_ok().complete_json("decide", MSGS, Out)
     text = (tmp_path / "llm_debug.jsonl").read_text(encoding="utf-8")
     line = json.loads(text.splitlines()[0])

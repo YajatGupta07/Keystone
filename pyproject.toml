@@ -1,5 +1,5 @@
 [project]
-name = "buzzers-blaster"
+name = "keystone-agent"
 version = "0.1.0"
 description = "Durable procurement agent for construction subcontract buying"
 readme = "README.md"
@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.scripts]
-buzzers-blaster = "buzzers_blaster.cli:app"
+keystone = "keystone_agent.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]

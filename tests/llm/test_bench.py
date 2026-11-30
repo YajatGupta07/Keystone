@@ -2,9 +2,9 @@ import json
 import shutil
 from pathlib import Path
 
-from buzzers_blaster.llm.bench import bench_models, load_cases
-from buzzers_blaster.llm.gateway import FakeProvider
-from buzzers_blaster.testing.fake_policy import a3_fake_responder
+from keystone_agent.llm.bench import bench_models, load_cases
+from keystone_agent.llm.gateway import FakeProvider
+from keystone_agent.testing.fake_policy import a3_fake_responder
 
 REPO = Path(__file__).resolve().parents[2]
 ALL_IDS = ["S-262300-01", "S-262413-01", "S-263213-01"]
@@ -108,7 +108,7 @@ def test_unverified_date_is_dropped(tmp_path):
 
 
 def test_one_row_per_model_and_provider_errors_are_counted(tmp_path):
-    from buzzers_blaster.llm.gateway import LLMUnavailable
+    from keystone_agent.llm.gateway import LLMUnavailable
 
     def down(messages):
         raise LLMUnavailable("down")

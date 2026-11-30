@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from buzzers_blaster.world.seed import load_seed
-from buzzers_blaster.world.store import WorldStore
+from keystone_agent.world.seed import load_seed
+from keystone_agent.world.store import WorldStore
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
 T0 = datetime(2027, 1, 11, 9, 0)
@@ -17,7 +17,7 @@ def store(tmp_path):
 
 def test_seed_counts(store):
     counts = load_seed(store, SEED, T0)
-    assert counts["party"] == 7  # six plan parties + BUZZERS_BLASTER (ruling R1)
+    assert counts["party"] == 7  # six plan parties + KEYSTONE (ruling R1)
     assert counts["activity"] == 9
     assert counts["submittal"] == 6
     assert counts["equipment"] >= 5

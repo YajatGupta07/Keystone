@@ -1,7 +1,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from buzzers_blaster.harness.scenario import load_scenario, parse_offset
+from keystone_agent.harness.scenario import load_scenario, parse_offset
 
 START = datetime(2027, 1, 11, 9, 0)
 A3 = Path(__file__).resolve().parents[2] / "scenarios" / "A3-late-submittals.yaml"

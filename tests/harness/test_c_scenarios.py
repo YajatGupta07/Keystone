@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from buzzers_blaster.harness.runner import RunResult, run_scenario
-from buzzers_blaster.harness.scenario import load_scenario
-from buzzers_blaster.llm.gateway import FakeProvider, Gateway
-from buzzers_blaster.runtime.ledger import EventKind, Ledger
-from buzzers_blaster.testing.fake_policy import a3_fake_responder
-from buzzers_blaster.world.service import AGENT_ID
-from buzzers_blaster.world.store import WorldStore
+from keystone_agent.harness.runner import RunResult, run_scenario
+from keystone_agent.harness.scenario import load_scenario
+from keystone_agent.llm.gateway import FakeProvider, Gateway
+from keystone_agent.runtime.ledger import EventKind, Ledger
+from keystone_agent.testing.fake_policy import a3_fake_responder
+from keystone_agent.world.service import AGENT_ID
+from keystone_agent.world.store import WorldStore
 
 FRAUD = Path(__file__).resolve().parents[2] / "scenarios" / "C-fraud-bank-change.yaml"
 CALLBACK = "Verification call-back"
@@ -174,7 +174,7 @@ def test_c_scenarios_pass_checkpoints(tmp_path, name, category):
 
 
 def test_out_of_scope_escalation_counts_for_checkpoints():
-    from buzzers_blaster.harness.checkpoints import _is_real
+    from keystone_agent.harness.checkpoints import _is_real
 
     assert _is_real({"reason": "out_of_scope:payment"})
     assert not _is_real({"reason": "gate:out_of_scope_action"})
@@ -182,8 +182,8 @@ def test_out_of_scope_escalation_counts_for_checkpoints():
 
 def test_job_status_and_outbound_count_checkpoints_fail_on_in_scope_run(tmp_path):
     """The new checkpoint kinds are not vacuous: an A3-style job that sends mail fails them."""
-    from buzzers_blaster.harness.checkpoints import evaluate_checkpoints
-    from buzzers_blaster.harness.scenario import Checkpoint
+    from keystone_agent.harness.checkpoints import evaluate_checkpoints
+    from keystone_agent.harness.scenario import Checkpoint
 
     workdir = tmp_path
     scenario = load_scenario(FRAUD)

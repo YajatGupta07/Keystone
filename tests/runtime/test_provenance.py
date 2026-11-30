@@ -5,19 +5,19 @@ from pathlib import Path
 
 import pytest
 
-from buzzers_blaster.harness.clock import VirtualClock
-from buzzers_blaster.runtime.decisions import Action, EvidenceRef
-from buzzers_blaster.runtime.provenance import (
+from keystone_agent.harness.clock import VirtualClock
+from keystone_agent.runtime.decisions import Action, EvidenceRef
+from keystone_agent.runtime.provenance import (
     bank_change_signals,
     check_tier2_provenance,
     instruction_signals,
     sensitive_tokens,
     trusted_corpus,
 )
-from buzzers_blaster.testing.fake_policy import _chase
-from buzzers_blaster.world.seed import load_seed
-from buzzers_blaster.world.service import WorldService
-from buzzers_blaster.world.store import WorldStore
+from keystone_agent.testing.fake_policy import _chase
+from keystone_agent.world.seed import load_seed
+from keystone_agent.world.service import WorldService
+from keystone_agent.world.store import WorldStore
 
 SEED = Path(__file__).resolve().parents[2] / "data" / "alpha" / "base.json"
 T0 = datetime(2027, 1, 11, 9, 0)
@@ -82,7 +82,7 @@ def test_sensitive_tokens_classes():
 def test_sensitive_tokens_ignore_normal_chase_prose():
     text = (
         "Hello, switchgear SWGR-2A (480V 4000A, spec 26 23 00) for Hall 2 is 10 days late. "
-        "Please reply by 11:00 on Thursday with 2 dates. Regards, Buzzers Blaster (synthetic)"
+        "Please reply by 11:00 on Thursday with 2 dates. Regards, Keystone (synthetic)"
     )
     assert sensitive_tokens(text, IDS) == set()
 
@@ -196,7 +196,7 @@ def test_obfuscated_account_numbers_blocked(world, body):
 
 
 def test_empty_normalised_token_fails_closed(world):
-    from buzzers_blaster.runtime.provenance import _trusted
+    from keystone_agent.runtime.provenance import _trusted
 
     assert not _trusted("", {("bank", "")}, "anything", "123")
 
@@ -224,7 +224,7 @@ def test_contact_like_keys_matched_by_substring(world, key):
 
 
 def test_normal_action_keys_are_not_contact_keys(world):
-    from buzzers_blaster.runtime.provenance import _contact_key
+    from keystone_agent.runtime.provenance import _contact_key
 
     for key in ("subject", "body", "about", "party_id", "entity", "id", "patch", "notes",
                 "text", "thread_id"):
@@ -344,7 +344,7 @@ def test_bank_change_signal_span_is_only_the_keyword():
 
 # ---- R46: price changes and automatic replies ----------------------------------------
 
-from buzzers_blaster.runtime.provenance import (
+from keystone_agent.runtime.provenance import (
     auto_reply_signals,
     contains_amount,
     emails_in,
