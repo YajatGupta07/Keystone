@@ -3016,3 +3016,30 @@ def test_follow_up_wake_follows_the_active_spacing_and_skips_weekends(tmp_path):
         env.clock.now(),
     )
     assert env.engine.next_wake_at(job) == datetime(2027, 1, 18, 11, 0)
+
+
+def test_silent_reviewer_is_escalated_after_one_nudge(tmp_path):
+    """R57: an internal reviewer gets one nudge, then the PM hears about it."""
+    env = Env(tmp_path, planner(wait_only))
+    job = env.engine.start_job(GOAL)
+    sid = "S-263353-01"
+    env.store.append(
+        "entity_patch",
+        {"entity": "submittal", "id": sid, "patch": {"ball_in_court": "ARCH"}},
+        env.clock.now(),
+    )
+    env.world.mail_send("ARCH", f"Nudge {sid}", "Review?", None, "k-1", about=[sid])
+    due = add_business_days(T0, 2)
+    env.clock.advance_to(due)
+    env.engine.wake(job, "timer")
+    [esc] = [e for e in env.engine.state(job).escalations if e.reason == "reviewer_silent"]
+    assert esc.about == sid
+
+
+def test_vendor_is_not_silent_after_one_chase(tmp_path):
+    env = Env(tmp_path, planner(wait_only))
+    job = env.engine.start_job(GOAL)
+    env.world.mail_send("V-STEADY", "Chase", "Date?", None, "k-1", about=["S-263353-01"])
+    env.clock.advance_to(add_business_days(T0, 2))
+    env.engine.wake(job, "timer")
+    assert not any(e.reason == "vendor_silent" for e in env.engine.state(job).escalations)

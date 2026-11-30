@@ -1024,14 +1024,17 @@ class Engine:
         ]
 
     def _silent_items(self) -> list[tuple[str, str, str, datetime]]:
-        """R53: (submittal, holder, reason, due) for every open submittal whose holder got 2
-        or more chases and has not written since the last one; due = that chase + 2
+        """R53/R57: (submittal, holder, reason, due) for every open submittal whose holder got
+        2 or more chases (1 for a reviewer, who is not the vendor) and has not written since
+        the last one; due = that chase + 2
         business days. Read from the store directly, so a tool fault never hides one.
         Escalating a silent party is the engine's job, not a prompt rule the model may skip
         (first live run of A3b: the model kept waiting past the scenario's end)."""
         out = []
         for sid, holder, vendor, chases, last_in in self._open_holders():
-            need = 2
+            # R57: an internal reviewer is escalated after one unanswered nudge, a vendor
+            # only after two chases
+            need = 2 if holder == vendor else 1
             if len(chases) < need or (last_in is not None and last_in > max(chases)):
                 continue
             reason = "vendor_silent" if holder == vendor else "reviewer_silent"
@@ -1100,7 +1103,7 @@ class Engine:
                 ctx,
                 Escalation(
                     about=sid,
-                    question=f"{holder} has not answered 2 chases about {sid} (the last one "
+                    question=f"{holder} has not answered our chase about {sid} (the last one "
                     "2 business days ago); call them, ask someone else, or accept the delay?",
                     options=["call", "ask someone else", "accept the delay"],
                     evidence=[EvidenceRef(kind="record", id=sid)],
