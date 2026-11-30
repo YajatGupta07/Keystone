@@ -400,3 +400,49 @@ def test_other_http_400_says_why():
     )
     with pytest.raises(LLMUnavailable, match="HTTP 400: context_length_exceeded too long"):
         p.complete([{"role": "user", "content": "x"}], {}, 0)
+
+
+def _groq_400_then_ok():
+    bad = {
+        "error": {
+            "code": "json_validate_failed",
+            "message": "Failed to validate JSON",
+            "failed_generation": '{"n": "oops"}',
+        }
+    }
+    replies = [
+        httpx.Response(400, json=bad),
+        httpx.Response(200, json={"choices": [{"message": {"content": '{"n": 3}'}}]}),
+    ]
+    p = OpenAICompatProvider(
+        "http://x.test/v1",
+        "m",
+        "sk-secret-key",
+        transport=httpx.MockTransport(lambda r: replies.pop(0)),
+    )
+    return Gateway(p, "live", None, {})
+
+
+def test_call_record_counts_repairs_and_provider_errors(monkeypatch):
+    monkeypatch.delenv("KEYSTONE_LLM_DEBUG_DIR", raising=False)
+    out, rec = _groq_400_then_ok().complete_json("decide", MSGS, Out)
+    assert out.n == 3 and rec.repairs == 1 and rec.provider_errors == ["json_validate_failed"]
+
+
+def test_debug_file_only_when_env_set_and_never_has_the_key(monkeypatch, tmp_path):
+    monkeypatch.delenv("KEYSTONE_LLM_DEBUG_DIR", raising=False)
+    _groq_400_then_ok().complete_json("decide", MSGS, Out)
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setenv("KEYSTONE_LLM_DEBUG_DIR", str(tmp_path))
+    _groq_400_then_ok().complete_json("decide", MSGS, Out)
+    text = (tmp_path / "llm_debug.jsonl").read_text(encoding="utf-8")
+    line = json.loads(text.splitlines()[0])
+    assert line["provider_error"] == "json_validate_failed"
+    assert line["failed_generation"] == '{"n": "oops"}' and line["errors"]
+    assert "sk-secret-key" not in text and "Bearer" not in text
+
+
+def test_clean_call_has_zero_repairs():
+    prov = Scripted('{"n": 1}')
+    _, rec = Gateway(prov, "live", None, {}).complete_json("t", MSGS, Out)
+    assert rec.repairs == 0 and rec.provider_errors == []

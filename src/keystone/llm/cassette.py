@@ -12,6 +12,7 @@ class RawCompletion:
     text: str
     input_tokens: int | None
     output_tokens: int | None
+    provider_error: str | None = None  # metadata only, never part of the cassette key
 
 
 class CassetteCorrupt(Exception):

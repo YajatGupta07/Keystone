@@ -3,12 +3,14 @@
 Forces schema-valid JSON (repairing at most twice), and records/replays calls via cassettes.
 """
 
+import json
 import math
 import os
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal, Protocol, TypeVar
 
 import httpx
@@ -138,7 +140,7 @@ class OpenAICompatProvider:
             if not resp.is_success:
                 failed = _failed_generation(resp)
                 if failed is not None:  # the repair loop validates it and asks again
-                    return RawCompletion(failed, None, None)
+                    return RawCompletion(failed, None, None, _provider_error(resp).get("code"))
                 raise LLMUnavailable(
                     f"provider returned HTTP {resp.status_code}{_error_detail(resp)}"
                 )
@@ -226,6 +228,8 @@ class CallRecord:
     latency_ms: float
     cost_usd: float | None
     cassette_hit: bool
+    repairs: int = 0
+    provider_errors: list[str] = field(default_factory=list)
 
 
 _THINK = re.compile(r"^<think>.*?</think>", re.DOTALL)
@@ -239,6 +243,19 @@ def _clean(text: str) -> str:
     if m:
         text = m.group(1).strip()
     return text
+
+
+def _debug_log(rc: RawCompletion, errors: str) -> None:
+    """Append one rejected attempt to $KEYSTONE_LLM_DEBUG_DIR/llm_debug.jsonl (off by default).
+    Holds the model text, validation errors and provider code; never keys or headers."""
+    d = os.environ.get("KEYSTONE_LLM_DEBUG_DIR")
+    if not d:
+        return
+    row = {"failed_generation": rc.text, "errors": errors, "provider_error": rc.provider_error}
+    path = Path(d)
+    path.mkdir(parents=True, exist_ok=True)
+    with (path / "llm_debug.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
 
 
 def _sum(values: list[int | None]) -> int | None:
@@ -324,6 +341,7 @@ class Gateway:
                 errors = "; ".join(
                     f"{'.'.join(map(str, d['loc'])) or '<root>'}: {d['msg']}" for d in e.errors()
                 )
+                _debug_log(rc, errors)
             else:
                 record = CallRecord(
                     role=role,
@@ -334,6 +352,8 @@ class Gateway:
                     latency_ms=sum(latencies),
                     cost_usd=None if any(c is None for c in costs) else sum(costs),  # type: ignore[arg-type]
                     cassette_hit=all(hits),
+                    repairs=len(completions) - 1,
+                    provider_errors=[c.provider_error for c in completions if c.provider_error],
                 )
                 return parsed, record
             convo = convo + [
