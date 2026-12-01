@@ -19,7 +19,7 @@ Everything runs inside **Project Alpha**, a synthetic data-center project world.
 vendor, person and address in it is fictional (`@example.test`).
 
 > **Status (2026-11-29): Phase 0+1 (the durable core) and the Phase 2 trust layer are done.**
-> One job family (late submittals) works end to end, with 939 automated tests. The trust
+> One job family (late submittals) works end to end, with 1045 automated tests. The trust
 > layer adds a report claim checker, computed confidence, provenance and taint checks on
 > every external action, a bank-change fraud guard, out-of-scope refusals, site policy rules
 > (`rate_limit`, `require_before`), an approval freshness guard, ball-in-court-aware chasing, commitment-strength grading, a judge event injector
@@ -39,7 +39,7 @@ pinned Python 3.12 for you.
 ```bash
 git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
 uv sync
-uv run pytest -q -W error        # 939 passed
+uv run pytest -q -W error        # 1045 passed
 uv run keystone --help
 ```
 
@@ -224,6 +224,79 @@ Keystone also runs jobs it was never built for (ruling R68), with no planner cal
 | "Find deliveries that clash with crane slots" | `C-unsupported-crane.yaml` | Refuses once with `unsupported_job`; sends nothing |
 | A switchgear factory test fails | `H1-fat-cascade.yaml` | One verified vendor email starts a cascade (below); a later "re-test passed" releases shipping with no second alert |
 
+## Seen jobs, unseen jobs, and the conductor
+
+Keystone sorts every goal into one of three kinds. The code that sorts it is `route_job` in
+`runtime/jobspec.py`. Playbooks are data files in `playbooks/*.yaml`.
+
+- **Seen jobs are playbooks.** A playbook is a YAML file: an id, some verbs and nouns, and a list
+  of steps. Rules pick it with **no model call**. A goal matches when it has one of the verbs AND
+  one of the nouns of exactly one playbook, and the party or record ids it names (for example
+  `PO-2601` or `V-POLAR`) match real items. "Get V-POLAR to acknowledge their purchase order" matches
+  `chase_confirm_po`. If two playbooks fit, or the goal has a negation (don't, never, cancel,
+  stop, without, unless), the rules step aside and the compile call decides. The model then picks
+  from a menu of playbooks, or says `unsupported`.
+- **Unseen jobs are composed.** If no playbook fits but the job can be done with the whitelisted
+  specialists (`find_vendors`, `compare_bids`, `spec_check`, `report`, `chase`, `collect_doc`),
+  the model proposes a short plan. **Code validates it** (the steps are on the whitelist, at most
+  6, the package and spec exist, selectors match real items, `report` is the last step). A
+  **human approves the plan once** (a Tier-2 `approve_plan` intent, shown with each step's tier
+  and the records it will touch). Nothing runs before that. When the job finishes, the plan is
+  **learned**: saved as a playbook (`playbook_learned` event plus a YAML file in the run's
+  `playbooks/learned/` folder). The same wording next time runs by rule, with no model call and
+  no second approval.
+- **The conductor (1.2): `procure_package`.** A goal such as *"Get the 480 V switchgear package for
+  Project Alpha ordered by 2027-03-15 within budget"* runs in code, with no planner call:
+  `find_vendors` -> `compare_bids` -> `spec_check` -> `reconcile` -> a Tier-2 order email
+  -> `watch_delivery`. Every step is logged as a `specialist_call`. Prices come only from the quote
+  documents, and each total is computed from the quote lines. The order email goes through the
+  same gate and outbox as every other email, so a human approves it and it is sent once.
+
+**Disagreement checks** (`reconcile`, in `runtime/procure.py`). Each is an escalation that cites
+both sides. The order is never drafted from a bid that fails.
+
+| Reason | Meaning |
+|---|---|
+| `disagreement:cheapest_noncompliant` | The cheapest bid fails the spec (an unstated value counts as a fail). The order is drafted for the cheapest compliant bid. The PM's approval is the pick. |
+| `disagreement:price_mismatch` | A quote's stated total, or a line total, is not quantity x unit price. The quote is excluded. |
+| `disagreement:vendor_quotes_conflict` | One vendor sent two quotes that differ on total or short-circuit rating. The vendor is excluded. |
+| `quote_unverified:<doc>` | The quote could not be parsed and checked against its own text. It is excluded. |
+| `over_budget` | The best compliant bid is above the spec's budget. No order is drafted. |
+| `order_late` | Today is after the spec's need-by date. No order is drafted. |
+| `no_compliant_bid` | Nothing usable is left. |
+
+A separate invariant, `duplicate_order:<package>`, fails a run that sends more than one order for a
+package.
+
+**Commands**
+
+```
+uv run keystone run C2-procure-switchgear --mode live --profile groq   # happy path
+uv run keystone run C2-procure-disagreement --mode live --profile groq # cheapest bid fails the spec
+uv run keystone run C2-over-budget --mode live --profile groq          # every bid is over budget
+uv run keystone run P-compose-unseen --mode live --profile groq        # unseen job: compose, approve, learn
+uv run keystone eval-routing --profile groq --k 2                      # score routing, writes docs/routing-eval.md
+```
+
+Add `--config <fake.toml>` instead of `--profile groq` to run offline with the test-only fake model.
+Over MCP: `list_playbooks`, `approve_plan` and `reject_plan` (the plan text shows in
+`list_approvals`); `explain("CAS-<seq>")` draws a conductor or composed run as a tree.
+`bench/goals.yaml` holds the goals for `eval-routing`. Goals decided in code must pass 100%.
+The eval makes one model call per goal that the rules do not decide.
+
+**Honest limits**
+- Rule routing is keywords. Some goals still route wrongly: the eval's trap goals show that
+  "Don't chase the late submittals" still goes to the submittal path (that regex runs first), and
+  "Chase V-VOLTA about PO-2601 and report where it stands" matches the report playbook and does
+  not chase. Rephrase such goals.
+- Quotes must follow one format (`<n>. <item> - qty N @ $X = $Y`, `Total:`, `Voltage:`,
+  `Short-circuit rating:`, `Delivery: N weeks`). A quote in another format is `unverified` and
+  excluded. An order is only drafted for a bid that states a total.
+- A learned playbook keeps the records it was approved with (its slots). Learning needs at least
+  3 content words in the goal, and `report` must be the last step.
+- The model is a free-tier model (Groq) and the fake model is for tests only. The routing eval
+  has not been run live yet, so there is no real-model accuracy number.
+
 ## Hard rules and where the code enforces them
 
 | Brief requirement | Enforced in |
@@ -273,9 +346,10 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 
 ## Known limitations
 
-- **Two job families.** Late-submittal chasing (A3) and tracked-item chasing (PO
-  acknowledgements, closeout documents; R68) and the failed-factory-test cascade (R69, one
-  fixed chain over one piece of equipment). The other OFCI phases are not built yet.
+- **A few job families.** Late-submittal chasing (A3), tracked-item chasing (PO
+  acknowledgements, closeout documents; R68), the failed-factory-test cascade (R69, one
+  fixed chain over one piece of equipment), the procurement conductor and composed jobs (R72, see
+  above). The other OFCI phases are not built yet.
 - **Goal routing is keywords.** `route_goal` is deterministic and cannot read negation or mixed
   goals: "do not chase submittals" still routes to the submittal path, and a goal that mixes
   submittals with purchase orders is a submittal job. A goal containing the word "fat" (any
@@ -299,5 +373,6 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 | `src/keystone_agent/harness/` | Virtual clock, scenarios, faults, the simulation loop, invariants, checkpoints, the judge event injector (`inject.py`) |
 | `src/keystone_agent/llm/` | Gateway, record/replay cassettes, model benchmark |
 | `src/keystone_agent/mcp/`, `host.py`, `cli.py` | The interfaces |
+| `playbooks/` | Playbooks as YAML (`learned/` holds saved ones); `bench/goals.yaml` is the routing eval's goal list |
 | `scenarios/` | Scenario files: `A3-late-submittals.yaml`, the 1.3 brief-coverage `B-*.yaml`, the Tier C trust scenarios `C-*.yaml` |
 | `docs/` | Design, research, plans, handoff, walkthroughs |

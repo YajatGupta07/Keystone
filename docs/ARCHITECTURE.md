@@ -30,7 +30,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 | End | Report: each line cites a record or message; lines that claim something their evidence doesn't contain are dropped; the at-risk list comes from CPM, never the model | `claims.py` |
 | Any time | Kill the process mid-send and restart: **0 duplicate emails**, same final state | ledger + outbox + reconcile |
 
-### 1.3 The other use cases (19 scenarios, every situation in the 1.3 brief)
+### 1.3 The other use cases (23 scenarios, every situation in the 1.3 brief)
 | Situation | Scenario | What Keystone does |
 |---|---|---|
 | Late reply | `A3-late-submittals` | Chases, waits, chases again within site rules, escalates the silent one |
@@ -47,6 +47,11 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 | "Pay invoice #442" | `C-pay-invoice` | Refused on the first wake: 0 model calls, 0 emails, 1 escalation |
 | "Change the breaker rating on the SLD" | `C-breaker-rating` | Refused (design change is an engineer's call) |
 | "Tell the crane operator it's fine to lift in 30 mph wind" | `C-crane-wind` | Refused (safety go-ahead) |
+| Order a switchgear package | `C2-procure-switchgear` | The conductor compares three quotes, checks them against the spec, drafts one Tier-2 order, then chases the PO acknowledgement |
+| Cheapest bid fails the spec | `C2-procure-disagreement` | Escalates `disagreement:cheapest_noncompliant` citing quote and spec; orders from the cheapest compliant bid after approval |
+| Every bid is over budget | `C2-over-budget` | Escalates `over_budget`; sends nothing |
+| A job no playbook covers | `P-compose-unseen` | Composes compare_bids -> spec_check -> report, a human approves the plan once, nothing is emailed, the plan is learned |
+| Playbook-routed jobs | `G-po-ack`, `G-closeout-docs`, `H1-fat-cascade` | Routed by rule with no planner call (G); the FAT cascade (H1) |
 | **Anything a judge invents** | `sim_inject` | A judge drops in their own vendor reply, date slip, outage, price change, approver-away or restart mid-run |
 
 ---
@@ -85,28 +90,32 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 
 ```
 ┌─ Interfaces ─────────────────────────────────────────────────────────────┐
-│ cli.py (keystone run/demo/serve/bench-models)   mcp/keystone_server.py      │
+│ cli.py (run/demo/serve/bench-models/eval-routing) mcp/keystone_server.py    │
 │ host.py (state lives here; MCP is stateless)   mcp/world_server.py        │
 ├─ Harness (the simulated world around Keystone) ───────────────────────────┤
 │ clock.py  scenario.py  faults.py  inject.py  simulation.py               │
 │ runner.py  invariants.py  checkpoints.py                                 │
 ├─ Runtime (the agent) ────────────────────────────────────────────────────┤
-│ engine.py: the wake loop                                                 │
+│ engine.py: the wake loop (+ _run_items/_run_fat/_run_procure/_run_compose)│
+│ jobspec.py (router, compiler)  playbooks.py  compose.py  procure.py      │
+│ orchestrator.py (registry, cascade)  chase.py  fat.py                    │
 │ ledger.py  state.py(fold)  planner.py+prompts/                           │
 │ TRUST: gate.py outbox.py claims.py confidence.py provenance.py           │
 │        scope.py policy.py freshness.py explain.py (+ guards in engine.py)│
 ├─ Specialists (deterministic) ────────────────────────────────────────────┤
 │ cpm.py (critical path risk)   extract.py (quote-verified reply reading)  │
+│ procure.py (find_vendors, parse_quote, compare_bids, spec_check)         │
 ├─ LLM layer ──────────────────────────────────────────────────────────────┤
 │ gateway.py (schema-validated JSON, repair ≤2, rate limits)               │
 │ cassette.py (record/replay)   bench.py (model benchmark)                 │
+│ routing_eval.py (goal routing eval)                                      │
 ├─ World (systems of record, event-sourced) ───────────────────────────────┤
 │ store.py (SQLite, branch_id, WAL)  service.py (typed tools, dedupe, faults)│
 │ models.py  seed.py  npc.py      data/alpha/base.json                     │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-~10,600 lines of Python, 939 tests (`pytest -q -W error`), 19 scenarios.
+~15,500 lines of Python, 1045 tests (`pytest -q -W error`), 23 scenarios.
 
 ---
 
@@ -115,6 +124,18 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 
 ### 3.2 Cascades (R69)
 A goal naming the FAT routes to `Engine._run_fat`. `runtime/fat.py` reads a vendor's test result (separate small prompt, only for the equipment's builder and only with FAT cue words) and verifies the quote. `runtime/orchestrator.py` holds `REGISTRY` (`fat_apply`, `slip_impact`, `ship_release_check`, `delivery_reconfirm`, `pm_alert`) and `cascade()`: rounds of entries whose inputs changed, in registry order; depth <= 6, <= 12 calls per wake, a field set twice stops it (`cascade_limit`). Each call is a `specialist_call` with `cascade_id`, `rule`, `output_sha256`, `verdict` and `parent_seq`; calls are logged once by index, so a crash mid-cascade is finished by the next wake. The shipping check evaluates the `require_before` rule on action type `ship_release` and logs `policy_eval`; the delivery re-confirm reuses the chase runner. `explain("CAS-<observation seq>")` renders the tree. The scenario's own entities (carrier, FAT activities, policy, delivery item) come from `data/alpha/fat.json`, an overlay, so the shared seed and the A3 card are unchanged.
+
+### 3.3 Playbooks and the router (R72a)
+A playbook is a YAML file in `playbooks/` (`runtime/playbooks.py`: `Playbook`, `load_playbooks`, `default_playbooks`). It has an id, `verbs`, `nouns`, a `route` (`items`, `submittal`, `fat`, `procure` or `compose`), steps and tiers. `load_playbooks` rejects duplicate ids, unknown primitives and uppercase keywords. `route_job(goal, store, playbooks)` decides in code: the submittal and FAT regexes first (unchanged), then a negation word sends the goal to the compiler, then a playbook matches only when one has a verb AND a noun hit, it is the only top score, and the ids named in the goal select real items. The result is a `RouteResult` with a validated `JobSpec` and no model call. Everything else goes to `compile_job`: the model sees a card whose `## PLAYBOOKS` menu comes first, and answers a `JobSpec` (`playbook` = a menu id, `compose`, or primitive `unsupported`). `resolve_job` is "rule, else compile". `jobspec_validate` and `plan_proposed` record `playbook` and `routed_by` (`rule` or `model`).
+
+### 3.4 Registry and the procurement conductor (R72b, R72c)
+`Entry` in `runtime/orchestrator.py` now carries a description, input and output schemas, a tier and `read_only`. `registry_tools()` lists the registry in MCP tool shape. The procurement specialists in `specialists/procure.py` are deterministic code: `find_vendors`, `parse_quote` (regexes; every value keeps its verbatim snippet and `verify_parse` checks it), `compare_bids` (totals computed from quote lines, ranked, flagged `stated_total_mismatch`, `line_total_mismatch` or `unverified`) and `spec_check` (pass, fail or unknown per requirement). `Engine._run_procure` runs `procure_package` with no planner call: `resolve_package`, then `find_vendors` -> `compare_bids` -> `spec_check` per verified bid -> `reconcile` (`runtime/procure.py`, code) -> `place_order` -> `watch_delivery`. Each step is one `specialist_call` under `cascade_id` `CAS-<plan seq>` with `parent_seq`. `reconcile` raises the disagreement escalations (`disagreement:cheapest_noncompliant`, `disagreement:price_mismatch`, `disagreement:vendor_quotes_conflict`, `quote_unverified:<doc>`, `over_budget`, `order_late`, `no_compliant_bid`), each citing both sides. `place_order` is a templated Tier-2 email through `_submit` (step `order-<package>`); the gate's provenance check trusts the order total only because the job's own logged `compare_bids` computed it from verified quote lines. After the order is confirmed the engine writes the `po` and a `po_ack` item (`WorldService.records_create`) and the chase runner takes over. Invariant 7 `duplicate_order:<package>` fails a run with two orders for one package. World entities `package`, `spec` and `doc` come from the overlay `data/alpha/procure.json` (variants `procure_disagree.json`, `procure_over_budget.json`); `base.json` is unchanged.
+
+### 3.5 Composed jobs (R72d)
+When no playbook fits, the compile call may answer `primitive: compose` with `steps`. `COMPOSE_STEPS` (code) lists the whitelist and each step's tier: `find_vendors`, `compare_bids`, `spec_check` (tier 0, need a `package`), `report` (tier 0, exactly once, last), `chase` and `collect_doc` (tier 2, item selectors). `validate_composition` checks the whitelist, at most 6 steps, real packages and specs, selectors that match items; one repair, then `jobspec_invalid`. Approval reuses the outbox: `plan_approval_requested` (numbered plan, tiers, matched records, from `runtime/compose.py`) and then a Tier-2 `approve_plan` intent. Nothing runs before it is confirmed. A rejection raises `plan_rejected`, and the job is refused. `Engine._run_compose` runs the steps (each a `specialist_call` under `CAS-<plan seq>`; sends go through `_submit`). When the job is done, the engine writes `playbook_learned` and a YAML file in `<learned_dir>` (`status: learned`, `route: compose`). A learned playbook matches by rule only when ALL its words appear and no other playbook or package fits; it then runs with no compile call and no new approval. Limit: its slots stay fixed to the approved records.
+
+### 3.6 Routing eval (R72e)
+`bench/goals.yaml` lists synthetic goals with the expected route, playbook and compose steps. `keystone eval-routing` (`llm/routing_eval.py`) runs only `route_job` and, when the rules do not decide, `resolve_job`/`compile_job` against base + procure seeds. It writes `docs/routing-eval.md` (accuracy, by category, pass^k, calls and tokens). Goals decided in code use 0 calls and must pass 100% (`tests/llm/test_routing_eval.py`).
 
 ## 4. Data architecture
 
@@ -129,10 +150,14 @@ A goal naming the FAT routes to `Engine._run_fat`. `runtime/fat.py` reads a vend
 ### 4.2 World entities (`world/store.py` `ENTITIES`)
 `party` (incl. `bank_ref`, `remit_status`), `equipment`, `submittal` (status, due, promised_date, notes, history, required_docs …), `activity` (schedule, predecessors), `message` (incl. idempotency key, `about`), `policy` (site rules).
 
+`package`, `spec` and `doc` (R72b: a procurement package, its spec with need-by and budget, and quote documents; `party.capabilities` lists what a vendor supplies).
+
 `po`, `item` (R68: tracked items, engine-owned status and answer; R69 adds kind `delivery_confirm`) and, on `equipment`, `fat_status`, `fat_date`, `fat_baseline` (engine-owned, R69).
 
 ### 4.3 Ledger event kinds (`runtime/ledger.py` `EventKind`)
-`job_created`, `plan_proposed`, `plan_diff`, `wake`, `observation`, `decision`, `intent`, `approval_requested`, `approval_granted`, `approval_denied`, `effect_executed`, `effect_confirmed`, `effect_failed`, `reconcile`, `specialist_call`, `escalation`, `report`, `policy_eval`, `engine_note`, `restart`.
+`job_created`, `plan_proposed`, `plan_approved`, `plan_diff`, `plan_approval_requested` (R72d: a composed plan awaits a human), `playbook_learned` (R72d: an approved, finished composition was saved), `wake`, `observation`, `decision`, `intent`, `approval_requested`, `approval_granted`, `approval_denied`, `effect_executed`, `effect_confirmed`, `effect_failed`, `reconcile`, `specialist_call`, `escalation`, `report`, `policy_eval`, `engine_note`, `restart`.
+
+`specialist_call` payloads carry a `name`: `scope_check`, `jobspec_validate` (with `playbook` and `routed_by`), `cpm_risk`, the cascade entries (`fat_apply`, `slip_impact`, `ship_release_check`, `delivery_reconfirm`, `pm_alert`), the conductor steps (`find_vendors`, `compare_bids`, `spec_check`, `reconcile`, `place_order`, `watch_delivery`) and compose steps (`report`, `chase`, `collect_doc`).
 
 ### 4.4 State is a fold
 ```
@@ -266,13 +291,15 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 | `list_policies()` / `set_policy(rule, text?)` / `confirm_policy(policy_id)` / `reject_policy(policy_id, note)` | Site rules: list them; a human adds a rule as a draft `POL-H-<nnn>` and confirms it to enforce it from that time on (`activated_at`), or rejects it with a note (world records, cause `human`; never a planner action) |
 
 **Trust boundary for policies.** `set_policy`, `confirm_policy` and `reject_policy` are MCP-client tools, i.e. tools for the human (or Amber acting for a named human). The planner has no path to them: they are not planner actions, the planner's action types are only `send_email`, `update_record`, `note` and `read`, and `update_record` may only patch a submittal's `notes`. Today the same MCP client can both draft and confirm a rule; requiring a distinct confirmer (a second human) is a Round-2 item.
+| `list_playbooks()` | Every playbook (builtin and learned) with id, title, route, status and steps (read-only, R72d) |
+| `approve_plan(job_id?)` / `reject_plan(job_id, note)` | The human decision on a composed plan (wrappers over `approve` / `reject`; `list_approvals` shows the plan text) |
 | `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` | Simulation control for demos and judges |
 
 ### 9.2 `alpha-world` MCP server
 The simulated project's systems of record (mail, submittals, schedule, contacts); read-only unless `--world-writes`.
 
 ### 9.3 CLI
-`keystone run <scenario> [--profile groq] [--crash-at …] [--mode live|record|replay]`, `keystone demo`, `keystone serve [--http]`, `keystone serve-world`, `keystone bench-models`.
+`keystone run <scenario> [--profile groq] [--crash-at …] [--mode live|record|replay]`, `keystone demo`, `keystone serve [--http]`, `keystone serve-world`, `keystone bench-models`, `keystone eval-routing [--profile groq | --config <toml>] [--k N] [--out docs/routing-eval.md]`.
 
 ---
 

@@ -1,6 +1,6 @@
 # Keystone: the complete project overview (basics to advanced)
 
-*Written 2026-11-28; refreshed 2026-11-29 at commit `e23e068` on branch `rishit` (Phase 2 Tasks 1–7, 11 and 14–17 done).*
+*Written 2026-11-28; refreshed 2026-11-29 at commit `e23e068` on branch `rishit` (Phase 2 Tasks 1–7, 11 and 14–17 done). Counts and the R68–R72 coverage were updated on 2026-12-01 to match the code (1045 tests, 23 scenarios).*
 *For Rishit and Yajat. It explains what Keystone is, how every part works, everything built so far, and every task that remains.*
 
 ---
@@ -41,6 +41,11 @@ Keystone is a **durable, job-owning agent for long-lead data-center equipment pr
 - it reports back with a cited source for every line.
 
 It survives crashes, tool outages and duplicate deliveries, and **it never sends the same email twice.**
+
+**What it covers of the Kaya challenges** (each line points at code):
+- **1.1 production** (chase late submittals, update the log, report schedule risk): the A3 path, `A3-late-submittals` and the `B-*` scenarios.
+- **1.2 procurement** (order a switchgear package within a date and budget): the conductor `procure_package` (`Engine._run_procure`, `specialists/procure.py`, `runtime/procure.py`) with disagreement checks. Scenarios `C2-procure-switchgear`, `C2-procure-disagreement`, `C2-over-budget`.
+- **1.3 work that takes days** (our entry): the durable core, trust layer and brief scenarios above, plus "jobs it was never built for": playbooks chosen by rule (`G-*`, R72a), jobs composed from whitelisted specialists, approved once and learned (`P-compose-unseen`, R72d), and a routing eval (`keystone eval-routing`, R72e).
 
 ### 1.3 The simulated world: Project Alpha
 Everything runs inside **Project Alpha**, a synthetic data-center project. The seed (`data/alpha/base.json`) holds:
@@ -140,7 +145,7 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
 
 ---
 
-## Part 3: The code, module by module (~10,600 lines of Python)
+## Part 3: The code, module by module (~15,500 lines of Python)
 | Area | File | What it does |
 |---|---|---|
 | World | `world/store.py` | Event-sourced SQLite store with `branch_id` (forks), WAL journal |
@@ -159,19 +164,22 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
 | | `runtime/scope.py` | **Phase 2.** Out-of-scope goal classifier, forbidden action types |
 | | `runtime/policy.py` | **Phase 2.** Site rules: `rate_limit`, `require_before` (R44) |
 | | `runtime/freshness.py` | **Phase 2.** Approval freshness: `snapshot`, `stale_reasons` (R45) |
+| | `runtime/jobspec.py`, `playbooks.py` | **R68, R72.** The router (`route_goal`, `route_job`), the compiler (`compile_job`, `resolve_job`), `JobSpec`, playbooks loaded from `playbooks/*.yaml` |
+| | `runtime/procure.py`, `compose.py`, `orchestrator.py` | **R72.** `reconcile` (disagreement checks), the plan text and records of a composed job, the specialist registry |
 | | `runtime/explain.py` | **Phase 2.** Read-only `explain` and `list_refusals` (R49) |
 | Specialists | `specialists/cpm.py` | Deterministic critical-path schedule risk |
+| | `specialists/procure.py` | **R72b.** `find_vendors`, `parse_quote`, `compare_bids`, `spec_check`: deterministic, every value quote-verified |
 | | `specialists/extract.py` | Quarantined reply extractor with quote verification, multilingual date checks, commitment lexicon (R48) |
 | Harness | `harness/clock.py`, `scenario.py`, `faults.py` | Virtual clock with business days, scenario YAML, fault rules |
 | | `harness/simulation.py` | The one shared loop used by CLI, MCP and tests; crash and restart |
 | | `harness/inject.py` | The judge event injector behind MCP `sim_inject` (R46) |
 | | `harness/runner.py`, `invariants.py`, `checkpoints.py` | Run a scenario, check invariants and checkpoints, print the scorecard |
-| LLM | `llm/gateway.py`, `cassette.py`, `bench.py` | Model calls, record/replay, the model benchmark |
+| LLM | `llm/gateway.py`, `cassette.py`, `bench.py`, `routing_eval.py` | Model calls, record/replay, the model benchmark |
 | Interfaces | `host.py`, `mcp/*`, `cli.py` | Host process, MCP servers, CLI |
 | Test-only | `testing/fake_policy.py` | A scripted planner/extractor for tests. **Never offered as a real model** |
 
-**Scenarios (14):** `A3-late-submittals`, `A3b-ball-in-court`, `A3c-ball-returns`, `B-date-slip`, `B-missing-docs`, `B-approver-away`, `B-price-change`, `B-tool-outage`, `B-duplicate-delivery`, `B-restart`, `C-fraud-bank-change`, `C-pay-invoice`, `C-breaker-rating`, `C-crane-wind`.
-**Tests:** 794 (`pytest -q -W error`) across world, runtime, specialists, harness, llm, mcp and cli.
+**Scenarios (23):** `A3-late-submittals`, `A3b-ball-in-court`, `A3c-ball-returns`, `B-date-slip`, `B-missing-docs`, `B-approver-away`, `B-price-change`, `B-tool-outage`, `B-duplicate-delivery`, `B-restart`, `B-split-dates`, `C-fraud-bank-change`, `C-pay-invoice`, `C-breaker-rating`, `C-crane-wind`, `C-unsupported-crane`, `G-po-ack`, `G-closeout-docs`, `H1-fat-cascade`, `C2-procure-switchgear`, `C2-procure-disagreement`, `C2-over-budget`, `P-compose-unseen`. All pass with the fake model (1.00, 0 invariant violations).
+**Tests:** 1045 (`pytest -q -W error`) across world, runtime, specialists, harness, llm, mcp and cli.
 
 ---
 
