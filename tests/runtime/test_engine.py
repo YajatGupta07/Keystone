@@ -3158,3 +3158,113 @@ def test_incomplete_done_is_raised_again_for_a_different_gap(tmp_path):
     reasons = [e.reason for e in env.engine.state(job).escalations
                if e.reason.startswith("incomplete_done:")]
     assert len(reasons) == 2 and reasons[0] != reasons[1]
+
+
+# ---- R71: the engine owns the follow-up chase ---------------------------------------
+
+_SID = "S-263353-01"
+_THU = datetime(2027, 1, 14, 11, 0)
+
+
+def _to_vendor(env):
+    return [m for m in env.outbound() if m.to_party == "V-STEADY" and _SID in (m.about or [])]
+
+
+def test_engine_sends_the_due_follow_up_when_the_model_skips_it(tmp_path):
+    """R71 (live A3): a model that returns no actions at the follow-up wake still gets
+    chase 2 sent, so the R53 silence clock runs from it and the escalation is on time."""
+    env, job = _chased_once(tmp_path)
+    env.clock.advance_to(_THU)
+    res = env.engine.wake(job, "timer")
+    for aid in res.awaiting:
+        env.engine.approve(aid)
+    sent = _to_vendor(env)
+    assert len(sent) == 2
+    assert sent[1].subject == f"Follow-up: submittal {_SID}"
+    assert "request number 2" in sent[1].body and "(synthetic)" in sent[1].body
+    # a re-wake and a crash-style replay add nothing
+    env.engine.wake(job, "timer")
+    assert len(_to_vendor(env)) == 2
+    due = add_business_days(_THU, 2)
+    assert due == datetime(2027, 1, 18, 11, 0)
+    env.clock.advance_to(due)
+    env.engine.wake(job, "timer")
+    [esc] = [e for e in env.engine.state(job).escalations if e.reason.startswith("vendor_silent")]
+    assert esc.about == _SID
+
+
+def test_no_engine_follow_up_after_a_reply(tmp_path):
+    env, job = _chased_once(tmp_path)
+    env.clock.advance_to(T0 + timedelta(hours=3))
+    env.deliver("V-STEADY", "On it.")
+    env.engine.wake(job, "inbound")
+    env.clock.advance_to(_THU)
+    env.engine.wake(job, "timer")
+    assert len(_to_vendor(env)) == 1
+    assert not env.engine.state(job).intents or all(
+        "follow-up" not in r.action.step_id for r in env.engine.state(job).intents.values()
+    )
+
+
+def test_no_engine_follow_up_past_the_cap(tmp_path):
+    env, job = _chased_once(tmp_path)
+    env.world.mail_send("V-STEADY", "Chase 2", "Date?", None, "k-2", about=[_SID])
+    env.clock.advance_to(_THU + timedelta(days=5))
+    env.engine.wake(job, "timer")
+    assert len(_to_vendor(env)) == 2
+    assert not any("follow-up" in r.action.step_id for r in env.engine.state(job).intents.values())
+
+
+def test_no_engine_follow_up_when_the_model_already_chased(tmp_path):
+    state = {"on": False}
+
+    def maybe_chase(card):
+        if not state["on"]:
+            return _far_wait(card)
+        return {
+            "actions": [
+                {
+                    "type": "send_email",
+                    "step_id": f"chase-{_SID}-2",
+                    "target": {"party_id": "V-STEADY"},
+                    "args": {
+                        "subject": f"Late submittal {_SID}",
+                        "body": f"Please send a date for {_SID}.",
+                        "about": [_SID],
+                    },
+                    "evidence": [{"kind": "record", "id": _SID}],
+                    "confidence": 0.9,
+                    "rationale": "chase 2",
+                }
+            ],
+            "waits": [],
+        }
+
+    env = Env(tmp_path, planner(maybe_chase), extractor({}))
+    job = env.engine.start_job(GOAL)
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    env.world.mail_send("V-STEADY", f"Chase {_SID}", "Date?", None, "k-1", about=[_SID])
+    env.engine.wake(job, "start")
+    state["on"] = True
+    env.clock.advance_to(_THU)
+    env.engine.wake(job, "timer")
+    steps = [r.action.step_id for r in env.engine.state(job).intents.values()]
+    assert not any(s.startswith("follow-up-") for s in steps)
+
+
+@pytest.mark.parametrize("where", ["before_execute", "after_execute"])
+def test_crash_during_engine_follow_up_sends_it_once(tmp_path, where):
+    env, job = _chased_once(tmp_path)
+    env.clock.advance_to(_THU)
+    first, *_ = sorted(env.engine.wake(job, "timer").awaiting)
+    if where == "before_execute":
+        env.engine.outbox = CrashBeforeExecute(env.ledger, env.world)
+    else:
+        env.engine.outbox = Outbox(env.ledger, env.world, crash_once("after_execute:send_email"))
+    with pytest.raises(SimulatedCrash):
+        env.engine.approve(first)
+    engine, _ledger, world = restarted(env, tmp_path, planner(_far_wait))
+    engine.wake(job, "restart")
+    engine.wake(job, "timer")
+    to_vendor = [m for m in sent_by_keystone_agent(world) if m.to_party == "V-STEADY"]
+    assert len(to_vendor) == 2  # chase 1 plus exactly one follow-up

@@ -648,6 +648,7 @@ class Engine:
             self._escalate(ctx, self._normalize_about(esc))
         for action in decision.actions:
             self._submit_proposed(ctx, action)
+        self._follow_up_guard(ctx)
 
         # 8. the claim-checked report, only when truly done (R52: and only when every late
         #    item in scope is accounted for)
@@ -1829,6 +1830,60 @@ class Engine:
                 continue
             out.append(self._chase_due(last, spacing))
         return out
+
+    def _follow_up_guard(self, ctx: _Wake) -> None:
+        """R71: send the next vendor chase when the spacing rule allows it and the model did
+        not propose one (live A3: it skipped the due chase, so the R53 silence clock started
+        days late). A templated Tier-2 email through the same gate and outbox; reviewers are
+        R57's single nudge and are left alone."""
+        spacing, cap = self._cadence()
+        if spacing is None:
+            return
+        busy = _OPEN | {"failed", "rejected"}  # one request in flight (or refused) per holder
+        intents = self.state(ctx.job_id).intents
+        for sid, holder, vendor, chases, last_in in self._open_holders():
+            if (
+                holder != vendor
+                or not chases
+                or (cap is not None and len(chases) >= cap)
+                or (last_in is not None and last_in > max(chases))
+                or self._chase_due(max(chases), spacing) > ctx.now
+                or any(
+                    r.status in busy
+                    and r.action.type == "send_email"
+                    and r.action.target.get("party_id") == holder
+                    and sid in (r.action.args.get("about") or [])
+                    for r in intents.values()
+                )
+            ):
+                continue
+            try:
+                name = self.world.contacts_get(holder).name
+            except UnknownParty:
+                continue
+            n = len(chases) + 1
+            sub = self.world.records_get("submittal", sid)
+            body = (
+                f"Hello {name},\n\nThis is our request number {n}. Please send a resubmittal "
+                f"date for submittal {sid} (spec section {sub['spec_section']}).\n\n"
+                f"Regards,\nKeystone (synthetic)\n\nReference: {sid}"
+            )
+            self._submit(
+                ctx,
+                self._rekey_stale(
+                    ctx.job_id,
+                    Action(
+                        type="send_email",
+                        step_id=f"follow-up-{sid}-{n}",
+                        target={"party_id": holder},
+                        args={"subject": f"Follow-up: submittal {sid}", "body": body, "about": [sid]},
+                        evidence=[EvidenceRef(kind="record", id=sid)],
+                        confidence=1.0,
+                        rationale=f"R71: {holder} was chased {n - 1}x about {sid} and the "
+                        f"{spacing.window_days}-day spacing rule now allows request {n}",
+                    ),
+                ),
+            )
 
     def _cadence(self) -> tuple[RateLimit | None, int | None]:
         """(spacing rule, chase cap) from the active ``send_email`` per-item rate limits:
