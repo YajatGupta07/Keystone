@@ -1525,9 +1525,14 @@ class Engine:
         if order is not None and po is not None:
             doc_id = order.action.evidence[0].id  # the quote the order was placed on
             said = f", ship date {item['answer']}" if item.get("answer") else ""
+            by = next((e.payload.get("by") for e in self.ledger.events(job)
+                       if e.kind is EventKind.approval_granted
+                       and e.payload.get("approval_id") == order.approval_id), None)
+            who = ("the auto-approver (simulation)" if by == "auto"
+                   else f"{by} (human)" if by else "an unrecorded approver")
             lines.append({
                 "text": f"Order for {pkg_id} placed with {po['vendor_id']} on {doc_id} as {po['id']}, "
-                f"approved by a human; {item['id']} is {item['status']}{said}",
+                f"approved by {who}; {item['id']} is {item['status']}{said}",
                 "evidence": [{"kind": "human", "id": order.approval_id}, rec(po["id"]), rec(item["id"]), rec(doc_id)],
                 "confidence": 1.0,
             })

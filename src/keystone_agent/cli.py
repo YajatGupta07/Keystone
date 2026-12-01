@@ -209,6 +209,7 @@ def story(
         typer.echo(f"{e}; {HINT.format(scenario=scenario_id)}", err=True)
         raise typer.Exit(2) from None
     path = out if out is not None else run_dir / "story.html"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(page, encoding="utf-8")
     typer.echo(f"wrote {path}")
     if open_it:

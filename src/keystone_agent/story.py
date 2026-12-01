@@ -24,14 +24,18 @@ class RunMissing(FileNotFoundError):
 def _ro(path: Path) -> sqlite3.Connection:
     if not path.is_file():
         raise RunMissing(f"{path} not found")
-    return sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
 
 
 def load_run(run_dir: Path) -> dict:
     """Read ledger.db and world.db (read-only) into plain dicts."""
     run_dir = Path(run_dir)
     led = _ro(run_dir / "ledger.db")
-    wld = _ro(run_dir / "world.db")
+    try:
+        wld = _ro(run_dir / "world.db")
+    except RunMissing:
+        led.close()
+        raise
     try:
         events = [
             {"seq": s, "kind": k, "sim_time": t, "parent_seq": p, "payload": json.loads(pl)}
@@ -48,6 +52,8 @@ def load_run(run_dir: Path) -> dict:
         parties = {
             i: json.loads(d) for i, d in wld.execute("select id, data from entities where entity='party'")
         }
+    except (sqlite3.Error, ValueError) as err:
+        raise RunMissing(f"{run_dir} does not hold a readable ledger.db/world.db ({err})") from err
     finally:
         led.close()
         wld.close()
@@ -106,6 +112,13 @@ def _card(cls: str, seq: int, title: str, inner: str, tag: str = "") -> str:
 
 # ---------------------------------------------------------------- specialists
 
+def _money(x: object) -> str:
+    try:
+        return f"${float(x):,.2f}"  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return e(x)
+
+
 def _specialist(p: dict, parties: dict) -> tuple[str, str]:
     name, out = p.get("name", "?"), p.get("output") or {}
     if name == "scope_check":
@@ -122,26 +135,29 @@ def _specialist(p: dict, parties: dict) -> tuple[str, str]:
     if name == "compare_bids":
         rows = "".join(
             f"<tr><td>{e(b.get('rank'))}</td><td>{e(b.get('party_id'))}</td><td>{e(b.get('doc_id'))}</td>"
-            f"<td class=num>${b.get('computed_total', 0):,.2f}</td><td>{e(', '.join(b.get('flags') or []))}</td></tr>"
+            f"<td class=num>{_money(b.get('computed_total'))}</td>"
+            f"<td>{e(', '.join(map(str, b.get('flags') or [])))}</td></tr>"
             for b in out.get("bids") or []
         )
         return "bids ranked", f"<table><tr><th>rank<th>party<th>quote<th>total<th>flags</tr>{rows}</table>"
     if name == "spec_check":
-        rows = "".join(
-            f"<li class={'ok' if c.get('verdict') == 'pass' else 'no'}>"
-            f"{'&#10003;' if c.get('verdict') == 'pass' else '&#10007;'} <b>{e(c.get('requirement'))}</b> "
-            f"<span class=dim>spec {e(c.get('spec_value'))}</span> <q>{e(c.get('quote'))}</q></li>"
-            for c in out.get("checks") or []
-        )
-        return p.get("detail") or "checked", f"<ul class=ticks>{rows}</ul>"
+        checks = out.get("checks") or []
+        groups = checks.items() if isinstance(checks, dict) else [(out.get("doc_id") or p.get("key"), checks)]
+        html = ""
+        for doc, cs in groups:
+            rows = "".join(
+                f"<li class={'ok' if c.get('verdict') == 'pass' else 'no'}>"
+                f"{'&#10003;' if c.get('verdict') == 'pass' else '&#10007;'} <b>{e(c.get('requirement'))}</b> "
+                f"<span class=dim>spec {e(c.get('spec_value'))}</span> <q>{e(c.get('quote'))}</q></li>"
+                for c in cs or []
+            )
+            html += f"<p class=dim>{e(doc)}</p><ul class=ticks>{rows}</ul>"
+        return p.get("detail") or "checked", html
     if name == "reconcile":
         fs = out.get("findings") or []
         return f"chosen {out.get('chosen')}" + (f", {len(fs)} finding(s)" if fs else ""), ""
     if name == "place_order":
-        return (
-            f"order drafted: {out.get('doc_id')} from {out.get('vendor')}, ${out.get('total', 0):,.2f}",
-            "",
-        )
+        return f"order drafted: {out.get('doc_id')} from {out.get('vendor')}, {_money(out.get('total'))}", ""
     if name == "watch_delivery":
         return f"watching item {out.get('item')} for PO {out.get('po')}", ""
     return p.get("detail") or "", f"<pre>{_compact(out or p)}</pre>"
@@ -149,184 +165,242 @@ def _specialist(p: dict, parties: dict) -> tuple[str, str]:
 
 # ---------------------------------------------------------------- build cards
 
+def _status(s: dict) -> str:
+    """One line for an outbox entry, from its structured log."""
+    parts = []
+    for kind, text in s["log"]:
+        if kind == "fail":
+            n, reasons = text
+            parts.append(f"FAILED ×{n} ({', '.join(reasons)})")
+        else:
+            parts.append(text)
+    return f"<p class=status>{' &rarr; '.join(e(x) for x in parts)}</p>" if parts else ""
+
+
 def render_story(scenario: str, data: dict) -> str:
     events, msgs, parties = data["events"], data["messages"], data["parties"]
     steps: list[tuple[str, str]] = []  # (day, html)
     outbox: dict[str, dict] = {}  # intent key -> mutable card state
     approvals: dict[str, str] = {}  # approval_id -> key
-    pending_policy: dict[str, list] = {}
-    stats = {"sent": 0, "replies": 0, "esc": 0, "appr": 0, "restarts": 0, "llm": 0}
+    stats = {"sent": 0, "replies": 0, "esc": 0, "auto": 0, "human": 0, "restarts": 0, "llm": 0}
+    models: dict[str, None] = {}
     goal, first, last = "", None, None
 
     def day_of(ev: dict) -> str:
         return datetime.fromisoformat(ev["sim_time"]).strftime("%a %d %b %Y")
 
-    def hm(ev: dict) -> str:
-        return datetime.fromisoformat(ev["sim_time"]).strftime("%H:%M")
-
     def slot(key: str, ev: dict) -> dict:
-        if key not in outbox:  # an effect/approval before (or without) its intent: still shown
-            outbox[key] = {"ev": ev, "action": {}, "log": [], "policy": pending_policy.pop(key, []),
-                           "state": "", "idx": len(steps)}
+        if key not in outbox:  # an effect/approval/policy before (or without) its intent
+            outbox[key] = {"ev": ev, "action": {}, "log": [], "policy": [], "bad": False, "idx": len(steps)}
             steps.append((day_of(ev), ""))
         return outbox[key]
+
+    def band(seq: int) -> str:
+        return (f'<div class="band restart step"><span class=seq>#{seq}</span>'
+                "<span class=n>process restarted</span></div>")
 
     for ev in events:
         k, p, seq = ev["kind"], ev["payload"], ev["seq"]
         first = first or ev["sim_time"]
         last = ev["sim_time"]
-        stats["llm"] += len(p.get("llm") or []) if isinstance(p, dict) else 0
         day = day_of(ev)
-        if k in HIDDEN:
-            continue
-        if k == "job_created":
-            goal = p.get("goal", "")
-            steps.append((day, _card("plan", seq, "Goal", f"<p class=big>{e(goal)}</p>")))
-        elif k == "plan_proposed":
-            li = "".join(f"<li>{e(s.get('description'))}</li>" for s in (p.get("plan") or {}).get("steps", []))
-            steps.append((day, _card("plan", seq, "Plan", f"<ol>{li}</ol>")))
-        elif k == "wake":
-            steps.append((day, (f'<div class="wake step"><span class=seq>#{seq}</span>'
-                                f"woke: {e(p.get('reason'))} · {hm(ev)}</div>")))
-        elif k == "specialist_call":
-            title, inner = _specialist(p, parties)
-            tag = f"← step #{ev['parent_seq']}" if ev["parent_seq"] else ""
-            steps.append((day, _card("specialist", seq, p.get("name", "specialist"), f"<p>{e(title)}</p>{inner}", tag)))
-        elif k == "policy_eval":
-            key = p.get("key", "")
-            line = " · ".join(f"{v.get('rule_id')} {v.get('verdict')}" for v in p.get("verdicts", []))
-            if key in outbox:
-                outbox[key]["policy"].append(line)
-            else:
-                pending_policy.setdefault(key, []).append(line)
-        elif k == "intent":
-            key = p.get("key", f"seq{seq}")
-            s = slot(key, ev)
-            s["ev"], s["seq"], s["action"] = ev, seq, p.get("action", {})
-        elif k == "approval_requested":
-            s = slot(p.get("key", ""), ev)
-            approvals[p.get("approval_id", "")] = p.get("key", "")
-            s["log"].append("approval requested")
-            s["tier2"] = True
-        elif k in ("approval_granted", "approval_denied"):
-            s = slot(approvals.get(p.get("approval_id", ""), ""), ev)
-            if k == "approval_granted":
-                stats["appr"] += 1
-                s["log"].append(f"approved by {p.get('by')}")
-            else:
-                s["log"].append("DENIED")
-                s["state"] = "bad"
-        elif k == "effect_executed":
-            s = slot(p.get("key", ""), ev)
-            r = p.get("result") or {}
-            if r.get("duplicate"):
-                s["dup"] = True
-            if r.get("message_id"):
-                s["log"].append(f"sent {r['message_id']}")
-                s["msg"] = r["message_id"]
-                stats["sent"] += 1
-            elif r.get("applied"):
-                s["log"].append("applied")
-        elif k == "effect_confirmed":
-            slot(p.get("key", ""), ev)["log"].append("confirmed")
-        elif k == "effect_failed":
-            s = slot(p.get("key", ""), ev)
-            s["log"].append("FAILED: " + e(p.get("error") or p.get("reason") or ""))
-            s["state"] = "bad"
-        elif k == "restart":
-            stats["restarts"] += 1
-            steps.append((day, (f'<div class="band restart step"><span class=seq>#{seq}</span>'
-                                "process crashed &rarr; restarted <span class=n></span></div>")))
-        elif k == "reconcile":
-            n = len(p.get("confirmed") or [])
-            for i in range(len(steps) - 1, -1, -1):
-                if "band restart" in steps[i][1]:
-                    steps[i] = (steps[i][0], steps[i][1].replace(
-                        "<span class=n></span>", f"&rarr; reconciled {n} outbox entries"))
-                    break
-        elif k == "observation":
-            stats["replies"] += 1
-            facts = p.get("facts") or {}
-            mid = facts.get("message_id") or p.get("message_id")
-            m = msgs.get(mid, {})
-            quotes = [q.get("text", "") for q in facts.get("quotes", [])]
-            quotes += [a.get("quote") or "" for a in p.get("item_answers") or []]
-            rows = [(f, facts[f]) for f in ("intent", "commitment", "promised_date") if facts.get(f)]
-            rows += [(f"item {a.get('item_id')}", f"{a.get('value')} ({a.get('reason')})")
-                     for a in p.get("item_answers") or []]
-            conf = (p.get("confidence") or {}).get("value")
-            fields = "".join(f"<span class=chip><b>{e(a)}</b> {e(b)}</span>" for a, b in rows)
-            conf_s = f"<span class=chip>confidence {conf:.2f}</span>" if conf is not None else ""
-            body = _mark(m.get("body", ""), quotes) if m else "<i>(message not in world)</i>"
-            frm = m.get("from_party") or p.get("from_party")
-            steps.append((day, _card(
-                "reply", seq, "Incoming reply",
-                f"<p class=from>from {_who(parties, frm)} <span class=dim>{e(mid)}</span></p>"
-                f"<p class=subj>{e(m.get('subject'))}</p><blockquote>{body}</blockquote>"
-                f"<div class=chips>{fields}{conf_s}</div>")))
-        elif k == "decision":
-            d = p.get("decision") or {}
-            waits = [f"waiting until {w.get('until', '')[:16].replace('T', ' ')}: {w.get('what', '')}"
-                     for w in d.get("waits") or []]
-            if d.get("done"):
-                waits.append("job done")
-            if waits:
-                steps.append((day, _card("decision", seq, "Decision", "".join(f"<p>{e(w)}</p>" for w in waits))))
-        elif k == "escalation":
-            stats["esc"] += 1
-            x = p.get("escalation") or {}
-            dis = str(x.get("reason", "")).startswith("disagreement")
-            opts = "".join(f"<span class=chip>{e(o)}</span>" for o in x.get("options") or [])
-            steps.append((day, _card(
-                "escalation" + (" disagree" if dis else ""), seq,
-                "Disagreement: needs a human" if dis else "Escalation: needs a human",
-                f"<p class=big>{e(x.get('question'))}</p><p class=dim>about {e(x.get('about'))} · "
-                f"confidence {e(x.get('confidence'))}</p>{_chips(x.get('evidence'))}"
-                f"<div class=chips>{opts}</div>")))
-        elif k == "report":
-            r = p.get("report") or {}
-            lines = "".join(
-                f"<li>{e(ln.get('text'))}{_chips(ln.get('evidence'))}</li>" for ln in r.get("lines", []))
-            risk = f"<p class=no>at risk: {e(', '.join(r.get('at_risk') or []))}</p>" if r.get("at_risk") else ""
-            dropped = p.get("claims_dropped") or []
-            drop = f"<p class=dim>claims dropped (no evidence): {_compact(dropped)}</p>" if dropped else ""
-            steps.append((day, _card("report", seq, "Final report", f"<ul class=lines>{lines}</ul>{risk}{drop}")))
-        else:  # plan_approved, memory_write, anything new: never crash
-            steps.append((day, _card("generic", seq, k, f"<pre>{_compact(p)}</pre>")))
+        try:
+            if isinstance(p, dict):
+                for c in p.get("llm") or []:
+                    stats["llm"] += 1
+                    if c.get("model"):
+                        models[str(c["model"])] = None
+            if k == "engine_note":
+                if p.get("wake_error"):
+                    steps.append((day, _card("bad", seq, "Run stopped",
+                                             f"<p class=big>run stopped: {e(p['wake_error'])}</p>")))
+            elif k == "job_created":
+                goal = p.get("goal", "")
+                steps.append((day, _card("plan", seq, "Goal", f"<p class=big>{e(goal)}</p>")))
+            elif k == "plan_proposed":
+                li = "".join(f"<li>{e(s.get('description'))}</li>" for s in (p.get("plan") or {}).get("steps", []))
+                steps.append((day, _card("plan", seq, "Plan", f"<ol>{li}</ol>")))
+            elif k == "wake":
+                steps.append((day, (f'<div class="wake step"><span class=seq>#{seq}</span>'
+                                    f"woke: {e(p.get('reason'))} · "
+                                    f"{datetime.fromisoformat(ev['sim_time']):%H:%M}</div>")))
+            elif k == "specialist_call":
+                title, inner = _specialist(p, parties)
+                tag = f"← step #{ev['parent_seq']}" if ev["parent_seq"] else ""
+                steps.append((day, _card("specialist", seq, p.get("name", "specialist"),
+                                         f"<p>{e(title)}</p>{inner}", tag)))
+            elif k == "policy_eval":
+                s = slot(p.get("key", ""), ev)
+                s["policy"] += [v for v in p.get("verdicts") or []]
+                s["seq"] = s.get("seq", seq)
+            elif k == "intent":
+                s = slot(p.get("key", f"seq{seq}"), ev)
+                s["ev"], s["seq"], s["action"] = ev, seq, p.get("action", {})
+            elif k == "approval_requested":
+                s = slot(p.get("key", ""), ev)
+                approvals[p.get("approval_id", "")] = p.get("key", "")
+                s["log"].append(("t", "approval requested"))
+                s["tier2"] = True
+            elif k in ("approval_granted", "approval_denied"):
+                s = slot(approvals.get(p.get("approval_id", ""), ""), ev)
+                if k == "approval_granted":
+                    by = p.get("by")
+                    stats["auto" if by == "auto" else "human"] += 1
+                    s["by"] = by
+                    s["log"].append(("t", "auto-approved (simulation)" if by == "auto" else f"approved by {by}"))
+                else:
+                    s["log"].append(("t", "DENIED"))
+                    s["bad"] = True
+            elif k == "effect_executed":
+                s = slot(p.get("key", ""), ev)
+                r = p.get("result") or {}
+                mid = r.get("message_id")
+                s["bad"] = False
+                if r.get("duplicate"):
+                    s["dup"] = True
+                    s["msg"] = s.get("msg") or mid
+                    s["log"].append(("t", f"already sent {mid or s.get('msg')}, not resent"))
+                elif mid:
+                    if s["log"] and s["log"][-1][0] == "fail":
+                        s["log"].append(("t", "retried"))
+                    s["log"].append(("t", f"sent {mid}"))
+                    s["msg"] = mid
+                    stats["sent"] += 1
+                elif r.get("applied"):
+                    s["log"].append(("t", "applied"))
+            elif k == "effect_confirmed":
+                s = slot(p.get("key", ""), ev)
+                s["bad"] = False
+                s["log"].append(("t", "confirmed"))
+            elif k == "effect_failed":
+                s = slot(p.get("key", ""), ev)
+                why = str(p.get("error") or p.get("reason") or "error")
+                s["bad"] = True
+                if s["log"] and s["log"][-1][0] == "fail":
+                    n, reasons = s["log"][-1][1]
+                    s["log"][-1] = ("fail", (n + 1, reasons if why in reasons else [*reasons, why]))
+                else:
+                    s["log"].append(("fail", (1, [why])))
+            elif k == "restart":
+                stats["restarts"] += 1
+                steps.append((day, band(seq)))
+            elif k == "reconcile":
+                done = [outbox[key] for key in p.get("confirmed") or [] if key in outbox]
+                for s in done:
+                    s["recovered"] = True
+                names = [f"reconciled {s['msg']}: already delivered, not resent" for s in done if s.get("msg")]
+                other = len(p.get("confirmed") or []) - len(names)
+                if other:
+                    names.append(f"reconciled {other} other outbox entr{'y' if other == 1 else 'ies'}: "
+                                 "already applied, not repeated")
+                for i in range(len(steps) - 1, -1, -1):
+                    if "band restart" in steps[i][1]:
+                        steps[i] = (steps[i][0], steps[i][1].replace(
+                            "process restarted", "process crashed &rarr; restarted &rarr; " + e("; ".join(names)), 1))
+                        break
+            elif k == "observation":
+                stats["replies"] += 1
+                facts = p.get("facts") or {}
+                mid = facts.get("message_id") or p.get("message_id")
+                m = msgs.get(mid, {})
+                quotes = [q.get("text", "") for q in facts.get("quotes", [])]
+                quotes += [a.get("quote") or "" for a in p.get("item_answers") or []]
+                rows = [(f, facts[f]) for f in ("intent", "commitment", "promised_date") if facts.get(f)]
+                rows += [(f"item {a.get('item_id')}", f"{a.get('value')} ({a.get('reason')})")
+                         for a in p.get("item_answers") or []]
+                conf = (p.get("confidence") or {}).get("value")
+                fields = "".join(f"<span class=chip><b>{e(a)}</b> {e(b)}</span>" for a, b in rows)
+                conf_s = f"<span class=chip>confidence {e(conf)}</span>" if conf is not None else ""
+                body = _mark(m.get("body", ""), quotes) if m else "<i>(message not in world)</i>"
+                frm = m.get("from_party") or p.get("from_party")
+                steps.append((day, _card(
+                    "reply", seq, "Incoming reply",
+                    f"<p class=from>from {_who(parties, frm)} <span class=dim>{e(mid)}</span></p>"
+                    f"<p class=subj>{e(m.get('subject'))}</p><blockquote>{body}</blockquote>"
+                    f"<div class=chips>{fields}{conf_s}</div>")))
+            elif k == "decision":
+                d = p.get("decision") or {}
+                waits = [f"waiting until {str(w.get('until', ''))[:16].replace('T', ' ')}: {w.get('what', '')}"
+                         for w in d.get("waits") or []]
+                if d.get("done"):
+                    waits.append("job done")
+                if waits:
+                    steps.append((day, _card("decision", seq, "Decision",
+                                             "".join(f"<p>{e(w)}</p>" for w in waits))))
+            elif k == "escalation":
+                stats["esc"] += 1
+                x = p.get("escalation") or {}
+                dis = str(x.get("reason", "")).startswith("disagreement")
+                opts = "".join(f"<span class=chip>{e(o)}</span>" for o in x.get("options") or [])
+                steps.append((day, _card(
+                    "escalation" + (" disagree" if dis else ""), seq,
+                    "Disagreement: needs a human" if dis else "Escalation: needs a human",
+                    f"<p class=big>{e(x.get('question'))}</p><p class=dim>about {e(x.get('about'))} · "
+                    f"confidence {e(x.get('confidence'))}</p>{_chips(x.get('evidence'))}"
+                    f"<div class=chips>{opts}</div>")))
+            elif k == "report":
+                r = p.get("report") or {}
+                lines = "".join(
+                    f"<li>{e(ln.get('text'))}{_chips(ln.get('evidence'))}</li>" for ln in r.get("lines", []))
+                risk = (f"<p class=no>at risk: {e(', '.join(r.get('at_risk') or []))}</p>"
+                        if r.get("at_risk") else "")
+                dropped = p.get("claims_dropped") or []
+                drop = f"<p class=dim>claims dropped (no evidence): {_compact(dropped)}</p>" if dropped else ""
+                steps.append((day, _card("report", seq, "Final report",
+                                         f"<ul class=lines>{lines}</ul>{risk}{drop}")))
+            else:  # plan_approved, memory_write, anything new: never crash
+                steps.append((day, _card("generic", seq, k, f"<pre>{_compact(p)}</pre>")))
+        except (TypeError, AttributeError, ValueError, KeyError):
+            steps.append((day, _card("generic", seq, f"{k} (unrendered)", f"<pre>{_compact(p)}</pre>")))
 
-    for key, s in outbox.items():
+    for s in outbox.values():
         ev, a = s["ev"], s["action"]
         args = a.get("args") or {}
-        pol = "".join(f"<p class=policy>policy: {e(x)}</p>" for x in s["policy"])
-        log = " &rarr; ".join(e(x) for x in s["log"])
-        status = f"<p class=status>{log}</p>"
-        dup = "<span class='badge dup'>duplicate suppressed (exactly-once)</span>" if s.get("dup") else ""
         seq = s.get("seq", ev["seq"])
-        if "patch" in args:
-            tgt = a.get("target") or {}
-            ch = "".join(f"<li><b>{e(f)}</b> &rarr; {e(v)}</li>" for f, v in args["patch"].items())
-            html = _card("record" + (" bad" if s["state"] else ""), seq,
-                         f"{tgt.get('id', 'record')} updated",
-                         f"<ul>{ch}</ul>{_chips(a.get('evidence'))}{pol}{status}{dup}")
-        elif a.get("type") in (None, "send_email") and ("body" in args or s.get("msg")):
-            m = msgs.get(s.get("msg"), {})
-            to = (a.get("target") or {}).get("party_id") or m.get("to_party")
-            tier = "Tier 2 · human approval" if s.get("tier2") else "Tier 1"
-            html = _card(
-                "email" + (" bad" if s["state"] else ""), seq, "Outgoing email",
-                f"<p class=from>to {_who(parties, to)}</p>"
-                f"<p class=subj>{e(args.get('subject') or m.get('subject'))}</p>"
-                f"<blockquote>{e(args.get('body') or m.get('body'))}</blockquote>"
-                f"<span class='badge tier'>{e(tier)}</span>{dup}{_chips(a.get('evidence'))}{pol}{status}")
-        else:
-            html = _card("generic", seq, a.get("type") or "action", f"<pre>{_compact(a)}</pre>{status}")
+        pol = "".join(
+            f"<p class='policy {'no' if v.get('verdict') == 'block' else ''}'>policy {e(v.get('rule_id'))}: "
+            f"{e(v.get('verdict'))} <span class=dim>{e(v.get('detail'))}</span></p>" for v in s["policy"])
+        blocked = any(v.get("verdict") == "block" for v in s["policy"])
+        bad = " bad" if s["bad"] or blocked else ""
+        status = _status(s)
+        dup = "<span class='badge dup'>duplicate suppressed (exactly-once)</span>" if s.get("dup") else ""
+        rec = ("<span class='badge dup'>recovered after restart: already sent, NOT resent</span>"
+               if s.get("recovered") else "")
+        try:
+            if "patch" in args:
+                tgt = a.get("target") or {}
+                ch = "".join(f"<li><b>{e(f)}</b> &rarr; {e(v)}</li>" for f, v in args["patch"].items())
+                html = _card("record" + bad, seq, f"{tgt.get('id', 'record')} updated",
+                             f"<ul>{ch}</ul>{_chips(a.get('evidence'))}{pol}{status}{dup}"
+                             + rec.replace("already sent", "already applied").replace("NOT resent", "NOT repeated"))
+            elif a and a.get("type") in (None, "send_email") and ("body" in args or s.get("msg")):
+                m = msgs.get(s.get("msg"), {})
+                to = (a.get("target") or {}).get("party_id") or m.get("to_party")
+                if s.get("tier2"):
+                    tier = ("Tier 2 · approval required — auto-approved (simulation)" if s.get("by") == "auto"
+                            else f"Tier 2 · approved by {s['by']}" if s.get("by")
+                            else "Tier 2 · approval required")
+                else:
+                    tier = "Tier 1"
+                html = _card(
+                    "email" + bad, seq, "Outgoing email",
+                    f"<p class=from>to {_who(parties, to)}</p>"
+                    f"<p class=subj>{e(args.get('subject') or m.get('subject'))}</p>"
+                    f"<blockquote>{e(args.get('body') or m.get('body'))}</blockquote>"
+                    f"<span class='badge tier'>{e(tier)}</span>{dup}{rec}{_chips(a.get('evidence'))}{pol}{status}")
+            elif a:
+                html = _card("generic" + bad, seq, a.get("type") or "action", f"<pre>{_compact(a)}</pre>{pol}{status}")
+            else:  # no intent seen: a policy verdict or an effect on its own
+                html = _card("policy" + bad, seq, "Outbox entry", f"{pol}{status}")
+        except (TypeError, AttributeError, ValueError):
+            html = _card("generic", seq, "outbox entry (unrendered)", f"<pre>{_compact(a)}</pre>")
         steps[s["idx"]] = (steps[s["idx"]][0], html)
 
-    return _page(scenario, goal, first, last, stats, steps)
+    return _page(scenario, goal, first, last, stats, steps, list(models))
 
 
 def _page(scenario: str, goal: str, first: str | None, last: str | None, stats: dict,
-          steps: list[tuple[str, str]]) -> str:
+          steps: list[tuple[str, str]], models: list[str]) -> str:
     body, cur = [], None
     for day, html in steps:
         if not html:
@@ -339,8 +413,14 @@ def _page(scenario: str, goal: str, first: str | None, last: str | None, stats: 
     if first and last:
         a, b = datetime.fromisoformat(first), datetime.fromisoformat(last)
         span = f"{a:%d %b %Y} &rarr; {b:%d %b %Y} ({(b - a).days} simulated days)"
+    mod = ""
+    if models:
+        fake = any("fake" in m.lower() for m in models)
+        mod = f"<p class=dim>model: {e(', '.join(models))}</p>" + (
+            "<p><span class='badge fake'>test-only scripted model, not a real LLM</span></p>" if fake else "")
     cells = [("emails sent", stats["sent"]), ("replies read", stats["replies"]),
-             ("escalations", stats["esc"]), ("approvals", stats["appr"]),
+             ("escalations", stats["esc"]), ("approvals (auto)", stats["auto"]),
+             ("approvals (human)", stats["human"]),
              ("restarts", stats["restarts"]), ("LLM calls", stats["llm"])]
     strip = "".join(f"<div><b>{n}</b>{e(t)}</div>" for t, n in cells)
     return (
@@ -348,7 +428,7 @@ def _page(scenario: str, goal: str, first: str | None, last: str | None, stats: 
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         f"<title>Keystone story: {e(scenario)}</title><style>{_CSS}</style></head><body>"
         f"<header><p class=dim>KEYSTONE &middot; {e(scenario)}</p><h1>{e(goal)}</h1>"
-        f"<p class=dim>{span}</p><div class=stats>{strip}</div></header>"
+        f"<p class=dim>{span}</p>{mod}<div class=stats>{strip}</div></header>"
         "<nav><button id=prev>&larr; Prev</button><button id=next>Next &rarr;</button>"
         "<button id=play>Play</button><button id=all>Show all</button><span id=pos></span></nav>"
         f"<main>{''.join(body)}</main><script>{_JS}</script></body></html>"
@@ -385,8 +465,8 @@ font-size:18px}mark{background:#6b5200;color:#ffe08a;border-radius:3px;padding:0
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.chip{background:#21262d;border:1px solid
 var(--line);border-radius:14px;padding:2px 10px;font-size:15px}.chip q{color:var(--dim)}
 .badge{display:inline-block;border-radius:6px;padding:2px 10px;font-size:15px;margin:4px 6px 4px 0;
-border:1px solid var(--line)}.tier{color:var(--amber)}.dup{color:var(--green);border-color:var(--green)}
-.status{color:var(--blue);font-size:16px;margin:4px 0}.policy{color:var(--dim);font-size:15px;margin:2px 0}
+border:1px solid var(--line)}.tier{color:var(--amber)}.dup{color:var(--green);border-color:var(--green)}.fake{color:#ffb4b4;border-color:var(--red);font-weight:700}
+.status{color:var(--blue);font-size:16px;margin:4px 0}.policy{color:var(--dim);font-size:15px;margin:2px 0}.policy.no{color:var(--red)}
 table{border-collapse:collapse;font-size:18px}td,th{padding:4px 14px;text-align:left;
 border-bottom:1px solid var(--line)}.num{text-align:right}
 ul.ticks{list-style:none;padding:0}.ok{color:var(--green)}.no{color:var(--red)}

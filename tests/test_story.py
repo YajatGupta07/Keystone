@@ -51,7 +51,7 @@ def test_crash_run_shows_restart_band(tmp_path):
     run("A3-late-submittals", tmp_path, crash_at="after_execute:send_email#2")
     html = page(tmp_path, "A3-late-submittals")
     assert 'class="band restart' in html
-    assert "reconciled 1 outbox" in html
+    assert "reconciled M-0002: already delivered, not resent" in html
 
 
 def test_procure_cards(tmp_path):
@@ -93,3 +93,123 @@ def test_cli_writes_story(tmp_path):
     r = CliRunner().invoke(app, ["story", "A3", "--run-dir", str(tmp_path), "--out", str(out)])
     assert r.exit_code == 0, r.output
     assert out.read_text(encoding="utf-8").startswith("<!doctype html>")
+
+
+# ---- review fixes -------------------------------------------------------------------------
+
+T = "2027-01-11T09:00:00"
+
+
+def ev(seq, kind, payload, parent=None, t=T):
+    return {"seq": seq, "kind": kind, "sim_time": t, "parent_seq": parent, "payload": payload}
+
+
+def synth(*events, messages=None) -> str:
+    return render_story("X", {"events": list(events), "messages": messages or {}, "parties": {}})
+
+
+INTENT = {"action": {"type": "send_email", "step_id": "s", "target": {"party_id": "V-X"},
+                     "args": {"subject": "S", "body": "B"}, "evidence": []}, "key": "K1"}
+
+
+def test_spec_check_dict_shape_and_none_money():
+    html = synth(
+        ev(1, "specialist_call", {"name": "spec_check", "output": {"checks": {
+            "DOC-Q-A": [{"requirement": "min_ka", "verdict": "pass", "quote": "65 kA", "spec_value": 65}]}}}),
+        ev(2, "specialist_call", {"name": "compare_bids", "output": {"bids": [
+            {"rank": 1, "party_id": "V", "doc_id": "D", "computed_total": None}]}}),
+        ev(3, "specialist_call", {"name": "place_order", "output": {"total": "n/a"}}),
+    )
+    assert "DOC-Q-A" in html and "min_ka" in html
+
+
+def test_unreadable_db_is_run_missing(tmp_path):
+    from keystone_agent.story import RunMissing
+
+    (tmp_path / "ledger.db").write_text("not a database")
+    (tmp_path / "world.db").write_text("not a database")
+    with pytest.raises(RunMissing):
+        load_run(tmp_path)
+    r = CliRunner().invoke(app, ["story", "A3", "--run-dir", str(tmp_path)])
+    assert r.exit_code != 0 and "run it first" in r.output.replace("\n", " ")
+
+
+def test_odd_path_loads_read_only(tmp_path):
+    d = tmp_path / "a#b%20c"
+    d.mkdir()
+    run("A3-late-submittals", d)
+    before = sorted(p.name for p in d.glob("*.db"))
+    assert load_run(d)["events"]
+    assert sorted(p.name for p in d.glob("*.db")) == before  # read-only: no db is created
+
+
+def test_cli_out_creates_parent(tmp_path):
+    run("A3-late-submittals", tmp_path)
+    out = tmp_path / "new" / "dir" / "s.html"
+    r = CliRunner().invoke(app, ["story", "A3", "--run-dir", str(tmp_path), "--out", str(out)])
+    assert r.exit_code == 0 and out.exists()
+
+
+def test_auto_approval_is_not_called_human(a3):
+    assert "auto-approved (simulation)" in a3
+    assert "approved by auto" not in a3
+    assert "approvals (human)" in a3 and "approvals (auto)" in a3
+
+
+def test_human_approval_named():
+    html = synth(ev(1, "intent", INTENT), ev(2, "approval_requested", {"approval_id": "AP", "key": "K1"}),
+                 ev(3, "approval_granted", {"approval_id": "AP", "by": "lee"}))
+    assert "approved by lee" in html and "auto-approved" not in html
+
+
+def test_fake_model_badge(a3):
+    assert "test-only scripted model, not a real LLM" in a3
+
+
+def test_real_model_no_badge():
+    html = synth(ev(1, "plan_proposed", {"plan": {"steps": []}, "llm": [{"model": "openai/gpt-oss-120b", "role": "planner"}]}))
+    assert "openai/gpt-oss-120b" in html and "test-only scripted" not in html
+
+
+def test_crash_run_says_not_resent(tmp_path):
+    run("A3-late-submittals", tmp_path, crash_at="after_execute:send_email#2")
+    html = page(tmp_path, "A3-late-submittals")
+    assert "recovered after restart: already sent, NOT resent" in html
+    assert "already delivered, not resent" in html
+
+
+def test_restart_without_reconcile_is_not_called_crash():
+    html = synth(ev(1, "restart", {}))
+    assert "process restarted" in html and "crashed" not in html
+
+
+def test_duplicate_not_counted_as_sent():
+    html = synth(ev(1, "intent", INTENT),
+                 ev(2, "effect_executed", {"key": "K1", "result": {"duplicate": True, "message_id": "M-9"}}))
+    assert "already sent M-9, not resent" in html and "duplicate suppressed" in html
+    assert "<b>0</b>emails sent" in html
+
+
+def test_recovered_failures_collapse_and_clear_red():
+    fails = [ev(2 + i, "effect_failed", {"key": "K1", "error": "tool_unavailable"}) for i in range(3)]
+    html = synth(ev(1, "intent", INTENT), *fails,
+                 ev(5, "effect_executed", {"key": "K1", "result": {"message_id": "M-1"}}),
+                 ev(6, "effect_confirmed", {"key": "K1"}))
+    assert "FAILED ×3 (tool_unavailable)" in html and "retried" in html
+    assert 'class="card email step"' in html
+
+
+def test_unrecovered_failure_is_red():
+    html = synth(ev(1, "intent", INTENT), ev(2, "effect_failed", {"key": "K1", "error": "x"}))
+    assert 'class="card email bad step"' in html
+
+
+def test_wake_error_card_and_quiet_notes():
+    html = synth(ev(1, "engine_note", {"wake_error": "ReplayMiss"}), ev(2, "engine_note", {"wake_end": 1}))
+    assert "run stopped: ReplayMiss" in html and "wake_end" not in html
+
+
+def test_orphan_policy_card_and_block_red():
+    html = synth(ev(1, "policy_eval", {"key": "Z", "verdicts": [
+        {"rule_id": "POL-1", "verdict": "block", "detail": "too many"}]}))
+    assert "POL-1" in html and 'class="card policy bad' in html

@@ -81,7 +81,7 @@ def test_happy_path_event_tree_and_report(tmp_path):
     lines = result.final_state.report.lines
     assert lines and all(line.evidence for line in lines)
     text = " ".join(line.text for line in lines)
-    assert "DOC-Q-VOLTA" in text and "PO-2607" in text and "approved by a human" in text
+    assert "DOC-Q-VOLTA" in text and "PO-2607" in text and "approved by the auto-approver (simulation)" in text and "a human" not in text
     assert any(e.kind == "human" for line in lines for e in line.evidence)
 
 
