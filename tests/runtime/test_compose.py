@@ -176,7 +176,7 @@ def test_a_learned_playbook_routes_a_second_job_by_rule_with_no_approval(tmp_pat
         assert "plan_approval_requested" not in kinds(second) and second.awaiting_approvals() == []
         assert not any(e.kind is EventKind.intent for e in second.ledger.events(second.job_id))
         plan = next(e for e in second.ledger.events(second.job_id) if e.kind is EventKind.plan_proposed)
-        assert plan.payload["routed_by"] == "rule" and plan.payload["playbook"].startswith("learned-")
+        assert plan.payload["routed_by"] == "learned" and plan.payload["playbook"].startswith("learned-")
         assert second.engine.state(second.job_id).status == "done"
         assert "playbook_learned" not in kinds(second)  # nothing new to learn
     finally:

@@ -1,0 +1,30 @@
+id: learned-check-quotes-spec-report-comply-a26385
+title: Check the 480 V switchgear quotes against the spec and report which comply.
+verbs:
+- check
+nouns:
+- quotes
+- spec
+- report
+- comply
+route: compose
+steps:
+- specialist: compare_bids
+  slots:
+    package: '{package}'
+- specialist: spec_check
+  slots:
+    package: '{package}'
+- specialist: report
+  slots: {}
+tiers:
+  compare_bids: 0
+  spec_check: 0
+  report: 0
+status: learned
+params:
+  package: package
+example:
+  package: PKG-SWGR-480
+learned_from: JOB-fixture
+approved_by: pm (human)

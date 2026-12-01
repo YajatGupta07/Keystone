@@ -1,0 +1,67 @@
+{
+  "synthetic": true,
+  "_note": "R75a overlay: a second package (15 kV transformers) of the same shape as the 480 V switchgear one, so a plan learned on one can be reused on the other. Stack after procure.json. All synthetic.",
+  "party": [
+    {
+      "id": "V-COILWORKS",
+      "org": "Coilworks Transformer Co. (synthetic)",
+      "name": "Mira Tan",
+      "role": "vendor",
+      "email": "mira.tan@example.test",
+      "timezone": "America/Chicago",
+      "language": "en",
+      "capabilities": [
+        "transformer"
+      ]
+    },
+    {
+      "id": "V-AMPERE",
+      "org": "Ampere Magnetics (synthetic)",
+      "name": "Jon Bell",
+      "role": "vendor",
+      "email": "jon.bell@example.test",
+      "timezone": "America/Chicago",
+      "language": "en",
+      "capabilities": [
+        "transformer"
+      ]
+    }
+  ],
+  "package": [
+    {
+      "id": "PKG-XFMR-15KV",
+      "title": "15 kV transformer package for Project Alpha",
+      "equipment_class": "transformer",
+      "spec_id": "SPEC-XFMR-15KV"
+    }
+  ],
+  "spec": [
+    {
+      "id": "SPEC-XFMR-15KV",
+      "package": "PKG-XFMR-15KV",
+      "voltage": 15000,
+      "min_ka": 25,
+      "max_weeks": 24,
+      "need_by": "2027-04-30",
+      "budget": 120000
+    }
+  ],
+  "doc": [
+    {
+      "id": "DOC-Q-COILWORKS",
+      "kind": "quote",
+      "party_id": "V-COILWORKS",
+      "package": "PKG-XFMR-15KV",
+      "text": "QUOTATION Q-CW-2210\nFrom: Coilworks Transformer Co. (synthetic)\nPackage: PKG-XFMR-15KV\nLine items:\n1. Pad-mount transformer, 15 kV class, 1500 kVA - qty 2 @ $41,200.00 = $82,400.00\n2. Secondary metering cabinet - qty 2 @ $3,100.00 = $6,200.00\nTotal: $88,600.00\nVoltage: 15000 V\nShort-circuit rating: 25 kA\nDelivery: 20 weeks from purchase order\nValid for 30 days.",
+      "received": "2027-01-20"
+    },
+    {
+      "id": "DOC-Q-AMPERE",
+      "kind": "quote",
+      "party_id": "V-AMPERE",
+      "package": "PKG-XFMR-15KV",
+      "text": "QUOTATION Q-AM-0745\nFrom: Ampere Magnetics (synthetic)\nPackage: PKG-XFMR-15KV\nLine items:\n1. Pad-mount transformer, 15 kV class, 1500 kVA - qty 2 @ $38,900.00 = $77,800.00\n2. Secondary metering cabinet - qty 2 @ $2,800.00 = $5,600.00\nTotal: $83,400.00\nVoltage: 15000 V\nShort-circuit rating: 16 kA\nDelivery: 18 weeks from purchase order\nValid for 30 days.",
+      "received": "2027-01-21"
+    }
+  ]
+}

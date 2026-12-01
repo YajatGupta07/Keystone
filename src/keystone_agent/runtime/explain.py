@@ -624,19 +624,32 @@ class Explainer:
                 )
                 if (e.payload.get("jobspec") or {}).get("steps") is not None:  # R72d: a composed plan
                     out.notes.append(self._compose_note(e, events))
+                if e.payload["routed_by"] == "learned":  # R75a
+                    out.notes.append(self._learned_note(e))
         if any(v.withheld for v in views):
             out.notes.append("content withheld (fraud guard): message text is not shown")
         return out
 
     @staticmethod
+    def _learned_note(plan: LedgerEvent) -> str:
+        """Which learned playbook was reused, with which params, and where it came from."""
+        p = plan.payload
+        params = p.get("params") or {}
+        origin = f" (learned from job {p['learned_from']}, approved by {p.get('approved_by') or 'an unrecorded approver'})" if p.get("learned_from") else ""
+        same = ("the records it was approved with: no new plan approval" if params == (p.get("example") or {})
+                else "different records: read-only steps run without approval, every send still needs its own approval")
+        return f"reused learned playbook {p['playbook']}{origin} with {params or 'no params'}; {same}"
+
+    @staticmethod
     def _compose_note(plan: LedgerEvent, events: list[LedgerEvent]) -> str:
         """Which composition, who chose it, what the validator said and what the human decided."""
         steps = ", ".join(s["specialist"] for s in plan.payload["jobspec"]["steps"])
-        by = "a learned playbook (matched by rule, approved earlier)" if plan.payload["routed_by"] == "rule"             else "the model, then checked by code"
+        learned = plan.payload["routed_by"] == "learned"
+        by = "a learned playbook (matched by rule, approved earlier)" if learned else "the model, then checked by code"
         check = next((e.payload for e in events if e.kind is EventKind.specialist_call
                       and e.payload.get("name") == "jobspec_validate"), {})
         verdict = check.get("verdict", "unknown") + (f" ({check['error']})" if check.get("error") else "")
-        if plan.payload["routed_by"] == "rule":
+        if learned:
             approval = "no new approval (the plan was approved when it was learned)"
         else:
             asked = next((e for e in events if e.kind is EventKind.plan_approval_requested), None)

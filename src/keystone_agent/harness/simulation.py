@@ -135,6 +135,9 @@ class Simulation:
         self.learned_dir = Path(learned_dir) if learned_dir is not None else Path(workdir) / "playbooks" / "learned"
         if learned_dir is None:  # a run starts clean like its databases; a restart (``_open``) keeps it
             shutil.rmtree(self.learned_dir, ignore_errors=True)
+            for path in scenario.learned_playbooks:  # R75a: playbooks learned on an earlier job
+                self.learned_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy(Path(repo_root or REPO_ROOT) / path, self.learned_dir)
         self.scenario = scenario
         self.workdir = Path(workdir)
         self.planner = planner

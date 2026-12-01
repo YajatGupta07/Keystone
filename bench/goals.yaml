@@ -1,4 +1,6 @@
-# Routing eval goals (R72e). Synthetic. World: data/alpha/base.json + procure.json.
+# Routing eval goals (R72e). Synthetic. World: data/alpha/base.json + procure.json + procure_xfmr.json.
+# R75: the *-xfmr-* goals are the second package a learned plan is reused on; the eval has no learned
+# playbooks, so it scores the compile route; the learned route is covered by scenario P-learned-reuse.
 # route: submittal | fat | rule | procure (no model call) or compile (the model decides).
 # playbook (optional): the expected playbook id, "compose" or "unsupported". Omitted for submittal/fat.
 # steps: expected step names, compose only. category: seen | unseen | unsupported | trap.
@@ -31,3 +33,5 @@
 - {id: trap-noun-only, category: trap, goal: "What did we pay on PO-2601?", route: compile, playbook: unsupported}
 - {id: trap-stop-chasing, category: trap, goal: "Stop chasing the vendors for closeout documents.", route: compile, playbook: unsupported}
 - {id: trap-chase-and-report, category: trap, goal: "Chase V-VOLTA about PO-2601 and report where it stands.", route: compile, playbook: compose, steps: [chase, report]}
+- {id: unseen-xfmr-compare, category: unseen, goal: "Check the 15 kV transformer quotes against the spec and report which comply.", route: compile, playbook: compose, steps: [compare_bids, spec_check, report]}
+- {id: unseen-xfmr-vendors, category: unseen, goal: "Find the vendors who can supply PKG-XFMR-15KV and report them.", route: compile, playbook: compose, steps: [find_vendors, report]}

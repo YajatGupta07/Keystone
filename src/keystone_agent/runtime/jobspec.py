@@ -115,6 +115,22 @@ def _hints(goal: str, store: WorldStore) -> dict[str, str] | None:
     return {k: next(iter(v)) for k, v in found.items() if v}
 
 
+def fill_params(pb: Playbook, goal: str, store: WorldStore) -> dict[str, str] | None:
+    """The values a new goal gives a learned playbook's params, from code: a package by
+    ``resolve_package``, a holder or ref by the one id of that field the goal names. None when
+    any param is unresolved or ambiguous (the goal then compiles)."""
+    from keystone_agent.runtime.procure import resolve_package
+
+    hints = _hints(goal, store) or {}
+    out = {}
+    for name in pb.params:
+        value = resolve_package(goal, store) if name == "package" else hints.get(name)
+        if value is None:
+            return None
+        out[name] = value
+    return out
+
+
 def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> RouteResult:
     """The submittal and FAT regexes first (``route_goal``, unchanged); then a confident rule
     match needs an action word AND an object word of exactly one item playbook (a negation
@@ -140,23 +156,27 @@ def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> R
         kind = noun_hit[0].item_kind
     top = max(scores.values(), default=0)
     winners = [i for i, n in scores.items() if n == top]
-    comp = [  # R72d: a learned composed plan matches only when ALL its words do
+    comp = [  # R72d, R75a: a learned composed plan; one with params needs a verb and a noun, else all words
         p for p in playbooks.values()
         if p.route == "compose" and p.verbs and p.nouns
-        and _hits(goal, p.verbs) == len(p.verbs) and _hits(goal, p.nouns) == len(p.nouns)
+        and (_hits(goal, p.verbs) and _hits(goal, p.nouns) if p.params
+             else _hits(goal, p.verbs) == len(p.verbs) and _hits(goal, p.nouns) == len(p.nouns))
     ]
     if comp:
         pb = comp[0]
+        params = fill_params(pb, goal, store)
         slotted = {v for st in pb.steps for k, v in st.slots.items() if k == "package"}
         named = {p["id"] for p in store.query("package") if re.search(rf"(?<![\w-]){re.escape(p['id'])}(?![\w-])", goal, re.IGNORECASE)}
-        if len(comp) > 1 or scores or proc or named - slotted:  # ambiguous, or another package
-            return RouteResult("compile")
+        if len(comp) > 1 or scores or proc or params is None or (not pb.params and named - slotted):
+            return RouteResult("compile")  # ambiguous, another package, or a param that does not resolve
         spec = JobSpec(
             primitive="compose", playbook=pb.id, reason=f"rule: playbook {pb.id}",
-            steps=[ComposeStep(specialist=st.specialist, slots=dict(st.slots)) for st in pb.steps],
+            steps=[ComposeStep(specialist=st.specialist, slots={k: params.get(v[1:-1], v) if v.startswith("{") else v
+                                                                  for k, v in st.slots.items()})
+                   for st in pb.steps],
         )
         error, matched = validate_spec(spec, store, playbooks)
-        return RouteResult("compile") if error else RouteResult("rule", spec, matched, pb.id)
+        return RouteResult("compile") if error else RouteResult("rule", spec, matched, pb.id, params)
     if proc:  # R72c: one procurement playbook and no item playbook fits
         return RouteResult("procure", playbook=proc[0].id) if len(proc) == 1 and not scores else RouteResult("compile")
     if len(winners) != 1 or (bare and bare[0].id in scores and len(scores) > 1):
@@ -214,6 +234,7 @@ class RouteResult:
     spec: JobSpec | None = None
     matched: list[str] = field(default_factory=list)
     playbook: str | None = None
+    params: dict[str, str] = field(default_factory=dict)  # a learned playbook's filled params (R75a)
 
 
 @dataclass
@@ -222,7 +243,9 @@ class CompileResult:
     matched: list[str] = field(default_factory=list)
     error: str | None = None  # None: valid (or unsupported); else why it is invalid
     records: list[dict] = field(default_factory=list)  # CallRecords as dicts
-    routed_by: str = "model"  # "rule" when a playbook matched and no model was called
+    routed_by: str = "model"  # "rule" (builtin playbook) or "learned" when no model was called
+    params: dict[str, str] = field(default_factory=dict)
+    playbook: str | None = None
 
 
 def compile_card(store: WorldStore, goal: str, playbooks: dict[str, Playbook] | None = None) -> str:
@@ -232,6 +255,11 @@ def compile_card(store: WorldStore, goal: str, playbooks: dict[str, Playbook] | 
         f"{p.id}: {p.title} ({p.primitive})"
         for p in (playbooks if playbooks is not None else default_playbooks()).values()
         if p.route == "items"
+    ]
+    learned_menu = [  # R75a: learned plans the model may reuse (it fills the slots like any plan)
+        f"{p.id}: {p.title} (learned; steps {', '.join(s.specialist for s in p.steps)}; "
+        f"params {', '.join(p.params)})"
+        for p in (playbooks or {}).values() if p.route == "compose" and p.params
     ]
     items = store.query("item")
     kinds = []
@@ -245,6 +273,7 @@ def compile_card(store: WorldStore, goal: str, playbooks: dict[str, Playbook] | 
     lines = [
         "## PLAYBOOKS",
         *menu,
+        *learned_menu,
         "## GOAL",
         _flat(goal, 500),
         "## ITEM KINDS",
@@ -355,7 +384,9 @@ def resolve_job(
     playbooks = playbooks if playbooks is not None else default_playbooks()
     routed = route_job(goal, store, playbooks)
     if routed.route == "rule":
-        return CompileResult(spec=routed.spec, matched=routed.matched, routed_by="rule")
+        learned = playbooks[routed.playbook].route == "compose"
+        return CompileResult(spec=routed.spec, matched=routed.matched, params=routed.params,
+                             routed_by="learned" if learned else "rule")
     return compile_job(gateway, store, goal, playbooks)
 
 

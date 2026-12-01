@@ -793,6 +793,7 @@ class Engine:
                 "error": result.error,
                 "llm": result.records,
                 "routed_by": result.routed_by,
+                **self._learned_meta(result),
             },
         )
         if verdict == "ok" and spec is not None:
@@ -816,6 +817,7 @@ class Engine:
                     "matched_ids": result.matched,
                     "playbook": spec.playbook,
                     "routed_by": result.routed_by,
+                    **self._learned_meta(result),
                 },
             )
             return spec, result.matched
@@ -846,6 +848,14 @@ class Engine:
             score=score,
         )
         return None
+
+    def _learned_meta(self, result) -> dict:
+        """What the ledger records about a reused learned playbook (R75a); {} for any other route."""
+        if result.routed_by != "learned":
+            return {}
+        pb = self.playbooks()[result.spec.playbook]
+        return {"params": result.params, "example": pb.example, "learned_from": pb.learned_from,
+                "approved_by": pb.approved_by}
 
     def _items(self, ids: list[str]) -> list[dict]:
         """The matched items, as the store holds them now (engine-owned), by id."""
@@ -1277,6 +1287,12 @@ class Engine:
             "claims_dropped": [d.model_dump() for d in checked.dropped],
         })
 
+    def _plan_approver(self, ctx: _Wake) -> str | None:
+        """Who approved this job's composed plan (the ``approve_plan`` intent's approval)."""
+        ids = {r.approval_id for r in self.state(ctx.job_id).intents.values() if r.action.type == "approve_plan"}
+        return next((e.payload.get("by") for e in self._events(ctx)
+                     if e.kind is EventKind.approval_granted and e.payload.get("approval_id") in ids), None)
+
     def _learn(self, ctx: _Wake, spec: JobSpec) -> None:
         """Save an approved, finished composition as ``<learned_dir>/<id>.yaml`` and log it. The
         file is written before the event and both are idempotent, so a crash repeats harmlessly."""
@@ -1285,7 +1301,10 @@ class Engine:
         data = learned_playbook(
             self.state(ctx.job_id).goal,
             [(s.specialist, s.slots, step_tier(s.specialist)) for s in spec.steps or []],
+            self.world.store,
         )
+        if data is not None:
+            data |= {"learned_from": ctx.job_id, "approved_by": self._plan_approver(ctx)}
         if data is None:
             self._append(ctx, EventKind.engine_note, {"learn_skipped": "goal has fewer than 3 content words"})
             return

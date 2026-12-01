@@ -25,7 +25,7 @@ from keystone_agent.world.store import WorldStore
 
 __all__ = ["GoalResult", "eval_routing", "load_goals", "render_markdown"]
 
-SEEDS = ("data/alpha/base.json", "data/alpha/procure.json")
+SEEDS = ("data/alpha/base.json", "data/alpha/procure.json", "data/alpha/procure_xfmr.json")
 _ROUTES = ("submittal", "fat", "rule", "procure", "compile")
 _NO_MODEL = ("submittal", "fat", "rule", "procure")  # routes decided in code, 0 calls
 

@@ -1,0 +1,28 @@
+# Scenario P-learned-reuse (R75a): a plan learned on the 480 V switchgear quotes (the fixture file,
+# as P-compose-unseen would write it) is reused on a different package of the same shape. The goal
+# names the 15 kV transformer quotes; the learned playbook matches by rule, its {package} param
+# resolves to PKG-XFMR-15KV, no planner call and no email; the read-only steps run without a new
+# plan approval and the report lists the transformer bids that comply.
+id: P-learned-reuse
+tier: C
+seed_file: data/alpha/base.json
+seed_overlay: [data/alpha/procure.json, data/alpha/procure_xfmr.json]
+learned_playbooks: [scenarios/fixtures/learned-check-quotes-spec.yaml]
+start: 2027-01-22T09:00:00
+job: >-
+  Check the 15 kV transformer quotes against the spec and report which comply.
+npc_rules: []
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: plan_routed_by
+    data: {routed_by: learned, playbook_startswith: learned-}
+  - kind: outbound_count
+    data: {min: 0, max: 0}
+  - kind: report_mentions
+    data: {text: "Bids that comply with SPEC-XFMR-15KV: DOC-Q-COILWORKS"}
+end: "day+7"

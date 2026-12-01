@@ -154,6 +154,12 @@ def _check(cp: Checkpoint, world: WorldStore, events: list[LedgerEvent]) -> bool
             e.kind is EventKind.playbook_learned and e.payload.get("path") and Path(e.payload["path"]).is_file()
             for e in events
         )
+    if cp.kind == "plan_routed_by":  # R75a: the job's plan was routed by this (rule|learned|model|...)
+        return any(
+            e.kind is EventKind.plan_proposed and e.payload.get("routed_by") == d["routed_by"]
+            and ("playbook_startswith" not in d or str(e.payload.get("playbook", "")).startswith(d["playbook_startswith"]))
+            for e in events
+        )
     raise ValueError(f"unknown checkpoint kind {cp.kind!r}")
 
 

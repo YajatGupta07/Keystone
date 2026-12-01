@@ -368,7 +368,12 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 steps.append((day, _card("plan", seq, "Goal", f"<p class=big>{e(goal)}</p>")))
             elif k == "plan_proposed":
                 li = "".join(f"<li>{e(step_phrase(s, parties))}</li>" for s in (p.get("plan") or {}).get("steps", []))
-                steps.append((day, _card("plan", seq, "Plan", f"<ol>{li}</ol>")))
+                reuse = ""
+                if p.get("routed_by") == "learned":  # R75a
+                    now = ", ".join(f"{v}" for v in (p.get("params") or {}).values())
+                    reuse = (f"<p class=dim>Reusing a plan Keystone learned earlier for {e(now)}; "
+                             "no new plan approval for the read-only steps.</p>")
+                steps.append((day, _card("plan", seq, "Plan", reuse + f"<ol>{li}</ol>")))
             elif k == "wake":
                 steps.append((day, (f'<div class="wake step"><span class=seq>#{seq}</span>'
                                     f"Agent woke up: {e(WAKE_REASONS.get(p.get('reason'), p.get('reason')))} · "

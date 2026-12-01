@@ -82,6 +82,7 @@ class Checkpoint(BaseModel):
         "event_before",
         "report_mentions",
         "learned_playbook_file",
+        "plan_routed_by",
     ]
     data: dict = Field(default_factory=dict)
 
@@ -114,6 +115,7 @@ class Scenario(BaseModel):
     # R69: extra entities upserted over the seed (a scenario's own equipment, activities...),
     # so the shared base seed (and the A3 state card built from it) stays untouched
     seed_overlay: str | list[str] | None = None  # R72b: a list stacks overlays in order
+    learned_playbooks: list[str] = Field(default_factory=list)  # R75a: files copied to the run's learned dir
     start: datetime
     job: str
     npc_rules: list[NpcRule] = Field(default_factory=list)

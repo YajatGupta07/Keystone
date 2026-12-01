@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 __all__ = ["Playbook", "content_words", "default_playbooks", "learned_playbook", "load_playbooks"]
 
+PARAM_KINDS = ("package", "holder", "ref")  # what a learned slot may be generalised to
 PLAYBOOK_DIR = Path(__file__).resolve().parents[3] / "playbooks"
 
 
@@ -40,6 +41,12 @@ class Playbook(BaseModel):
     steps: list[Step] = Field(default_factory=list)
     tiers: dict[str, int] = Field(default_factory=dict)
     status: Literal["builtin", "learned", "proposed"]
+    # R75a, learned compose playbooks only: slot name -> record kind a new goal must name
+    # ("package", "holder", "ref"); ``example`` is what the plan was approved with.
+    params: dict[str, str] = Field(default_factory=dict)
+    example: dict[str, str] = Field(default_factory=dict)
+    learned_from: str | None = None  # job id and approver, for ``explain``
+    approved_by: str | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Playbook:
@@ -52,6 +59,8 @@ class Playbook(BaseModel):
                 raise ValueError(f"primitive {self.primitive!r} is not one of {', '.join(PRIMITIVES)}")
         elif self.primitive is not None:
             raise ValueError("primitive is only for route=items")
+        if self.params and (self.route != "compose" or set(self.params) - set(PARAM_KINDS)):
+            raise ValueError(f"params are only for compose playbooks, named {', '.join(PARAM_KINDS)}")
         return self
 
 
@@ -92,22 +101,71 @@ def content_words(goal: str) -> list[str]:
     return list(dict.fromkeys(keep))
 
 
-def learned_playbook(goal: str, steps: list[tuple[str, dict[str, str], int]]) -> dict | None:
+def learned_playbook(
+    goal: str, steps: list[tuple[str, dict[str, str], int]], store=None
+) -> dict | None:
     """The data of a learned ``compose`` playbook, or None when the goal has too few content
     words to match safely. The first content word (the action of an imperative goal) is the
-    verb, the rest are nouns; a later goal matches only when ALL of them appear. Slots are
-    stored as approved (a learned plan stays on the records it was approved for)."""
+    verb, the rest are nouns. With a ``store`` (R75a) each record the goal named is generalised:
+    a package id becomes ``{package}``, a ``holder``/``ref`` slot whose value the goal names
+    becomes ``{holder}``/``{ref}``; ``params`` lists them, ``example`` keeps what was approved,
+    and the words that only described those records (title, class, party names, ids) are not
+    kept as verbs/nouns, so a goal about other records of the same shape matches."""
     words = content_words(goal)
     if len(words) < 3:
         return None
+    params: dict[str, str] = {}
+    example: dict[str, str] = {}
+    described: set[str] = set()
+    out_steps = []
+    for name, slots, _ in steps:
+        new = dict(slots)
+        for key, value in slots.items():
+            if store is None or key not in PARAM_KINDS or not _named(goal, value, key, store):
+                continue
+            if key == "package" or params.get(key, value) == value:
+                new[key] = "{" + key + "}"
+                params[key], example[key] = key, value
+                described |= _describing(store, key, value)
+        out_steps.append({"specialist": name, "slots": new})
+    if params:
+        words = [w for w in words if w not in described]
+        if len(words) < 2:
+            return None
     digest = hashlib.sha256(goal.encode("utf-8")).hexdigest()[:6]
-    return {
+    data = {
         "id": f"learned-{'-'.join(words[:5])}-{digest}",
         "title": " ".join(goal.split())[:80],
         "verbs": words[:1],
         "nouns": words[1:],
         "route": "compose",
-        "steps": [{"specialist": n, "slots": dict(sl)} for n, sl, _ in steps],
+        "steps": out_steps,
         "tiers": {n: t for n, _, t in steps},
         "status": "learned",
     }
+    if params:
+        data |= {"params": params, "example": example}
+    return data
+
+
+def _named(goal: str, value: str, key: str, store) -> bool:
+    """Whether the goal named this record (its id, or for a package what ``resolve_package``
+    finds), so the slot came from the goal and may become a parameter."""
+    if key == "package":  # the compiler picked it from the goal's description
+        from keystone_agent.runtime.procure import resolve_package
+
+        return resolve_package(goal, store) == value
+    return re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", goal, re.IGNORECASE) is not None
+
+
+def _describing(store, key: str, value: str) -> set[str]:
+    """Words of the records a parameter stands for: the ones the goal used only to name them."""
+    if key == "package":
+        rec = store.get("package", value) or {}
+        text = f"{value} {rec.get('title', '')} {rec.get('equipment_class', '')}"
+    elif key == "holder":
+        rec = store.get("party", value) or {}
+        text = f"{value} {rec.get('org', '')} {rec.get('name', '')}"
+    else:
+        text = value
+    return set(content_words(text))

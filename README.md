@@ -282,7 +282,14 @@ Keystone sorts every goal into one of three kinds. The code that sorts it is `ro
   and the records it will touch). Nothing runs before that. When the job finishes, the plan is
   **learned**: saved as a playbook (`playbook_learned` event plus a YAML file in the run's
   `playbooks/learned/` folder). The same wording next time runs by rule, with no model call and
-  no second approval.
+  no second approval. A learned plan **generalises** (R75a): the package it was approved for
+  becomes a parameter (`{package}`, with `example:` keeping the original), and words that only
+  described that package ("480 V", "switchgear") are not kept. A goal such as *"Check the 15 kV
+  transformer quotes against the spec and report which comply"* then matches the same playbook by
+  rule when its package resolves from the goal (`resolve_package`; a holder or equipment id for
+  chase steps). An unresolved or ambiguous param falls back to the model. On other records the
+  read-only steps run without a new plan approval; every send still needs its own approval.
+  The ledger records `routed_by: learned`, the params and where the playbook came from.
 - **The conductor (1.2): `procure_package`.** A goal such as *"Get the 480 V switchgear package for
   Project Alpha ordered by 2027-03-15 within budget"* runs in code, with no planner call:
   `find_vendors` -> `compare_bids` -> `spec_check` -> `reconcile` -> a Tier-2 order email
@@ -331,8 +338,10 @@ The eval makes one model call per goal that the rules do not decide.
 - Quotes must follow one format (`<n>. <item> - qty N @ $X = $Y`, `Total:`, `Voltage:`,
   `Short-circuit rating:`, `Delivery: N weeks`). A quote in another format is `unverified` and
   excluded. An order is only drafted for a bid that states a total.
-- A learned playbook keeps the records it was approved with (its slots). Learning needs at least
-  3 content words in the goal, and `report` must be the last step.
+- A learned playbook generalises only slots the goal itself named (a package, a holder or equipment
+  id); other slots stay fixed. Holders and refs resolve by id only, not by name. A reworded goal
+  matches by one learned verb (the goal's first word) and one noun. Learning needs at least 3
+  content words in the goal (2 after the package words are dropped), and `report` must be last.
 - The model is a free-tier model (Groq) and the fake model is for tests only. The routing eval
   has not been run live yet, so there is no real-model accuracy number.
 

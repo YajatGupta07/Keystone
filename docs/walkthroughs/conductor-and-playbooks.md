@@ -136,6 +136,14 @@ The checkpoint `event_before` proves `plan_approval_requested` comes before `com
 `route_job` finds a learned playbook only when ALL its words appear and no other playbook or
 package fits. It then runs with no compile call and no new approval.
 
+**Generalised (R75a).** When the plan is learned, `learned_playbook(goal, steps, store)` turns the
+package id into `{package}` (`params: {package: package}`, `example: {package: PKG-SWGR-480}`) and
+drops the words that only named that package. `route_job` then needs one verb and one noun and a
+param that resolves from the new goal (`fill_params`: `resolve_package`, or the one holder/ref id
+named). Scenario `P-learned-reuse` reuses a fixture playbook on `PKG-XFMR-15KV`: `plan_proposed`
+says `routed_by: learned` with the new params, 0 planner calls, no emails; `explain CAS-<seq>`
+says "reused learned playbook ...". Any send step on new records still waits for its own approval.
+
 ---
 
 ## 4. MCP and `explain`
@@ -161,7 +169,8 @@ model yet, so there is no real-model number to quote.
   it also goes to the model. Both are traps in the eval. A negation in other words ("hold off on
   chasing") is not caught.
 - **Quote format.** `parse_quote` reads one format. Another layout is `unverified` and excluded.
-- **Learned slots are fixed.** A learned playbook keeps the records it was approved with.
+- **Learned slots.** Only slots the goal named become params (package, holder, ref, by id); a
+  reworded goal matches on one verb plus one noun; a name instead of an id does not resolve.
 - **Free-tier model.** Groq free tier. The fake model is for tests only.
 
 ---
