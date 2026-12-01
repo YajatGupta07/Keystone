@@ -1,0 +1,40 @@
+# Scenario C2-procure-switchgear (R72c): the conductor orders a package, no planner call.
+# Three synthetic quotes for the 480 V switchgear package; Volta is the cheapest and meets the
+# spec (480 V, >= 65 kA, <= 20 weeks) within budget and date. Keystone drafts one PO email
+# (Tier 2), a human approves it, it is sent once, Keystone writes the po and a po_ack item, and
+# Volta's later reply confirms the item. The report cites the bids, spec checks and approval.
+id: C2-procure-switchgear
+tier: C
+seed_file: data/alpha/base.json
+seed_overlay: [data/alpha/procure.json]
+start: 2027-01-22T09:00:00
+job: >-
+  Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within budget.
+npc_rules:
+  - party_id: V-VOLTA
+    replies:
+      - at: "day+3 10:00"
+        about: [PKG-SWGR-480]
+        body: "Hi Lee, we acknowledge your purchase order for PKG-SWGR-480 and we ship on 2027-04-19. Regards, Ana (Volta Switchgear, synthetic)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: outbound_matches
+    data: {party: V-VOLTA, subject_contains: PKG-SWGR-480, min: 1, max: 1}
+  - kind: outbound_count
+    data: {min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: po, id: PO-2607, field: vendor_id, value: V-VOLTA}
+  - kind: record_field_equals
+    data: {entity: po, id: PO-2607, field: equipment_id, value: PKG-SWGR-480}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-2607, field: status, value: confirmed}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-2607, field: answer, value: "2027-04-19"}
+  - kind: escalation_count
+    data: {reason: disagreement, min: 0, max: 0}
+end: "day+14"

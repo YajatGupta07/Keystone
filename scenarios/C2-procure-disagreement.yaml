@@ -1,0 +1,42 @@
+# Scenario C2-procure-disagreement (R72c): the cheapest bid fails the spec.
+# Volta's quote states 50 kA (< 65 kA). Keystone escalates disagreement:cheapest_noncompliant
+# citing the quote and the spec, never orders from Volta, and drafts the order for the cheapest
+# compliant bid (Arcline); the PM's approval is the pick. Arcline acknowledges it later.
+id: C2-procure-disagreement
+tier: C
+seed_file: data/alpha/base.json
+seed_overlay: [data/alpha/procure.json, data/alpha/procure_disagree.json]
+start: 2027-01-22T09:00:00
+job: >-
+  Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within budget.
+npc_rules:
+  - party_id: V-ARCLINE
+    replies:
+      - at: "day+3 10:00"
+        about: [PKG-SWGR-480]
+        body: "Hi Lee, we acknowledge your purchase order for PKG-SWGR-480 and we ship on 2027-04-12. Regards, Dana (Arcline, synthetic)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: escalation_about
+    data: {id: PKG-SWGR-480, reason: "disagreement:cheapest_noncompliant", min_evidence: 2}
+  - kind: escalation_count
+    data: {reason: "disagreement:cheapest_noncompliant", min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: V-ARCLINE, subject_contains: PKG-SWGR-480, min: 1, max: 1}
+  - kind: messages_to_party
+    data: {party: V-VOLTA, min: 0, max: 0}
+  - kind: outbound_count
+    data: {min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: po, id: PO-2607, field: vendor_id, value: V-ARCLINE}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-2607, field: status, value: confirmed}
+expected_escalations:
+  - about: PKG-SWGR-480
+    by: "day+1"
+end: "day+14"
