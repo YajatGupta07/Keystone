@@ -2825,7 +2825,7 @@ def test_done_rejected_while_a_late_submittal_is_uncovered(tmp_path):
     assert LATE <= set(note["done_rejected"])
     env.engine.wake(job, "timer")
     reasons = [e.reason for e in env.engine.state(job).escalations]
-    assert reasons.count("incomplete_done") == 1
+    assert len([r for r in reasons if r.startswith("incomplete_done:")]) == 1
 
 
 def test_done_honoured_once_every_late_submittal_is_covered(tmp_path):
@@ -3078,3 +3078,83 @@ def test_a_later_silence_cycle_is_escalated_again(tmp_path):
     env.engine.wake(job, "timer")
     first, second = silent()
     assert first.reason != second.reason and len(silent()) == 2
+
+
+# ---- R67: retry close-out, missing commitments, already-sent, done dedupe ------------------
+
+
+def test_outage_retry_blocked_by_the_gate_is_closed_out_not_retried_hourly(tmp_path):
+    """F6: the send failed on an outage; before the retry the reply moved the ball to ARCH."""
+    faults = FaultInjector([FaultRule("mail_send", T0, None, 1)])
+    env = Env(tmp_path, chase_then_wait(), faults=faults)
+    job = env.engine.start_job(GOAL)
+    approval = min(env.engine.wake(job, "start").awaiting)
+    assert env.engine.approve(approval).status == "failed"
+    (failed,) = [i for i in env.engine.state(job).intents.values() if i.status == "failed"]
+    sid = failed.action.args["about"][0]
+    env.store.append(
+        "entity_patch",
+        {"entity": "submittal", "id": sid, "patch": {"ball_in_court": "ARCH"}},
+        env.clock.now(),
+    )
+
+    env.engine.wake(job, "retry")
+
+    blocks = [e for e in env.engine.state(job).escalations if e.reason == "gate:ball_not_in_court"]
+    assert len(blocks) == 1
+    assert env.engine.next_wake_at(job) != env.clock.now() + timedelta(hours=1)
+    env.engine.wake(job, "timer")
+    assert len([e for e in env.engine.state(job).escalations
+                if e.reason == "gate:ball_not_in_court"]) == 1
+
+
+def test_a_named_submittal_without_a_commitment_is_escalated(tmp_path):
+    """F7: two different dates, a commitment only for S-262300-01."""
+    body = "We will resubmit S-262300-01 on 2027-01-15. S-262413-01 follows on 2027-01-22."
+    facts = {**SPLIT_FACTS, "commitments": [SPLIT_FACTS["commitments"][0]]}
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", body)
+
+    env.engine.wake(job, "inbound")
+
+    assert env.submittal("S-262300-01")["promised_date"] == "2027-01-15"
+    assert env.submittal("S-262413-01")["status"] == "pending"
+    reasons = [(e.about, e.reason) for e in env.engine.state(job).escalations]
+    assert ("S-262413-01", "ambiguous_dates") in reasons
+
+
+def test_a_repeated_already_sent_chase_is_blocked_not_swallowed(tmp_path):
+    """F8: the planner repeats chase 1 three days later."""
+    env = Env(tmp_path, planner(chase_late))
+    job = env.engine.start_job(GOAL)
+    for approval in env.engine.wake(job, "start").awaiting:
+        env.engine.approve(approval)
+    assert len(env.outbound()) == 4
+    env.clock.advance_to(T0 + timedelta(days=3))
+
+    env.engine.wake(job, "timer")
+
+    assert len(env.outbound()) == 4
+    reasons = [e.reason for e in env.engine.state(job).escalations]
+    assert "gate:already_sent" in reasons
+
+
+def test_incomplete_done_is_raised_again_for_a_different_gap(tmp_path):
+    """F11: the reason names the uncovered ids, so a later, different gap is not deduped."""
+    calls = []
+
+    def fn(card):
+        calls.append(1)
+        done = {"done": True, "report": {"lines": [], "at_risk": []}}
+        if len(calls) == 1:
+            return done
+        return {**done, "escalations": _late_escalations(card)[:1]}
+
+    env = Env(tmp_path, planner(fn))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    env.engine.wake(job, "timer")
+    reasons = [e.reason for e in env.engine.state(job).escalations
+               if e.reason.startswith("incomplete_done:")]
+    assert len(reasons) == 2 and reasons[0] != reasons[1]

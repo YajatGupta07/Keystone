@@ -784,6 +784,7 @@ REASONS = {
     "gate:missing_target": "gate_block",
     "gate:ball_not_in_court": "gate_block",
     "gate:no_items": "gate_block",
+    "gate:already_sent": "gate_block",
     "gate:no_evidence": "gate_block",
     "gate:provenance:bank": "provenance_block",
     "gate:provenance:new_contact": "provenance_block",

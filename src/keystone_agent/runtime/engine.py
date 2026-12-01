@@ -341,6 +341,7 @@ class _Wake:
     # every other job's intents, folded once per wake (review B8): only this job appends
     # while the wake runs, so they cannot change under it
     other_intents: list[IntentRecord] | None = None
+    proposed: set[str] = field(default_factory=set)  # keys the planner proposed this wake
     # this job's events, read once and dropped whenever the wake appends (R60)
     events: list[LedgerEvent] | None = None
 
@@ -668,7 +669,8 @@ class Engine:
                             options=["chase them", "close the job"],
                             evidence=[EvidenceRef(kind="record", id=sid) for sid in uncovered],
                             confidence=deterministic("incomplete_done").value,
-                            reason="incomplete_done",
+                            # the ids in the reason: a later, different gap is raised again
+                            reason=f"incomplete_done:{','.join(sorted(uncovered))}",
                         ),
                         score=deterministic("incomplete_done"),
                     )
@@ -1445,6 +1447,21 @@ class Engine:
                     c.quote,
                     "vendor promised date" if firm else f"vendor {c.strength} date",
                 )
+            for sid in facts.submittal_ids:  # R67 F7: named, but given no date of its own
+                if sid not in by_sid:
+                    self._escalate(
+                        ctx,
+                        Escalation(
+                            about=sid,
+                            question=f"Message {mid} gives dates for other submittals but "
+                            f"none for {sid}; what date is promised for it?",
+                            options=["confirm date", "ask vendor"],
+                            evidence=[msg_ref, EvidenceRef(kind="record", id=sid)],
+                            confidence=deterministic("ambiguous_dates").value,
+                            reason="ambiguous_dates",
+                        ),
+                        score=deterministic("ambiguous_dates"),
+                    )
         elif facts.promised_date is not None and facts.intent in _DATED_INTENTS:
             date_quotes = [q.text for q in facts.quotes if q.field == "promised_date"]
             iso_dates = {d for t in date_quotes for d in _ISO_DATE.findall(t)}
@@ -2082,6 +2099,16 @@ class Engine:
             return
         action = self._rekey_stale(ctx.job_id, action)
         action = self._name_items(action)
+        key = self._key(ctx.job_id, action)
+        prior = self.state(ctx.job_id).intents.get(key)
+        if action.type == "send_email" and key not in ctx.proposed and (
+            prior is not None and prior.status in _SETTLED
+        ):
+            # R67 F8: an earlier decision already sent exactly this; the outbox would swallow
+            # the repeat, so say so instead of staying silent
+            self._block(ctx, action, "already_sent")
+            return
+        ctx.proposed.add(key)
         withheld = self._withheld(ctx.job_id)
         if any(e.kind == "message" and e.id in withheld for e in action.evidence):
             # R42: nothing from a bank-change request (or a frozen sender) is persisted
@@ -2109,7 +2136,6 @@ class Engine:
             self._submit(ctx, action)
             return
         score = score_action(action, resolver)
-        key = self._key(ctx.job_id, action)
         self._note_confidence(ctx, action.step_id, key, score, action.confidence)
         if below_threshold(score, TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)):
             self._escalate(
@@ -2299,8 +2325,14 @@ class Engine:
         for record in self.state(ctx.job_id).intents.values():
             if record.action.step_id.startswith(_REDERIVED_STEPS):
                 continue
-            if record.status == "failed" and last_error.get(record.key) == "tool_unavailable":
-                self._submit(ctx, record.action)
+            if (
+                record.status == "failed"
+                and last_error.get(record.key) == "tool_unavailable"
+                and not self._submit(ctx, record.action)
+            ):
+                # R67 F6: the gate now refuses it (escalated once by _block); settle it, or
+                # next_wake_at would retry it hourly for ever
+                self._close_out(ctx, record, "blocked_on_resubmit")
 
     def _claim_check(self, job_id: str, report: Report, risk: list[RiskItem]) -> ClaimCheckResult:
         """Drop report lines whose evidence is unreal or does not contain what they claim
