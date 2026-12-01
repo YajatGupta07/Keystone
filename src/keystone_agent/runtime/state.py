@@ -15,7 +15,7 @@ Payload conventions ``fold`` relies on (other kinds are ignored):
   wins; ``fresh`` is the R45 approval snapshot ``{digest, versions}`` of a Tier-2 action)
 - ``approval_requested`` ``{key, approval_id, fresh?}``  (``fresh`` replaces the intent's)
 - ``approval_granted``   ``{approval_id, by}``
-- ``approval_denied``    ``{approval_id, note}``
+- ``approval_denied``    ``{approval_id, note, by}``
 - ``effect_executed``    ``{key, result}``
 - ``effect_confirmed``   ``{key}``
 - ``effect_failed``      ``{key, error}``; ``error == "approval_stale"`` (ruling R45) sets

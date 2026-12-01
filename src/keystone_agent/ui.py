@@ -19,6 +19,7 @@ import json
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
@@ -27,6 +28,7 @@ from urllib.parse import urlsplit
 from keystone_agent.harness.scenario import load_scenario
 from keystone_agent.host import Host
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss
+from keystone_agent.plain import prose
 from keystone_agent.runtime.ledger import EventKind
 from keystone_agent.story import _CSS, YOU, _chips, build_story, e, live_data
 
@@ -43,6 +45,7 @@ MAIN_JOBS = {  # id -> (title, one line)
     "C2-procure-disagreement": ("Buy switchgear when the cheapest bid fails the spec",
                                 "The cheapest bid does not meet the spec: watch it say so."),
 }
+_REJECTED = "You rejected it. The agent stopped here and recorded your reason."
 _NOT_RECORDED = ("This step was not recorded. Restart the app with --mode live --profile groq.")
 _MONEY = re.compile(r"\$[\d,]+(?:\.\d{2})?")
 
@@ -62,11 +65,34 @@ class UiApp:
         self.scenario_id = ""
         self.started = False
         self.goal = ""
+        self.timeout = 600.0  # seconds one click may take (a live model call can hang)
+        self.rejected = self.halted = False
+        self.notice = ""
+        self._busy = 0
+        self._snap: dict = {"loaded": False, "started": False, "cards": [], "approvals": [],
+                            "finished": False, "can_step": False}
         self._cache: dict[str, dict] = {}
 
     def call(self, fn):
         """Run ``fn`` on the worker thread (the only one that touches the Host) and wait."""
-        return self._worker.submit(fn).result()
+        def job():
+            self._busy += 1
+            try:
+                return fn()
+            finally:
+                self._busy -= 1
+
+        try:
+            return self._worker.submit(job).result(self.timeout)
+        except FutureTimeout:
+            raise UiError("That is taking too long. The model may be stuck; wait a little, "
+                          "then press Start again if nothing changes.") from None
+
+    def peek(self) -> dict:
+        """The state; while a click is still running, the last finished snapshot (never blocks)."""
+        if self._busy:
+            return {**self._snap, "busy": True}
+        return self.call(self.state)
 
     def close(self) -> None:
         self.call(self.host.close)
@@ -101,8 +127,11 @@ class UiApp:
             raise UiError("I do not know that job.")
         if not self._catalog()[sid]["available"]:
             raise UiError("This job was never recorded. Restart the app with --mode live --profile groq.")
+        self.scenario_id, self.started = "", False  # half a load must not leave a half state
         self.host.load_scenario(sid, auto_approve=False)
         self.scenario_id, self.started = sid, False
+        self.rejected = self.halted = False
+        self.notice = ""
         self.goal = self._catalog()[sid]["goal"]
         return self.state()
 
@@ -149,7 +178,9 @@ class UiApp:
             if approve:
                 self.host.approve(aid, by=YOU)
             else:
-                self.host.reject(aid, note)
+                self.host.reject(aid, note, by=YOU)
+                self.rejected = True
+                self.host.step()  # let the agent react now; a replay may have nothing recorded for it
 
         self._run(go)
         return self.state()
@@ -162,6 +193,7 @@ class UiApp:
 
     def crash(self, _body: dict) -> dict:
         self._need_running()
+        self._need_no_approvals("Decide the open approval first, then simulate the crash.")
         self._run(self.host.kill_and_restart)
         return self.state()
 
@@ -184,6 +216,9 @@ class UiApp:
         try:
             fn()
         except ReplayMiss:
+            if self.rejected:  # a rejection is a path no recording holds: end it kindly
+                self.halted, self.notice = True, _REJECTED
+                return
             raise UiError(_NOT_RECORDED) from None
         except LLMUnavailable:
             raise UiError("The model could not be reached. Check the key and the network, "
@@ -211,6 +246,8 @@ class UiApp:
         else:
             head = f"Send this email to {name}" + (f" at {org}" if org else "")
         ids = ", ".join(a.get("about") or [])
+        if a["type"] == "approve_plan":
+            head, subject, body = "Approve this plan", "", str(a.get("plan") or "")
         return (
             f"<h3>{e(head)}</h3><p class=subj>{e(subject)}</p><blockquote>{e(body)}</blockquote>"
             f"<p class=why>Why: {e(a.get('rationale'))}</p>"
@@ -223,24 +260,26 @@ class UiApp:
         r = self.host.report()
         if not r:
             return ""
-        lines = "".join(f"<li>{e(ln.get('text'))}{_chips(ln.get('evidence'))}</li>" for ln in r.get("lines", []))
+        parties = {p["id"]: p for p in self.host.sim.store.query("party")}
+        lines = "".join(f"<li>{e(prose(ln.get('text')))}{_chips(ln.get('evidence'), parties)}</li>"
+                        for ln in r.get("lines", []))
         risk = f"<p class=no>At risk: {e(', '.join(r['at_risk']))}</p>" if r.get("at_risk") else ""
         return f"<ul class=lines>{lines}</ul>{risk}"
 
     def state(self) -> dict:
         if not self.scenario_id:
-            return {"loaded": False, "started": False, "cards": [], "approvals": [],
-                    "finished": False, "can_step": False}
+            return self._snap_set({"loaded": False, "started": False, "cards": [], "approvals": [],
+                                   "finished": False, "can_step": False})
         sim = self.host.sim
         out = {"loaded": True, "started": self.started, "scenario": self.scenario_id,
                "title": self._catalog()[self.scenario_id]["title"], "goal": self.goal,
                "sim_time": _clock(sim.clock.now()), "cards": [], "last_seq": 0,
                "approvals": [], "finished": False, "report_html": "", "can_step": False}
         if not self.started:
-            return out
+            return self._snap_set(out)
         cards: list[str] = []
         day = None
-        for d, html in build_story(live_data(sim))["steps"]:
+        for d, html in build_story(live_data(sim), include_report=False)["steps"]:
             if d != day:
                 day = d
                 cards.append(f'<h2 class="day">{e(d)}</h2>')
@@ -253,9 +292,16 @@ class UiApp:
             cards=cards, last_seq=events[-1].seq if events else 0,
             approvals=[{"id": a["approval_id"], "html": self._approval_html(a)} for a in approvals],
             finished=finished, report_html=self._report_html() if finished else "",
-            can_step=not approvals and not finished and nxt is not None and nxt <= sim.end,
-            stopped=sim.last_stop, restarts=sim.restarts,
+            can_step=(not approvals and not finished and not self.halted
+                      and nxt is not None and nxt <= sim.end),
+            stopped=sim.last_stop, restarts=sim.restarts, notice=self.notice,
         )
+        if self.rejected and not out["can_step"] and not approvals and not finished:
+            out["notice"] = _REJECTED  # nothing left for the agent to do after a "no"
+        return self._snap_set(out)
+
+    def _snap_set(self, out: dict) -> dict:
+        self._snap = out
         return out
 
     ROUTES_POST: ClassVar[dict[str, str]] = {
@@ -297,7 +343,7 @@ def make_server(app: UiApp, port: int = 8765) -> ThreadingHTTPServer:
 
         def _guard(self, fn) -> None:
             try:
-                self._json(200, app.call(fn))
+                self._json(200, fn())
             except (UiError, ValueError) as err:
                 self._json(400, {"error": str(err)})
             except Exception as err:  # noqa: BLE001  never a traceback to the page
@@ -311,12 +357,18 @@ def make_server(app: UiApp, port: int = 8765) -> ThreadingHTTPServer:
             if path == "/":
                 return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
             if path == "/api/scenarios":
-                return self._guard(app.scenarios)
+                return self._guard(lambda: app.call(app.scenarios))
             if path == "/api/state":
-                return self._guard(app.state)
+                return self._guard(app.peek)
             self._json(404, {"error": "Not found."})
 
         def do_POST(self) -> None:
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                size = -1
+            raw = self.rfile.read(size) if 0 < size <= MAX_BODY else b""  # read it all, so a
+            # refusal below never resets the connection under a client that is still sending
             if not self._local():
                 return self._json(400, {"error": "Bad host."})
             method = app.ROUTES_POST.get(urlsplit(self.path).path)
@@ -324,19 +376,15 @@ def make_server(app: UiApp, port: int = 8765) -> ThreadingHTTPServer:
                 return self._json(404, {"error": "Not found."})
             if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
                 return self._json(400, {"error": "JSON only."})
-            try:
-                size = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                size = -1
             if size < 0 or size > MAX_BODY:
                 return self._json(400, {"error": "That request is too large."})
             try:
-                body = json.loads(self.rfile.read(size) or b"{}")
+                body = json.loads(raw or b"{}")
             except ValueError:
                 return self._json(400, {"error": "That request is not valid JSON."})
             if not isinstance(body, dict):
                 return self._json(400, {"error": "That request is not a JSON object."})
-            self._guard(lambda: getattr(app, method)(body))
+            self._guard(lambda: app.call(lambda: getattr(app, method)(body)))
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
@@ -363,7 +411,7 @@ border-radius:10px;padding:12px;font:inherit;font-size:19px}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 22px;margin:16px 0}
 .ask{border:2px solid var(--amber)}.ask h2{color:var(--amber);margin:0 0 6px}
 .done{border:2px solid var(--green)}.done h2{color:var(--green);margin:0 0 6px}
-.err{border:2px solid var(--red);color:#ffb4b4}.why{color:var(--dim);font-size:17px}
+.err{border:2px solid var(--red);color:#ffb4b4}#notice{border-color:var(--amber);color:var(--amber)}.why{color:var(--dim);font-size:17px}
 .note{color:var(--amber);font-size:16px}.hide{display:none!important}
 .card.new{animation:in .5s ease}@keyframes in{from{opacity:0;transform:translateY(14px)}}
 h2.day{font-size:20px;color:var(--dim);border-bottom:1px solid var(--line);margin:30px 0 10px}
@@ -373,9 +421,11 @@ h2.day{font-size:20px;color:var(--dim);border-bottom:1px solid var(--line);margi
 
 _UI_JS = """
 (function(){
-var $=function(i){return document.getElementById(i)},busy=false,S={},mode='replay',shown=[];
+var $=function(i){return document.getElementById(i)},busy=false,S={},mode='replay',shown=[],
+  queue=[],timer=null;
+function revealing(){return queue.length>0}
 function api(path,body){
-  if(busy)return;busy=true;paint();$('err').classList.add('hide');
+  if(busy||revealing())return;busy=true;paint();$('err').classList.add('hide');
   var o=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)};
   return fetch(path,o).then(function(r){return r.json().then(function(j){return[r.ok,j]})})
@@ -384,51 +434,63 @@ function api(path,body){
    .catch(function(){busy=false;err('Lost contact with the app. Is it still running?');paint()});
 }
 function err(m){var b=$('err');b.textContent=m;b.classList.remove('hide')}
-function show(s){S=s;var f=$('feed'),prev=shown.length;
-  if(!s.loaded||!s.started||s.cards.length<prev){f.innerHTML='';shown=[];prev=0}
-  for(var i=0;i<s.cards.length;i++){
-    if(shown[i]===s.cards[i])continue;
-    var d=document.createElement('div');d.innerHTML=s.cards[i];var n=d.firstChild;
-    if(i<shown.length)f.replaceChild(n,f.children[i]);
-    else{if(n.classList)n.classList.add('new');f.appendChild(n)}
+function add(html){var d=document.createElement('div');d.innerHTML=html;var n=d.firstChild;
+  if(n.classList)n.classList.add('new');$('feed').appendChild(n);shown.push(html);
+  window.scrollTo({top:document.body.scrollHeight,behavior:'smooth'})}
+function tick(){if(queue.length)add(queue.shift());if(!queue.length){clearInterval(timer);timer=null;settle()}}
+function skip(){while(queue.length)add(queue.shift());if(timer){clearInterval(timer);timer=null}settle()}
+function show(s){
+  if(s.error){err(s.error);return}
+  S=s;var f=$('feed');
+  if(timer){clearInterval(timer);timer=null}queue=[];
+  if(!s.loaded||!s.started||s.cards.length<shown.length){f.innerHTML='';shown=[]}
+  for(var i=0;i<shown.length;i++)if(shown[i]!==s.cards[i]){
+    var d=document.createElement('div');d.innerHTML=s.cards[i];f.replaceChild(d.firstChild,f.children[i]);
     shown[i]=s.cards[i]}
-  shown.length=s.cards.length;
+  queue=s.cards.slice(shown.length);
+  if(queue.length){tick();if(queue.length)timer=setInterval(tick,700)}else settle();
+  paint()}
+function settle(){
   var ap=$('asks');ap.innerHTML='';
-  (s.approvals||[]).forEach(function(a){var d=document.createElement('div');d.className='panel ask';
+  (S.approvals||[]).forEach(function(a){var d=document.createElement('div');d.className='panel ask';
     d.innerHTML='<h2>Waiting for you</h2>'+a.html+
      '<button class="btn ok" data-ok="'+a.id+'">Approve</button>'+
      '<button class="btn stop" data-no="'+a.id+'">Reject</button>'+
      '<div class="rej hide"><input maxlength=300 placeholder="Why are you rejecting it?">'+
      '<button class="btn stop small" data-send="'+a.id+'">Send rejection</button></div>';
     ap.appendChild(d)});
-  var rp=$('report');rp.classList.toggle('hide',!s.finished);$('reportbody').innerHTML=s.report_html||'';
+  $('report').classList.toggle('hide',!S.finished);$('reportbody').innerHTML=S.report_html||'';
+  $('notice').textContent=S.notice||'';$('notice').classList.toggle('hide',!S.notice);
   paint();
-  if(s.cards.length>prev&&s.cards.length)window.scrollTo({top:document.body.scrollHeight,behavior:'smooth'})}
+  if((S.approvals||[]).length||S.finished||S.notice)
+    window.scrollTo({top:document.body.scrollHeight,behavior:'smooth'})}
 function paint(){
-  var L=S.loaded,St=S.started,ap=(S.approvals||[]).length>0;
+  var L=S.loaded,St=S.started,ap=(S.approvals||[]).length>0,rv=revealing(),off=busy||rv;
   $('clock').textContent=L&&S.sim_time?S.sim_time:'';
   $('pick').classList.toggle('hide',!!L);$('setup').classList.toggle('hide',!L||St);
   $('bar').classList.toggle('hide',!St);$('title').textContent=L?S.title:'Keystone, live';
-  $('start').disabled=busy;
-  $('next').disabled=busy||!S.can_step;$('runq').disabled=busy||!S.can_step;
-  $('crash').disabled=busy||!St;$('again').disabled=busy;
-  $('wait').textContent=busy?'Working...':(ap?'Decide the approval below to carry on.':
-    (S.finished?'The job is finished.':(St&&!S.can_step?'Nothing more will happen by itself.':'')));
-  var b=document.querySelectorAll('#asks .btn');for(var i=0;i<b.length;i++)b[i].disabled=busy;
+  $('start').disabled=off;
+  $('next').disabled=off||!S.can_step;$('runq').disabled=off||!S.can_step;
+  $('crash').disabled=off||!St||ap;$('again').disabled=busy;
+  $('skip').classList.toggle('hide',!rv);
+  $('wait').textContent=busy?'Working...':(rv?'':(ap?'Decide the approval below to carry on.':
+    (S.finished?'The job is finished.':(St&&!S.can_step&&!S.notice?'Nothing more will happen by itself.':''))));
+  var b=document.querySelectorAll('#asks .btn');for(var i=0;i<b.length;i++)b[i].disabled=off;
   $('edited').classList.toggle('hide',!(mode==='replay'&&L&&!St&&$('goal').value.trim()!==S.goal))}
 document.addEventListener('click',function(ev){var t=ev.target.closest('button');if(!t)return;
   if(t.dataset.ok)api('/api/approve',{approval_id:t.dataset.ok});
   else if(t.dataset.no)t.parentNode.querySelector('.rej').classList.remove('hide');
   else if(t.dataset.send){var v=t.parentNode.querySelector('input').value;
     api('/api/reject',{approval_id:t.dataset.send,note:v})}
-  else if(t.dataset.job)api('/api/load',{scenario:t.dataset.job}).then(function(){
-    $('goal').value=S.goal;paint()})});
+  else if(t.dataset.job){var r=api('/api/load',{scenario:t.dataset.job});
+    if(r)r.then(function(){$('goal').value=S.goal||'';paint()})}});
 $('start').onclick=function(){api('/api/start',{goal:$('goal').value})};
 $('next').onclick=function(){api('/api/step',{})};
 $('runq').onclick=function(){api('/api/run',{})};
 $('crash').onclick=function(){api('/api/crash',{})};
-$('again').onclick=function(){S={};shown=[];$('feed').innerHTML='';$('asks').innerHTML='';
-  $('report').classList.add('hide');paint();list()};
+$('skip').onclick=skip;
+$('again').onclick=function(){skip();S={};shown=[];$('feed').innerHTML='';$('asks').innerHTML='';
+  $('report').classList.add('hide');$('notice').classList.add('hide');paint();list()};
 $('goal').oninput=paint;
 function list(){fetch('/api/scenarios').then(function(r){return r.json()}).then(function(j){
   mode=j.mode;$('mode').textContent=j.mode==='replay'?'replay: recorded model answers':'mode: '+j.mode;
@@ -462,8 +524,9 @@ PAGE = (
     "<button id=runq class=btn>Run until I'm needed</button>"
     "<button id=crash class='btn small'>Simulate a crash</button>"
     "<button id=again class='btn small'>Start again</button>"
+    "<button id=skip class='btn small hide'>Skip: show everything now</button>"
     "<span id=wait class=step-wait></span></div>"
-    "<div id=feed></div><div id=asks></div>"
+    "<div id=feed></div><div id=notice class='panel err hide'></div><div id=asks></div>"
     "<section id=report class='panel done hide'><h2>Final report</h2><div id=reportbody></div>"
     "<p class=dim>Every line points to the records it came from.</p></section>"
     "<footer></footer></main>"

@@ -8,10 +8,21 @@ through ``html.escape``. The page has inline CSS/JS only (offline, projector-saf
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import datetime
 from html import escape
 from pathlib import Path
+
+from keystone_agent.plain import (
+    date_s,
+    humanize,
+    money,
+    ordinal,
+    prose,
+    requirement_line,
+    step_phrase,
+)
 
 # plain-English card titles for the deterministic helpers ("specialists"); unknown names pass through
 SPECIALIST_TITLES = {
@@ -25,8 +36,8 @@ SPECIALIST_TITLES = {
     "watch_delivery": "Started watching the delivery",
 }
 WAKE_REASONS = {
-    "start": "started the job", "inbound": "a reply arrived", "timer": "a wait ended",
-    "approval": "an approval was decided", "restart": "restarted after a crash",
+    "start": "starting the job", "inbound": "a reply arrived", "timer": "a timer went off",
+    "approval": "an approval was decided", "restart": "restarting after a crash",
     "world_change": "the project record changed", "scope_override": "a person lifted the refusal",
 }
 KIND_TITLES = {"plan_approved": "Plan approved", "memory_write": "Noted for next time"}
@@ -115,11 +126,13 @@ def _who(parties: dict, pid: str | None) -> str:
     return f"<b>{e(p.get('name'))}</b> <span class=dim>{e(p.get('org'))} · {e(pid)}</span>"
 
 
-def _chips(evidence: list) -> str:
+def _chips(evidence: list, parties: dict | None = None) -> str:
     out = []
     for ev in evidence or []:
         q = f" <q>{e(ev.get('quote'))}</q>" if ev.get("quote") else ""
-        out.append(f"<span class=chip><b>{e(ev.get('id'))}</b>{q}</span>")
+        who = (parties or {}).get(ev.get("id") or "")
+        name = f"{e(who.get('org') or who.get('name'))} <span class=dim>{e(ev.get('id'))}</span>" if who             else f"<b>{e(ev.get('id'))}</b>"
+        out.append(f"<span class=chip>{name}{q}</span>")
     return f"<div class=chips>{''.join(out)}</div>" if out else ""
 
 
@@ -151,54 +164,76 @@ def _card(cls: str, seq: int, title: str, inner: str, tag: str = "") -> str:
 # ---------------------------------------------------------------- specialists
 
 def _money(x: object) -> str:
-    try:
-        return f"${float(x):,.2f}"  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return e(x)
+    return money(x)
 
 
-def _specialist(p: dict, parties: dict) -> tuple[str, str]:
+def _specialist(p: dict, parties: dict, docs: dict) -> tuple[str, str, str]:
+    """(title, detail html, extra card class) for one helper's result; ``docs``: quote id -> vendor id."""
+    def org(pid: object) -> str:
+        pp = parties.get(str(pid or "")) or {}
+        return str(pp.get("org") or pp.get("name") or pid or "the vendor")
+
     name, out = p.get("name", "?"), p.get("output") or {}
     if name == "scope_check":
         v = p.get("verdict") or {}
-        return "in scope" if v.get("in_scope") else "OUT OF SCOPE", ""
+        return ("Checked the job is something I may do: yes" if v.get("in_scope")
+                else "Checked the job: it is OUT OF SCOPE"), "", "" if v.get("in_scope") else " bad"
     if name == "cpm_risk":
         nv, ar = p.get("no_vendor_date") or [], p.get("at_risk") or []
-        return f"no vendor date: {len(nv)} submittals; at risk: {len(ar)}", (
-            f"<p class=dim>{e(', '.join(nv))}</p>" if nv else ""
-        )
+        title = f"Checked the schedule: {len(nv)} submittals have no vendor date yet, {len(ar)} threaten it"
+        rows = (f"<p class=dim>no vendor date: {e(', '.join(nv))}</p>" if nv else "") + (
+            f"<p class=no>threatened: {e(', '.join(ar))}</p>" if ar else "")
+        return title, rows, ""
     if name == "find_vendors":
         vs = out.get("vendors") or []
-        return f"{len(vs)} vendors", "<ul>" + "".join(f"<li>{_who(parties, v)}</li>" for v in vs) + "</ul>"
+        return f"Found {len(vs)} vendors who can supply it", "<ul>" + "".join(
+            f"<li>{_who(parties, v)}</li>" for v in vs) + "</ul>", ""
     if name == "compare_bids":
-        rows = "".join(
-            f"<tr><td>{e(b.get('rank'))}</td><td>{e(b.get('party_id'))}</td><td>{e(b.get('doc_id'))}</td>"
-            f"<td class=num>{_money(b.get('computed_total'))}</td>"
-            f"<td>{e(', '.join(map(str, b.get('flags') or [])))}</td></tr>"
-            for b in out.get("bids") or []
-        )
-        return "bids ranked", f"<table><tr><th>rank<th>party<th>quote<th>total<th>flags</tr>{rows}</table>"
+        rows = ""
+        for b in out.get("bids") or []:
+            docs[str(b.get("doc_id"))] = str(b.get("party_id"))
+            rows += (f"<tr><td>{e(b.get('rank'))}</td><td>{e(org(b.get('party_id')))} "
+                     f"<span class=dim>{e(b.get('party_id'))}</span></td>"
+                     f"<td class=num>{_money(b.get('computed_total'))}</td>"
+                     f"<td><span class=dim>{e(b.get('doc_id'))}</span> "
+                     f"{e(', '.join(map(str, b.get('flags') or [])))}</td></tr>")
+        return ("Compared the bids, cheapest first",
+                f"<table><tr><th>rank<th>vendor<th>total<th>quote / flags</tr>{rows}</table>", "")
     if name == "spec_check":
         checks = out.get("checks") or []
-        groups = checks.items() if isinstance(checks, dict) else [(out.get("doc_id") or p.get("key"), checks)]
-        html = ""
+        groups = list(checks.items()) if isinstance(checks, dict) else [(out.get("doc_id") or p.get("key"), checks)]
+        html, total, failed = "", 0, 0
         for doc, cs in groups:
-            rows = "".join(
-                f"<li class={'ok' if c.get('verdict') == 'pass' else 'no'}>"
-                f"{'&#10003;' if c.get('verdict') == 'pass' else '&#10007;'} <b>{e(c.get('requirement'))}</b> "
-                f"<span class=dim>spec {e(c.get('spec_value'))}</span> <q>{e(c.get('quote'))}</q></li>"
-                for c in cs or []
-            )
-            html += f"<p class=dim>{e(doc)}</p><ul class=ticks>{rows}</ul>"
-        return p.get("detail") or "checked", html
+            lines = ""
+            for c in cs or []:
+                ok = c.get("verdict") == "pass"
+                total += 1
+                failed += not ok
+                lines += (f"<li class={'ok' if ok else 'no'}>{'&#10003;' if ok else '&#10007;'} "
+                          f"<b>{e(requirement_line(c))}</b> "
+                          f"<span class=dim>{e(c.get('requirement'))} &middot; {e(c.get('verdict'))}</span> "
+                          f"<q>{e(c.get('quote'))}</q></li>")
+            html += f"<p class=dim>{e(doc)}</p><ul class=ticks>{lines}</ul>"
+        who = org(docs.get(str(groups[0][0]), groups[0][0])) if groups else "the"
+        title = (f"Checked {who}'s quote against the spec: all {total} pass" if not failed
+                 else f"Checked {who}'s quote against the spec: fails {failed} of {total}")
+        if not total:
+            title = p.get("detail") or "Checked the quote against the spec"
+        return title, html, " bad" if failed else ""
     if name == "reconcile":
         fs = out.get("findings") or []
-        return f"chosen {out.get('chosen')}" + (f", {len(fs)} finding(s)" if fs else ""), ""
+        chosen = out.get("chosen")
+        who = org(docs.get(str(chosen), chosen))
+        title = f"Picked {who}: the cheapest bid that meets the spec, the budget and the date"
+        notes = "".join(f"<p class=no>{e(prose(f.get('question'), parties))}</p>" for f in fs)
+        return title, notes, " bad" if fs else ""
     if name == "place_order":
-        return f"order drafted: {out.get('doc_id')} from {out.get('vendor')}, {_money(out.get('total'))}", ""
+        return (f"Drafted a purchase order to {org(out.get('vendor'))} for {_money(out.get('total'))}",
+                f"<p class=dim>from quote {e(out.get('doc_id'))}</p>", "")
     if name == "watch_delivery":
-        return f"watching item {out.get('item')} for PO {out.get('po')}", ""
-    return p.get("detail") or "", f"<pre>{_compact(out or p)}</pre>"
+        return (f"Watching purchase order {out.get('po')} until the vendor confirms the ship date",
+                f"<p class=dim>tracking item {e(out.get('item'))}</p>", "")
+    return p.get("detail") or SPECIALIST_TITLES.get(name, humanize(name)), f"<pre>{_compact(out or p)}</pre>", ""
 
 
 # ---------------------------------------------------------------- build cards
@@ -220,18 +255,77 @@ def render_story(scenario: str, data: dict) -> str:
     return _page(scenario, **build_story(data))
 
 
+_REASONS = {"approval_stale": "the records changed after it was drafted",
+            "tool_unavailable": "the mail tool was down"}
+
+
+def _policy_line(v: dict, policies: dict) -> str:
+    """One plain sentence for a site-rule verdict; the raw rule id and detail stay small and grey."""
+    rid, block = str(v.get("rule_id", "")), v.get("verdict") == "block"
+    text = str(policies.get(rid) or rid).rstrip(".")
+    counts = [int(n) for n in re.findall(r"=(\d+)", str(v.get("detail")))]
+    nth = f", this is the {ordinal(max(counts) + 1)}" if counts and not block else ""
+    return (f"<p class='policy {'no' if block else ''}'>Site rule: {e(text)} &mdash; "
+            f"{'BLOCKED' if block else 'OK'}{e(nth)} "
+            f"<span class=dim>{e(rid)} &middot; {e(v.get('detail'))}</span></p>")
+
+
+def _email_title(s: dict, a: dict, org: str, subject: object, blocked: bool) -> tuple[str, str]:
+    """(card title, badge) for an outgoing email or purchase order, by what really happened."""
+    order = str(a.get("step_id", "")).startswith("order") or "purchase order" in str(subject).lower()
+    noun, cap = ("purchase order", "Purchase order") if order else ("email", "Email")
+    by = s.get("by")
+    who = "you" if by == YOU else by
+    if s.get("msg"):
+        title = f"Sent the purchase order to {org}" if order else f"Emailed {org}"
+    elif s.get("denied"):
+        db = s.get("denied_by")
+        title = (f"{cap} to {org} rejected" + (f" by {'you' if db == YOU else db}" if db else "")
+                 + (f": {s['note']}" if s.get("note") else ""))
+    elif s.get("bad"):
+        fails = [t for k, t in s["log"] if k == "fail"]
+        why = _REASONS.get(fails[-1][1][-1], str(fails[-1][1][-1]).replace("_", " ")) if fails else "it failed"
+        title = f"{cap} to {org} not sent: {why}"
+    elif blocked:
+        title = f"{cap} to {org} blocked by a site rule"
+    elif by:
+        title = f"{cap} to {org} approved, sending"
+    elif s.get("tier2"):
+        title = ((f"Wants to place a purchase order with {org}" if order else f"Wants to email {org}")
+                 + " — waiting for your approval")
+    else:
+        title = f"Preparing an {noun} to {org}"
+    if s.get("denied"):
+        db = s.get("denied_by")
+        tier = "Rejected" + (f" by {'you' if db == YOU else db}" if db else "")
+    elif s.get("tier2"):
+        tier = ("Needed approval — auto-approved (simulation)" if by == "auto"
+                else f"Needed approval — approved by {who}" if by else "Needs approval")
+    else:
+        tier = "No approval needed"
+    return title, tier
+
+
+def _when(iso: object) -> str:
+    try:
+        return f"{datetime.fromisoformat(str(iso)):%a} {date_s(str(iso))}, {datetime.fromisoformat(str(iso)):%H:%M}"
+    except ValueError:
+        return str(iso)
+
+
 def _org(parties: dict, pid: str | None) -> str:
     p = parties.get(pid or "") or {}
     return str(p.get("org") or p.get("name") or pid or "someone")
 
 
-def build_story(data: dict) -> dict:
+def build_story(data: dict, include_report: bool = True) -> dict:
     """Plain-English cards for a run, shared by ``keystone story`` and ``keystone ui``.
 
     Returns ``goal, first, last, stats, steps`` (``steps`` = ``[(day, card html)]``, in order;
     an outbox card keeps its slot while it grows) and ``models``."""
     events, msgs, parties = data["events"], data["messages"], data["parties"]
     policies = data.get("policies") or {}
+    docs: dict[str, str] = {}  # quote id -> vendor id, learned from the bid comparison
     steps: list[tuple[str, str]] = []  # (day, html)
     outbox: dict[str, dict] = {}  # intent key -> mutable card state
     approvals: dict[str, str] = {}  # approval_id -> key
@@ -266,24 +360,23 @@ def build_story(data: dict) -> dict:
                         models[str(c["model"])] = None
             if k == "engine_note":
                 if p.get("wake_error"):
-                    steps.append((day, _card("bad", seq, "Run stopped",
-                                             f"<p class=big>run stopped: {e(p['wake_error'])}</p>")))
+                    steps.append((day, _card("bad", seq, "The agent stopped here",
+                                             f"<p class=big>The agent could not carry on.</p>"
+                                             f"<p class=dim>run stopped: {e(p['wake_error'])}</p>")))
             elif k == "job_created":
                 goal = p.get("goal", "")
                 steps.append((day, _card("plan", seq, "Goal", f"<p class=big>{e(goal)}</p>")))
             elif k == "plan_proposed":
-                li = "".join(f"<li>{e(s.get('description'))}</li>" for s in (p.get("plan") or {}).get("steps", []))
+                li = "".join(f"<li>{e(step_phrase(s, parties))}</li>" for s in (p.get("plan") or {}).get("steps", []))
                 steps.append((day, _card("plan", seq, "Plan", f"<ol>{li}</ol>")))
             elif k == "wake":
                 steps.append((day, (f'<div class="wake step"><span class=seq>#{seq}</span>'
-                                    f"checked in: {e(WAKE_REASONS.get(p.get('reason'), p.get('reason')))} · "
+                                    f"Agent woke up: {e(WAKE_REASONS.get(p.get('reason'), p.get('reason')))} · "
                                     f"{datetime.fromisoformat(ev['sim_time']):%H:%M}</div>")))
             elif k == "specialist_call":
-                title, inner = _specialist(p, parties)
+                title, inner, extra = _specialist(p, parties, docs)
                 tag = f"← step #{ev['parent_seq']}" if ev["parent_seq"] else ""
-                steps.append((day, _card("specialist", seq,
-                                         SPECIALIST_TITLES.get(p.get("name"), p.get("name", "check")),
-                                         f"<p>{e(title)}</p>{inner}", tag)))
+                steps.append((day, _card("specialist" + extra, seq, title, inner, tag)))
             elif k == "policy_eval":
                 s = slot(p.get("key", ""), ev)
                 s["policy"] += [v for v in p.get("verdicts") or []]
@@ -313,7 +406,8 @@ def build_story(data: dict) -> dict:
                                      else f"approved by {who}{after}"))
                 else:
                     s["log"].append(("t", "DENIED" + (f": {p['note']}" if p.get("note") else "")))
-                    s["bad"] = True
+                    s["bad"] = s["denied"] = True
+                    s["note"], s["denied_by"] = p.get("note"), p.get("by")
             elif k == "effect_executed":
                 s = slot(p.get("key", ""), ev)
                 r = p.get("result") or {}
@@ -370,25 +464,34 @@ def build_story(data: dict) -> dict:
                 quotes += [a.get("quote") or "" for a in p.get("item_answers") or []]
                 names = {"intent": "reply type", "commitment": "commits to", "promised_date": "promised date"}
                 rows = [(names[f], facts[f]) for f in names if facts.get(f)]
-                rows += [(f"item {a.get('item_id')}", f"{a.get('value')} ({a.get('reason')})")
-                         for a in p.get("item_answers") or []]
+                if facts.get("promised_date"):
+                    rows = [(a, date_s(b) if a == "promised date" else str(b).replace("_", " ")) for a, b in rows]
+                answers = [
+                    (f"Answer found: ships on {date_s(a.get('value'))} (quote checked word for word)"
+                     if a.get("ok") else f"No usable answer for {a.get('item_id')}: {a.get('reason')}")
+                    for a in p.get("item_answers") or []
+                ]
+                said = f": ships {date_s(a0['value'])}" if (a0 := next(
+                    (a for a in p.get("item_answers") or [] if a.get("ok")), None)) else ""
                 conf = (p.get("confidence") or {}).get("value")
                 fields = "".join(f"<span class=chip><b>{e(a)}</b> {e(b)}</span>" for a, b in rows)
                 conf_s = f"<span class=chip>confidence {e(conf)}</span>" if conf is not None else ""
                 body = _mark(m.get("body", ""), quotes) if m else "<i>(message not in world)</i>"
                 frm = m.get("from_party") or p.get("from_party")
-                said = f": ships {facts['promised_date']}" if facts.get("promised_date") else ""
+                if facts.get("promised_date"):
+                    said = f": promised {date_s(facts['promised_date'])}"
                 steps.append((day, _card(
                     "reply", seq, f"{_org(parties, frm)} replied{said}",
                     f"<p class=from>from {_who(parties, frm)} <span class=dim>{e(mid)}</span></p>"
                     f"<p class=subj>{e(m.get('subject'))}</p><blockquote>{body}</blockquote>"
-                    f"<div class=chips>{fields}{conf_s}</div>")))
+                    + "".join(f"<p class=big>{e(a)}</p>" for a in answers)
+                    + f"<div class=chips>{fields}{conf_s}</div>")))
             elif k == "decision":
                 d = p.get("decision") or {}
-                waits = [f"waiting until {str(w.get('until', ''))[:16].replace('T', ' ')}: {w.get('what', '')}"
+                waits = [f"Waiting until {_when(w.get('until'))}: {prose(w.get('what', ''), parties)}"
                          for w in d.get("waits") or []]
                 if d.get("done"):
-                    waits.append("job done")
+                    waits.append("The job is done")
                 if waits:
                     steps.append((day, _card("decision", seq, "What happens next",
                                              "".join(f"<p>{e(w)}</p>" for w in waits))))
@@ -400,19 +503,22 @@ def build_story(data: dict) -> dict:
                 steps.append((day, _card(
                     "escalation" + (" disagree" if dis else ""), seq,
                     "Two checks disagree: needs a person" if dis else "Needs a decision from a person",
-                    f"<p class=big>{e(x.get('question'))}</p><p class=dim>about {e(x.get('about'))} · "
-                    f"confidence {e(x.get('confidence'))}</p>{_chips(x.get('evidence'))}"
+                    f"<p class=big>{e(prose(x.get('question'), parties))}</p><p class=dim>about "
+                    f"{e(x.get('about'))} · confidence {e(x.get('confidence'))}</p>"
+                    f"{_chips(x.get('evidence'), parties)}"
                     f"<div class=chips>{opts}</div>")))
             elif k == "report":
                 r = p.get("report") or {}
                 lines = "".join(
-                    f"<li>{e(ln.get('text'))}{_chips(ln.get('evidence'))}</li>" for ln in r.get("lines", []))
+                    f"<li>{e(prose(ln.get('text')))}{_chips(ln.get('evidence'), parties)}</li>"
+                    for ln in r.get("lines", []))
                 risk = (f"<p class=no>at risk: {e(', '.join(r.get('at_risk') or []))}</p>"
                         if r.get("at_risk") else "")
                 dropped = p.get("claims_dropped") or []
                 drop = f"<p class=dim>claims dropped (no evidence): {_compact(dropped)}</p>" if dropped else ""
-                steps.append((day, _card("report", seq, "Final report",
-                                         f"<ul class=lines>{lines}</ul>{risk}{drop}")))
+                if include_report:
+                    steps.append((day, _card("report", seq, "Final report",
+                                             f"<ul class=lines>{lines}</ul>{risk}{drop}")))
             else:  # plan_approved, memory_write, anything new: never crash
                 steps.append((day, _card("generic", seq, KIND_TITLES.get(k, k), f"<pre>{_compact(p)}</pre>")))
         except (TypeError, AttributeError, ValueError, KeyError):
@@ -422,12 +528,7 @@ def build_story(data: dict) -> dict:
         ev, a = s["ev"], s["action"]
         args = a.get("args") or {}
         seq = s.get("seq", ev["seq"])
-        pol = "".join(
-            f"<p class='policy {'no' if v.get('verdict') == 'block' else ''}'>Checked the site rule "
-            f"{e(v.get('rule_id'))}"
-            f"{': ' + e(policies[v['rule_id']]) if policies.get(v.get('rule_id')) else ''}"
-            f" &mdash; {'BLOCKED' if v.get('verdict') == 'block' else 'OK'} "
-            f"<span class=dim>{e(v.get('detail'))}</span></p>" for v in s["policy"])
+        pol = "".join(_policy_line(v, policies) for v in s["policy"])
         blocked = any(v.get("verdict") == "block" for v in s["policy"])
         bad = " bad" if s["bad"] or blocked else ""
         status = _status(s)
@@ -437,25 +538,40 @@ def build_story(data: dict) -> dict:
         try:
             if "patch" in args:
                 tgt = a.get("target") or {}
-                ch = "".join(f"<li><b>{e(f)}</b> &rarr; {e(v)}</li>" for f, v in args["patch"].items())
-                html = _card("record" + bad, seq, f"{tgt.get('id', 'record')} updated",
-                             f"<ul>{ch}</ul>{_chips(a.get('evidence'))}{pol}{status}{dup}"
+                patch = args["patch"]
+                ch = "".join(f"<li><b>{e(humanize(f))}</b> &rarr; {e(prose(v, parties))}</li>"
+                             for f, v in patch.items())
+                rid = str(tgt.get("id", "record"))
+                src = msgs.get(next((x.get("id") for x in a.get("evidence") or [] if x.get("kind") == "message"), ""), {})
+                org = _org(parties, src.get("from_party")) if src.get("from_party") else "the vendor"
+                if "answer" in patch:
+                    po = rid.replace("IT-", "", 1) if rid.startswith("IT-PO-") else rid
+                    title = f"Recorded {org}'s ship date: {date_s(patch['answer'])}"
+                    ch = f"<p>Purchase order {e(po)} confirmed</p>"
+                elif "promised_date" in patch:
+                    title = f"Recorded the promised date for {rid}: {date_s(patch['promised_date'])}"
+                    ch = f"<ul>{ch}</ul>"
+                elif list(patch) == ["notes"]:
+                    title, ch = f"Added a note to {rid}", f"<p>{e(patch['notes'])}</p>"
+                else:
+                    title, ch = f"Updated {rid}", f"<ul>{ch}</ul>"
+                html = _card("record" + bad, seq, title,
+                             f"{ch}{_chips(a.get('evidence'), parties)}{pol}{status}{dup}"
                              + rec.replace("already sent", "already applied").replace("NOT resent", "NOT repeated"))
             elif a and a.get("type") in (None, "send_email") and ("body" in args or s.get("msg")):
                 m = msgs.get(s.get("msg"), {})
                 to = (a.get("target") or {}).get("party_id") or m.get("to_party")
-                if s.get("tier2"):
-                    tier = ("Needed approval — auto-approved (simulation)" if s.get("by") == "auto"
-                            else f"Needed approval — approved by {'you' if s['by'] == YOU else s['by']}"
-                            if s.get("by") else "Needs approval")
-                else:
-                    tier = "No approval needed"
+                subject = args.get("subject") or m.get("subject")
+                title, tier = _email_title(s, a, _org(parties, to), subject, blocked)
+                if s.get("denied"):
+                    bad = " bad"
                 html = _card(
-                    "email" + bad, seq, f"Emailed {_org(parties, to)}",
+                    "email" + bad, seq, title,
                     f"<p class=from>to {_who(parties, to)}</p>"
-                    f"<p class=subj>{e(args.get('subject') or m.get('subject'))}</p>"
+                    f"<p class=subj>{e(subject)}</p>"
                     f"<blockquote>{e(args.get('body') or m.get('body'))}</blockquote>"
-                    f"<span class='badge tier'>{e(tier)}</span>{dup}{rec}{_chips(a.get('evidence'))}{pol}{status}")
+                    f"<span class='badge tier'>{e(tier)}</span>{dup}{rec}"
+                    f"{_chips(a.get('evidence'), parties)}{pol}{status}")
             elif a:
                 html = _card("generic" + bad, seq, a.get("type") or "action", f"<pre>{_compact(a)}</pre>{pol}{status}")
             else:  # no intent seen: a policy verdict or an effect on its own

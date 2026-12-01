@@ -484,14 +484,14 @@ class Engine:
                 )
         return outcome
 
-    def reject(self, approval_id: str, note: str) -> None:
+    def reject(self, approval_id: str, note: str, by: str = "human") -> None:
         job_id, record = self._find_approval(approval_id)
         if record.status not in ("awaiting_approval", "failed"):
             raise ValueError(f"{approval_id} is {record.status}; only awaiting or failed")
         self.ledger.append(
             job_id,
             EventKind.approval_denied,
-            {"approval_id": approval_id, "note": note},
+            {"approval_id": approval_id, "note": note, "by": by},
             self.clock.now(),
         )
 

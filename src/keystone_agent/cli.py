@@ -278,7 +278,7 @@ def ui(
     from keystone_agent.ui import UiApp, make_server
 
     host = Host(
-        _load(config, profile, mode), REPO_ROOT / "runs" / "ui", mode, repo_root=REPO_ROOT
+        _load(config, profile, mode), REPO_ROOT / "runs" / "ui" / f"port-{port}", mode, repo_root=REPO_ROOT
     )
     ui_app = UiApp(host)
     server = make_server(ui_app, port)

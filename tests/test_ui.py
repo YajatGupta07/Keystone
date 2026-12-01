@@ -45,7 +45,7 @@ def ui(tmp_path):
     server = make_server(app, 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     client = Client(server.server_address[1])
-    client.server, client.run_dir = server, tmp_path
+    client.server, client.run_dir, client.app = server, tmp_path, app
     yield client
     server.shutdown()
     server.server_close()
@@ -77,13 +77,14 @@ def finish(c: Client, s: dict, use_next: bool) -> dict:
 @pytest.mark.parametrize("scenario", MAIN)
 def test_main_scenarios_finish_with_presenter_approvals(ui, scenario):
     s = finish(ui, start(ui, scenario), use_next=False)
-    assert s["finished"] and s["report_html"] and "Final report" in "".join(s["cards"])
+    assert s["finished"] and s["report_html"]
+    assert "Final report" not in "".join(s["cards"])  # the report shows once, in its own panel
     by = [e["payload"]["by"] for e in load_run(ui.run_dir / scenario)["events"]
           if e["kind"] == "approval_granted"]
     assert by and set(by) == {"presenter"}
     page = "".join(s["cards"])
     assert "approved by you" in page
-    for jargon in ("specialist_call", "policy_eval", "Tier 2"):
+    for jargon in ("specialist_call", "policy_eval", "Tier 2", "find_vendors", "min_ka pass"):
         assert jargon not in page
 
 
@@ -104,13 +105,26 @@ def test_next_step_refused_while_approval_open(ui):
     assert "$155,500.00" in s["approvals"][0]["html"]
 
 
-def test_crash_while_waiting_shows_restart_and_finishes(ui):
+def test_crash_refused_while_approval_open(ui):
     s = start(ui, "C2-procure-switchgear")
     while not s["approvals"]:
         s = ui.post("/api/run")[1]
+    code, err = ui.post("/api/crash")
+    assert code == 400 and "approval" in err["error"].lower()
+    assert ui.post("/api/approve", {"approval_id": s["approvals"][0]["id"]})[0] == 200  # still healthy
+
+
+@pytest.mark.parametrize("scenario", MAIN)
+def test_crash_after_approvals_still_finishes(ui, scenario):
+    s = start(ui, scenario)
+    while not s["approvals"]:
+        s = ui.post("/api/run")[1]
+    s = ui.post("/api/approve", {"approval_id": s["approvals"][0]["id"]})[1]
+    while s["approvals"]:  # decide every open request first
+        s = ui.post("/api/approve", {"approval_id": s["approvals"][0]["id"]})[1]
     code, s = ui.post("/api/crash")
-    assert code == 200 and 'class="band restart' in "".join(s["cards"])
-    assert s["restarts"] == 1 and s["approvals"]
+    assert code == 200, s
+    assert 'class="band restart' in "".join(s["cards"]) and s["restarts"] == 1
     assert finish(ui, s, use_next=False)["finished"]
 
 
@@ -122,9 +136,13 @@ def test_reject_needs_note_and_never_a_traceback(ui):
     code, err = ui.post("/api/reject", {"approval_id": aid})
     assert code == 400 and "why" in err["error"]
     code, out = ui.post("/api/reject", {"approval_id": aid, "note": "too dear"})
-    assert code in (200, 400) and "Traceback" not in json.dumps(out)
-    if code == 200:
-        assert "DENIED: too dear" in "".join(out["cards"])
+    assert code == 200 and "Traceback" not in json.dumps(out)
+    page = "".join(out["cards"])
+    assert "rejected by you: too dear" in page and "Emailed" not in page
+    assert out["notice"] or out["can_step"]
+    by = [e["payload"].get("by") for e in load_run(ui.run_dir / "C2-procure-switchgear")["events"]
+          if e["kind"] == "approval_denied"]
+    assert by == ["presenter"]
 
 
 def test_edited_goal_in_replay_is_a_friendly_error(ui):
@@ -150,7 +168,7 @@ def test_scenarios_list_main_four_first_with_plain_titles(ui):
         ("/api/approve", {"approval_id": "AP-x"}, {}),
         ("/api/load", None, {"raw": b"{not json"}),
         ("/api/load", None, {"raw": b"[1]"}),
-        ("/api/load", None, {"raw": b"x" * 70_000}),
+        ("/api/load", None, {"raw": b"x" * 100, "headers": {"Content-Length": "70000"}}),
         ("/api/load", {"scenario": "A3"}, {"headers": {"Content-Type": "text/plain"}}),
         ("/api/load", {"scenario": "A3"}, {"headers": {"Host": "evil.example"}}),
     ],
@@ -184,3 +202,62 @@ def test_host_step_moves_one_instant(tmp_path):
     assert first is not None
     assert host.step()["sim_time"] == first.isoformat()
     host.close()
+
+
+def test_waiting_email_is_not_called_emailed(ui):
+    s = start(ui, "C2-procure-switchgear")
+    while not s["approvals"]:
+        s = ui.post("/api/run")[1]
+    page = "".join(s["cards"])
+    assert "Wants to place a purchase order with Volta Switchgear Co." in page
+    assert "waiting for your approval" in page and "Emailed" not in page and "Sent the purchase order" not in page
+
+
+def test_plain_english_cards(ui):
+    s = finish(ui, start(ui, "C2-procure-switchgear"), use_next=False)
+    page = "".join(s["cards"])
+    for text in ("Find vendors who can supply the package", "Check each quote against the spec",
+                 "Short-circuit rating: needs at least 65 kA, quote says 65 kA",
+                 "Voltage: needs 480 V, quote says 480 V", "Delivery: needs within 20 weeks, quote says 16 weeks",
+                 "Checked Volta Switchgear Co.&#x27;s quote against the spec: all 3 pass",
+                 "Picked Volta Switchgear Co.: the cheapest bid that meets",
+                 "Recorded Volta Switchgear Co.&#x27;s ship date: 19 Apr 2027",
+                 "Agent woke up: starting the job", "Sent the purchase order to Volta Switchgear Co.",
+                 "Answer found: ships on 19 Apr 2027 (quote checked word for word)", "this is the 1st"):
+        assert text in page, text
+    assert "find_vendors on package" not in page and "min_ka pass" not in page
+
+
+def test_failed_load_leaves_no_half_state(ui, monkeypatch):
+    def boom(*_a, **_k):
+        raise ValueError("disk full")
+    monkeypatch.setattr(ui.app.host, "load_scenario", boom)
+    assert ui.post("/api/load", {"scenario": "A3"})[0] == 400
+    assert ui.get("/api/state")[1]["loaded"] is False
+    assert ui.post("/api/start", {"goal": "x"})[0] == 400
+
+
+def test_slow_call_times_out_politely_and_state_still_answers(ui, monkeypatch):
+    import time
+
+    ui.app.timeout = 0.3
+    monkeypatch.setattr(ui.app.host, "load_scenario", lambda *_a, **_k: time.sleep(1.0))
+    code, err = ui.post("/api/load", {"scenario": "A3"})
+    assert code == 400 and "too long" in err["error"]
+    t0 = time.time()
+    assert ui.get("/api/state")[0] == 200 and time.time() - t0 < 0.8  # never queued behind the hung call
+    time.sleep(1.0)
+
+
+def test_plan_approval_panel_shows_the_plan(ui):
+    s = start(ui, "C2-procure-switchgear")
+    while not s["approvals"]:
+        s = ui.post("/api/run")[1]
+
+    def render() -> str:
+        view = {**ui.app.host.approvals()[0], "type": "approve_plan",
+                "plan": "1. Ask <b>Volta</b> for a date"}
+        return ui.app._approval_html(view)
+
+    html = ui.app.call(render)
+    assert "Approve this plan" in html and "1. Ask &lt;b&gt;Volta&lt;/b&gt; for a date" in html

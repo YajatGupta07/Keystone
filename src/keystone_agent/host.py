@@ -310,11 +310,11 @@ class Host:
             "key": intent.key,
         }
 
-    def reject(self, approval_id: str, note: str) -> dict:
+    def reject(self, approval_id: str, note: str, by: str = "human") -> dict:
         intent = self._intent(approval_id)
         if intent.status not in ("awaiting_approval", "failed"):
             raise ValueError(f"approval {approval_id} is {intent.status}; cannot reject")
-        self.sim.reject(approval_id, note)
+        self.sim.reject(approval_id, note, by=by)
         return {"approval_id": approval_id, "status": "rejected", "key": intent.key}
 
     def override_scope(self, job_id: str | None, note: str) -> dict:

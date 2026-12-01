@@ -213,3 +213,64 @@ def test_orphan_policy_card_and_block_red():
     html = synth(ev(1, "policy_eval", {"key": "Z", "verdicts": [
         {"rule_id": "POL-1", "verdict": "block", "detail": "too many"}]}))
     assert "POL-1" in html and 'class="card policy bad' in html
+
+
+# ---- plain English (live-ui fix round) -------------------------------------------------------
+
+PARTIES = {"V-X": {"id": "V-X", "name": "Ana", "org": "Xylo Co."}}
+
+
+def plain(*events, messages=None, policies=None) -> str:
+    return render_story("X", {"events": list(events), "messages": messages or {}, "parties": PARTIES,
+                              "policies": policies or {}})
+
+
+def test_email_titles_follow_what_happened():
+    ask = ev(2, "approval_requested", {"approval_id": "AP", "key": "K1"})
+    assert "Wants to email Xylo Co. \u2014 waiting for your approval" in plain(ev(1, "intent", INTENT), ask)
+    assert "Emailed" not in plain(ev(1, "intent", INTENT), ask)
+    denied = plain(ev(1, "intent", INTENT), ask,
+                   ev(3, "approval_denied", {"approval_id": "AP", "note": "too dear", "by": "presenter"}))
+    assert "Email to Xylo Co. rejected by you: too dear" in denied and "Emailed" not in denied
+    stale = plain(ev(1, "intent", INTENT), ask, ev(3, "approval_granted", {"approval_id": "AP", "by": "presenter"}),
+                  ev(4, "effect_failed", {"key": "K1", "error": "approval_stale"}))
+    assert "Email to Xylo Co. not sent: the records changed after it was drafted" in stale
+    sent = plain(ev(1, "intent", INTENT), ev(2, "effect_executed", {"key": "K1", "result": {"message_id": "M-1"}}))
+    assert "Emailed Xylo Co." in sent
+
+
+def test_purchase_order_wording():
+    order = {"action": {**INTENT["action"], "step_id": "order-PKG"}, "key": "K1"}
+    html = plain(ev(1, "intent", order), ev(2, "approval_requested", {"approval_id": "AP", "key": "K1"}))
+    assert "Wants to place a purchase order with Xylo Co." in html
+
+
+def test_plan_spec_policy_and_record_sentences():
+    html = plain(
+        ev(1, "plan_proposed", {"plan": {"steps": [{"id": "find_vendors", "description": "find_vendors on package"},
+                                                    {"id": "x", "description": "ask V-X about it_now"}]}}),
+        ev(2, "specialist_call", {"name": "compare_bids", "output": {"bids": [
+            {"rank": 1, "party_id": "V-X", "doc_id": "D-1", "computed_total": 155500.0}]}}),
+        ev(3, "specialist_call", {"name": "spec_check", "output": {"doc_id": "D-1", "checks": [
+            {"requirement": "min_ka", "verdict": "fail", "quote": "Short-circuit rating: 50 kA", "spec_value": 65.0},
+            {"requirement": "voltage", "verdict": "pass", "quote": "Voltage: 480 V", "spec_value": 480.0}]}}),
+        ev(4, "policy_eval", {"key": "K1", "verdicts": [{"rule_id": "POL-1", "verdict": "pass", "kind": "rate_limit",
+                                                         "detail": "prior: S=1; limit 2"}]}),
+        ev(5, "intent", {"action": {"type": "update_record", "step_id": "a", "target": {"entity": "submittal",
+            "id": "S-1"}, "args": {"patch": {"promised_date": "2027-01-15"}}, "evidence": []}, "key": "K1"}),
+        policies={"POL-1": "At most 2 chases per vendor in 30 days."},
+    )
+    assert "Find vendors who can supply the package" in html and "ask Xylo Co. about it_now" in html
+    assert "Checked Xylo Co.&#x27;s quote against the spec: fails 1 of 2" in html
+    assert "Short-circuit rating: needs at least 65 kA, quote says 50 kA" in html
+    assert "$155,500" in html and "Xylo Co." in html
+    assert "Site rule: At most 2 chases per vendor in 30 days &mdash; OK, this is the 2nd" in html
+    assert "Recorded the promised date for S-1: 15 Jan 2027" in html
+
+
+def test_plain_helpers():
+    from keystone_agent.plain import date_s, money, prose
+
+    assert date_s("2027-04-19") == "19 Apr 2027" and date_s("soon") == "soon"
+    assert money(155500.0) == "$155,500" and money(12.5) == "$12.50"
+    assert prose("ships 2027-04-19 for $155,500.00") == "ships 19 Apr 2027 for $155,500"

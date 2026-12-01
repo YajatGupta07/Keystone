@@ -353,10 +353,10 @@ class Simulation:
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
         return outcome[0] if outcome else None
 
-    def reject(self, approval_id: str, note: str) -> None:
+    def reject(self, approval_id: str, note: str, by: str = "human") -> None:
         """Deny an awaiting (or failed) Tier-2 action; the job wakes at the next step."""
         self._require_job()
-        self._engine.reject(approval_id, note)
+        self._engine.reject(approval_id, note, by=by)
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
 
     def override_scope(self, note: str, by: str = "human") -> None:
