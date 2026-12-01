@@ -183,6 +183,33 @@ with 0 invariant violations, both clean and with the process killed at a crash p
 A judge can reach the same behaviours live with `sim_inject` (`date_slip`, `price_change`,
 `approver_away`, `vendor_reply`, ...): see `test_b_scenarios.py::test_injected_*`.
 
+## New jobs and cascades
+
+Keystone also runs jobs it was never built for (ruling R68), with no planner call per wake.
+
+- **Tracked items.** The world holds `po` records and engine-owned `item` records
+  (`po_ack`: a vendor must acknowledge a purchase order with a date; `closeout_doc`: a vendor
+  must send a document). Only a verified reply, applied by the engine through the gate, changes
+  an item's `status`, `answer` and `answer_quote`.
+- **Router and compiler.** A goal that names submittals keeps the built-in path, byte for byte
+  (`tests/runtime/test_a3_prompt_hash.py` pins the A3 prompt hashes). Any other goal is compiled
+  once into a `JobSpec` (`chase_confirm`, `collect_doc`, `report_only` or `unsupported`) by one
+  model call; code validates the primitive, the selector fields and that it matches items.
+  An `unsupported` or invalid spec refuses the job once (`unsupported_job`, `jobspec_invalid`)
+  with the list of what Keystone can do.
+- **Chase runner.** Each open item gets a templated Tier-2 email (`Confirmation needed: <ref>
+  (<id>)`), spaced and capped by the active `rate_limit` policies counted per item id. A reply
+  is read by one quarantined extractor call; the answer's quote must be verbatim and pass the
+  same checks as the submittal path (acknowledgement cue, one unhedged date, attach cue and no
+  deferral). Unverifiable answers escalate `item_unverified`; two unanswered chases plus 2
+  business days escalate `item_silent`.
+
+| Job | Scenario | What Keystone does |
+|---|---|---|
+| Six purchase orders to acknowledge | `G-po-ack.yaml` | Five vendors confirm with a ship date, one never answers: two chases, then `item_silent` |
+| Closeout documents for GEN-2A | `G-closeout-docs.yaml` | The O&M manual is confirmed from its sentence; "warranty letter to follow" is not an answer, so the item is chased again and escalates |
+| "Find deliveries that clash with crane slots" | `C-unsupported-crane.yaml` | Refuses once with `unsupported_job`; sends nothing |
+
 ## Hard rules and where the code enforces them
 
 | Brief requirement | Enforced in |
@@ -232,8 +259,9 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 
 ## Known limitations
 
-- **One job family so far.** Only late-submittal chasing (A3) is built. The other five OFCI
-  phases and the failed-factory-test "cascade" are Phases 3 and later.
+- **Two job families.** Late-submittal chasing (A3) and tracked-item chasing (PO
+  acknowledgements, closeout documents; R68). The other OFCI phases and the failed-factory-test
+  "cascade" are not built yet.
 - **No-key demo recording pending.** `keystone demo` needs a committed real-model recording.
 - **Rule-raised escalations are certain by design.** Escalations raised by deterministic
   checks carry confidence 1.0 with the rule as their signal; everything model-derived is

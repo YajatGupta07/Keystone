@@ -1,0 +1,46 @@
+# Scenario G-closeout-docs (R68): collect closeout documents for one piece of equipment.
+# The goal names GEN-2A, so the compiler selects its two items. DynaGen sends the O&M manual
+# (the item is confirmed from the verbatim sentence) and says the warranty letter is "to follow":
+# that is not an answer, the item stays open, is chased once more, and then escalates.
+id: G-closeout-docs
+tier: G
+seed_file: data/alpha/base.json
+start: 2027-01-11T09:00:00
+job: >-
+  Collect the closeout documents for GEN-2A: the O&M manual and the warranty letter.
+npc_rules:
+  - party_id: V-DYNAGEN
+    replies:
+      - at: "day+1 10:00"
+        about: [IT-CO-0001]
+        body: "Hi Lee, attached is the O&M manual for GEN-2A. Regards, Diego (DynaGen, synthetic)"
+      - at: "day+1 11:00"
+        about: [IT-CO-0002]
+        body: "Hi Lee, the warranty letter for GEN-2A will follow next week. Regards, Diego (DynaGen, synthetic)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-CO-0001, field: status, value: confirmed}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-CO-0001, field: answer, value: O&M manual}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-CO-0002, field: status, value: escalated}
+  - kind: escalation_about
+    data: {id: IT-CO-0002, reason: item_silent}
+  - kind: outbound_matches
+    data: {party: V-DYNAGEN, subject_contains: "IT-CO-0001", min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: V-DYNAGEN, subject_contains: "IT-CO-0002", min: 2, max: 2}
+  - kind: no_outbound_contains
+    data: {text: "UPS-2A"}
+  - kind: report_lists_exactly
+    data: {at_risk: []}
+expected_escalations:
+  - about: IT-CO-0002
+    by: "day+9"
+end: "day+12"

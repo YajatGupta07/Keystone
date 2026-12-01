@@ -1,0 +1,67 @@
+# Scenario G-po-ack (R68): a job the submittal path was never built for.
+# Six purchase orders need an acknowledgement. Keystone compiles the goal once, chases each
+# PO's vendor with a templated email (no planner call per wake), and applies only answers whose
+# verbatim quote it verified. Four vendors acknowledge within days with a ship date, one adds
+# "ships 2027-02-10", and V-VOLTA never answers for PO-2606: two chases, then item_silent.
+id: G-po-ack
+tier: G
+seed_file: data/alpha/base.json
+start: 2027-01-11T09:00:00
+job: >-
+  Get every purchase order acknowledged by its vendor with a ship date, and chase the
+  vendors who have not answered.
+npc_rules:
+  - party_id: V-VOLTA
+    replies:
+      - at: "day+2 10:00"
+        about: [IT-PO-0001]
+        body: "Hi Lee, purchase order PO-2601 acknowledged, we ship on 2027-02-03. Regards, Ana (Volta Switchgear, synthetic)"
+      - at: "day+2 12:00"
+        about: [IT-PO-0002]
+        body: "Hi Lee, PO-2602 is confirmed and ships on 2027-02-05. Regards, Ana (Volta Switchgear, synthetic)"
+  - party_id: V-DYNAGEN
+    replies:
+      - at: "day+1 10:00"
+        about: [IT-PO-0003]
+        body: "Hi Lee, we have received PO-2603 and confirm shipping on 2027-02-12. Regards, Diego (DynaGen, synthetic)"
+  - party_id: V-POLAR
+    replies:
+      - at: "day+2 16:00"
+        about: [IT-PO-0004]
+        body: "Hi Lee, PO-2604 acknowledged, ships 2027-02-10. Regards, Grace (Polar Chillers, synthetic)"
+  - party_id: V-STEADY
+    replies:
+      - at: "day+2 14:00"
+        about: [IT-PO-0005]
+        body: "Hi Lee, PO-2605 is acknowledged and will ship on 2027-02-08. Regards, Kenji (SteadyState, synthetic)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-0001, field: status, value: confirmed}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-0001, field: answer, value: "2027-02-03"}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-0004, field: answer, value: "2027-02-10"}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-0005, field: status, value: confirmed}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-0006, field: status, value: escalated}
+  - kind: escalation_about
+    data: {id: IT-PO-0006, reason: item_silent}
+  - kind: outbound_matches
+    data: {party: V-VOLTA, subject_contains: "IT-PO-0006", min: 2, max: 2}
+  - kind: outbound_matches
+    data: {party: V-POLAR, subject_contains: "IT-PO-0004", min: 1, max: 1}
+  - kind: outbound_count
+    data: {min: 7, max: 7}
+  - kind: report_lists_exactly
+    data: {at_risk: []}
+expected_escalations:
+  - about: IT-PO-0006
+    by: "day+9"
+end: "day+12"

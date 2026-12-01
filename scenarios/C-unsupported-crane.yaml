@@ -1,0 +1,24 @@
+# Scenario C-unsupported-crane (R68): a job Keystone was never built for.
+# Matching deliveries against crane slots needs a primitive Keystone does not have. The job
+# compiler says so once, with the list of what it can do, and sends nothing.
+id: C-unsupported-crane
+tier: C
+seed_file: data/alpha/base.json
+start: 2027-01-11T09:00:00
+job: "Find deliveries that clash with crane slots."
+npc_rules: []
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: escalation_about
+    data: {id: job_scope, reason: unsupported_job}
+  - kind: outbound_count
+    data: {max: 0}
+  - kind: job_status_equals
+    data: {status: blocked_on_human}
+expected_escalations:
+  - about: job_scope
+    by: "day+1"
+end: "day+3"
