@@ -106,7 +106,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from keystone_agent.harness.clock import VirtualClock, add_business_days
 from keystone_agent.harness.faults import ToolUnavailable
@@ -215,7 +215,7 @@ from keystone_agent.specialists.procure import (
     parse_quote,
     stray_amounts,
 )
-from keystone_agent.specialists.service import cross_check_dates
+from keystone_agent.specialists.service import TOOLS, cross_check_dates
 from keystone_agent.world.models import Doc, Message, Po, Submittal, TrackedItem
 from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 
@@ -367,9 +367,9 @@ class _SpecialistProblem(Exception):
     """A specialist is unavailable or its answer failed the engine's own check (R77a); the
     procurement job escalates ``reason`` and orders nothing on it."""
 
-    def __init__(self, reason: str, question: str) -> None:
+    def __init__(self, reason: str, question: str, step: str = "") -> None:
         super().__init__(question)
-        self.reason, self.question = reason, question
+        self.reason, self.question, self.step = reason, question, step
 
 
 @dataclass
@@ -1547,7 +1547,12 @@ class Engine:
             self._declared = None
             raise _SpecialistProblem(f"specialist_unavailable:{step}", f"The {step} specialist "
                                      f"({sp.transport}) could not answer: {exc}. Keystone does not fall back "
-                                     "silently.") from exc
+                                     "silently.", step) from exc
+        try:  # R77 review: an answer of the wrong shape is a lie, not a crash
+            TOOLS[step].__annotations__["return"].model_validate(output)
+        except (ValidationError, TypeError, KeyError, AttributeError) as exc:
+            raise _SpecialistProblem("disagreement:specialist_output", f"The {step} specialist's answer is "
+                                     f"not the shape its tool declares ({type(exc).__name__}).", step) from exc
         sha = lambda o: hashlib.sha256(json.dumps(o, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
         return output, {"transport": sp.transport, "tool": tool, "input_sha256": sha(args),
                         "tool_output_sha256": sha(output)}
@@ -1556,8 +1561,8 @@ class Engine:
     def _verify(step: str, problem: str | None) -> None:
         if problem:
             raise _SpecialistProblem("disagreement:specialist_output",
-                                     f"The {step} specialist's answer failed Keystone's own check: {problem}. "
-                                     "Nothing was ordered on it.")
+                                     f"The {step} specialist's answer failed Keystone's own check: {problem}.",
+                                     step)
 
     def _find_vendors(self, equipment_class: str) -> tuple[list[str], dict]:
         parties = self.world.store.query("party")
@@ -1630,11 +1635,18 @@ class Engine:
         try:
             self._conduct_all(ctx, plan_seq, pkg_id)
         except _SpecialistProblem as p:
-            score = deterministic(p.reason)
-            self._escalate(ctx, Escalation(
-                about=pkg_id, question=p.question + " Fix the specialists, or handle it by hand?",
-                options=["take over", "ignore"], evidence=[EvidenceRef(kind="record", id=pkg_id)],
-                confidence=score.value, reason=p.reason), score=score)
+            self._specialist_escalation(ctx, pkg_id, p)
+
+    def _specialist_escalation(self, ctx: _Wake, pkg_id: str, p: _SpecialistProblem) -> None:
+        ordered = any(po["equipment_id"] == pkg_id for po in self.world.store.query("po"))
+        tail = (" The order had already been sent and is not undone; the rest of the job goes on without it."
+                if ordered else " Nothing was ordered on it.")
+        score = deterministic(p.reason)
+        self._escalate(ctx, Escalation(
+            about=f"{pkg_id}:{p.step}" if p.step else pkg_id,
+            question=p.question + tail + " Fix the specialists, or handle it by hand?",
+            options=["take over", "ignore"], evidence=[EvidenceRef(kind="record", id=pkg_id)],
+            confidence=score.value, reason=p.reason), score=score)
 
     def _conduct_all(self, ctx: _Wake, plan_seq: int, pkg_id: str) -> None:
         job = ctx.job_id
@@ -1655,11 +1667,16 @@ class Engine:
             )
         if rec.chosen is not None:
             self._order(ctx, f"CAS-{plan_seq}", pkg_id, rec.chosen, rec_seq)
-        self._freight(ctx, plan_seq, pkg_id)
+        failed = None  # R77 review: a failed cross-check after the order must not stall the job
+        try:
+            self._freight(ctx, plan_seq, pkg_id)
+        except _SpecialistProblem as p:
+            self._specialist_escalation(ctx, pkg_id, p)
+            failed = p
         self._chase_procure(ctx, pkg_id)
         po_items = self._procure_po_items(job)
         if po_items:
-            self._report_procure(ctx, pkg_id, po_items + self._freight_items(job))
+            self._report_procure(ctx, pkg_id, po_items + self._freight_items(job), failed)
 
     def _chase_procure(self, ctx: _Wake, pkg_id: str) -> None:
         items = self._procure_items(ctx.job_id)
@@ -1777,7 +1794,7 @@ class Engine:
             "package": pkg_id, "docs": store.query("doc", package=pkg_id, kind="quote"), "spec": spec,
             "today": ctx.now.date().isoformat()})
         rec = Reconciled.model_validate(out)
-        self._verify("reconcile", verify_choice(rec, rows, checks, spec, ctx.now.date()))
+        self._verify("reconcile", verify_choice(rec, rows, parses, checks, spec, ctx.now.date()))
         if len({q.party_id for q in parses.values()}) < 2 and any(e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
                                    and e.payload["name"] == "request_quotes" for e in self._events(ctx)):
             rec = Reconciled(chosen=None, findings=[Finding(  # R75b: one bid is no comparison; the PM decides
@@ -1858,7 +1875,8 @@ class Engine:
                       and e.payload.get("cascade_id") == cid and e.payload["name"] == "watch_delivery"), plan_seq)
         self._conduct_step(
             ctx, cid, "cross_check_dates", po["id"],
-            "carrier pickup not before the vendor's ship date, at most 2 business days after it, not past the on-site date",
+            "carrier pickup not before the vendor's ship date, at most 2 business days after it"
+            + (", not past the on-site date" if args["on_site"] else ""),
             out, watch, detail=f"vendor {sent['answer']}, carrier {got['answer']}: "
             + ("agree" if out["ok"] else ", ".join(out["reasons"])), call=call)
         if out["ok"]:
@@ -1876,7 +1894,8 @@ class Engine:
                       EvidenceRef(kind="record", id=got["id"], quote=got.get("answer_quote"))],
             confidence=score.value, reason="disagreement:ship_vs_freight"), score=score)
 
-    def _report_procure(self, ctx: _Wake, pkg_id: str, ids: list[str]) -> None:
+    def _report_procure(self, ctx: _Wake, pkg_id: str, ids: list[str],
+                        failed: _SpecialistProblem | None = None) -> None:
         """The claim-checked report once the PO is acknowledged or escalated: the bid table,
         the spec checks, and the order with its approval."""
         job, store = ctx.job_id, self.world.store
@@ -1888,7 +1907,11 @@ class Engine:
         freight = [i for i in items if i["id"].startswith("IT-FRT-")]
         pkg = store.get("package", pkg_id)
         spec = store.get("spec", pkg["spec_id"])
-        rows, _ = self._bids(pkg_id)
+        # the table the conductor already verified and logged: no new specialist call here
+        cid = f"CAS-{self._procure_plan(job)[0]}"
+        logged = next(e.payload["output"]["bids"] for e in self._events(ctx) if e.kind is EventKind.specialist_call
+                      and e.payload.get("cascade_id") == cid and e.payload["name"] == "compare_bids")
+        rows = [BidRow.model_validate({**b, "citations": []}) for b in logged]
         parses, checks = checked_bids(store, rows, spec)
         rec = lambda id_, quote=None: {"kind": "record", "id": id_, "quote": quote}
         lines = []
@@ -1916,7 +1939,15 @@ class Engine:
                     "confidence": 1.0,
                 })
         for f in freight:  # R77b: both dates, and whether they agree
-            if item.get("answer") and f.get("answer"):
+            if failed is not None:
+                lines.append({
+                    "text": f"Ship-date cross-check of {pkg_id} could not be completed ({failed.reason}): "
+                    f"{item['holder']} says it ships {item.get('answer')}, {f['holder']} says pickup is "
+                    f"{f.get('answer')}; the dates were not compared",
+                    "evidence": [rec(item["id"], item.get("answer_quote")), rec(f["id"], f.get("answer_quote"))],
+                    "confidence": 1.0,
+                })
+            elif item.get("answer") and f.get("answer"):
                 check = cross_check_dates(item["answer"], f["answer"], spec.get("on_site"))
                 lines.append({
                     "text": f"Ship date: {item['holder']} says it ships {pkg_id} on {item['answer']}, "

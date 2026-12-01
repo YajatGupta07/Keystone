@@ -12,7 +12,14 @@ from pydantic import BaseModel, Field
 
 from keystone_agent.harness.clock import add_business_days
 from keystone_agent.runtime.decisions import Action, EvidenceRef
-from keystone_agent.specialists.procure import BidRow, Check, QuoteParse, parse_quote, spec_check
+from keystone_agent.specialists.procure import (
+    BidRow,
+    Check,
+    QuoteParse,
+    compare_bids,
+    parse_quote,
+    spec_check,
+)
 
 __all__ = [
     "Finding",
@@ -285,41 +292,25 @@ def order_action(package: dict, spec: dict, doc: dict, parse: QuoteParse, party:
 
 
 def verify_bids(docs: list[dict], rows: list[BidRow]) -> str | None:
-    """The engine's own check of a ``compare_bids`` answer (R77a): the same quotes, each total
-    equal to the one ``parse_quote`` verifies from the quote's own lines, ranked cheapest first,
-    unverifiable quotes last. A problem in words, or None."""
-    if sorted(r.doc_id for r in rows) != sorted(d["id"] for d in docs):
-        return "the table does not hold exactly the package's quotes"
-    by_id = {d["id"]: d for d in docs}
-    for r in rows:
-        try:
-            q = parse_quote(by_id[r.doc_id])
-        except ValueError:
-            if "unverified" not in r.flags or r.computed_total is not None:
-                return f"{r.doc_id} cannot be verified from its lines but was ranked with a total"
-            continue
-        if r.computed_total != q.computed_total or r.party_id != q.party_id:
-            return f"{r.doc_id}: total {r.computed_total} is not the {q.computed_total} its lines add up to"
-        if r.stated_total != (q.stated_total.value if q.stated_total else None):
-            return f"{r.doc_id}: stated total differs from the quote's own Total line"
-    key = [(r.computed_total is None, r.computed_total or 0.0) for r in rows]
-    if key != sorted(key) or [r.rank for r in rows] != list(range(1, len(rows) + 1)):
-        return "the table is not ranked cheapest first"
-    return None
+    """The engine's own check of a ``compare_bids`` answer (R77a, R77 review): the rows (totals,
+    flags, citations, ranks) must equal what the engine's own ``compare_bids`` over the same
+    quotes gives. A problem in words, or None."""
+    from keystone_agent.specialists.service import _Records
+
+    package = docs[0]["package"] if docs else ""
+    local = compare_bids(_Records(doc=docs), package)
+    if [r.model_dump() for r in rows] == [r.model_dump() for r in local]:
+        return None
+    return "the bid table is not what the quotes' own lines give (totals, flags or ranking differ)"
 
 
 def verify_choice(
-    rec: Reconciled, rows: list[BidRow], checks: dict[str, list[Check]], spec: dict, today: date
+    rec: Reconciled, rows: list[BidRow], parses: dict[str, QuoteParse], checks: dict[str, list[Check]],
+    spec: dict, today: date,
 ) -> str | None:
-    """The chosen bid must be in the verified table, flag-free, pass every spec check, be within
-    budget and ordered by ``need_by`` (R77a). None: no order is also acceptable here."""
-    if rec.chosen is None:
+    """The reconcile answer (the chosen bid AND every finding) must equal the engine's own
+    ``reconcile`` over the verified table; findings are never taken on trust."""
+    local = reconcile(rows, parses, checks, spec, today)
+    if rec.model_dump(mode="json") == local.model_dump(mode="json"):
         return None
-    row = next((r for r in rows if r.doc_id == rec.chosen), None)
-    if row is None or row.flags or row.computed_total is None:
-        return f"{rec.chosen} is not a verified, flag-free bid in the table"
-    if not all(c.verdict == "pass" for c in checks.get(rec.chosen, [])):
-        return f"{rec.chosen} does not pass every spec check"
-    if row.computed_total > spec["budget"] or today > date.fromisoformat(str(spec["need_by"])):
-        return f"{rec.chosen} is over budget or past the order-by date"
-    return None
+    return "the choice or the findings differ from the engine's own reconcile of the same quotes"

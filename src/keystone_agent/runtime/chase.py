@@ -122,6 +122,10 @@ def verify_answer(
     is_date = item["kind"] in ("po_ack", "delivery_confirm")
     sentence = (sentence_of(_unquoted(body), quote) or quote) if is_date else quote
     mine = names(sentence, item["ref"]) or names(sentence, item["id"])
+    if is_date and re.fullmatch(r"PO-\d+", str(item["ref"])) and any(
+        m != item["ref"] for m in re.findall(r"(?<![\w-])PO-\d+(?![\w-])", sentence)
+    ):  # R77 review: a reply about another purchase order is not this one's answer
+        return False, "the quote names another purchase order"
     if any(names(sentence, o["ref"]) or names(sentence, o["id"]) for o in others or [] if o["ref"] != item["ref"]) and not mine:
         return False, "the quote is about another item"
     same_doc = any(o["expects"] == item["expects"] for o in others or [])

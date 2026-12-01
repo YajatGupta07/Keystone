@@ -174,9 +174,9 @@ says "reused learned playbook ...". Any send step on new records still waits for
 as a child process (stdio). The conductor asks it `tools/list` once, picks one tool per step by
 the properties the tool declares, and calls it with plain JSON (the quote documents and the spec
 travel in the request). Every `specialist_call` now says `transport`, `tool`, `input_sha256` and
-`tool_output_sha256`. The engine does not trust the answers: it recomputes totals from the quote
-lines with its own `parse_quote`, checks the ranking and the spec verdicts, and checks that the
-bid `reconcile` chose is flag-free, compliant and in budget. A failed check is
+`tool_output_sha256`. The engine does not trust the answers: it checks each has the declared
+shape, then recomputes the bid table, the spec verdicts and the whole `reconcile` result (choice and
+findings) itself and requires an exact match. A failed check is
 `disagreement:specialist_output`; a missing tool or a dead server is
 `specialist_unavailable:<step>`. Neither falls back to in-process, and neither orders anything.
 The result is the same in process and over MCP (the events differ only in `transport`).

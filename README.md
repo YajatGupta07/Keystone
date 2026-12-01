@@ -316,9 +316,12 @@ Keystone sorts every goal into one of three kinds. The code that sorts it is `ro
   declared input and output properties cover what the step needs (the one named like the step if
   several do). No tool fits, or the call fails: the job escalates
   `specialist_unavailable:<step>` and orders nothing (there is no silent fallback to in-process).
-  **The engine never trusts an answer.** It re-checks every output it relies on against the quote
-  lines it parses itself (totals, ranking, spec verdicts, the chosen bid being flag-free, compliant
-  and in budget); a wrong answer is `disagreement:specialist_output`. Each logged `specialist_call`
+  **The engine never trusts an answer.** Every output must first have the shape its tool declares,
+  then equal what the engine computes itself from the same records with the same deterministic
+  code: the vendor list, the whole bid table (totals, flags, citations, ranks), each spec verdict,
+  the whole `reconcile` result (the chosen bid and every finding; a specialist's finding text
+  never reaches a person unless the engine's own reconcile produced it) and the date verdict. A
+  wrong or malformed answer is `disagreement:specialist_output`. Each logged `specialist_call`
   carries `transport` (`inproc` or `mcp`), `tool`, `input_sha256` and `tool_output_sha256`. Results
   and events are equal in process and over MCP apart from `transport`
   (`tests/runtime/test_specialists_mcp.py`). The MCP client is async and the engine is not, so the
@@ -349,7 +352,7 @@ both sides. The order is never drafted from a bid that fails.
 | `no_compliant_bid` | Nothing usable is left. |
 | `disagreement:ship_vs_freight` | The vendor's ship date and the carrier's pickup date disagree. Both replies are cited; nothing is picked. |
 | `specialist_unavailable:<step>` | A specialist's tool is missing, does not fit the step, or the call failed. Nothing is ordered. |
-| `disagreement:specialist_output` | A specialist's answer failed the engine's own check. Nothing is ordered on it. |
+| `disagreement:specialist_output` | A specialist's answer failed the engine's own check (or had the wrong shape). Nothing is ordered on it; if it fails after the order, the question says the order was already sent. |
 
 A separate invariant, `duplicate_order:<package>`, fails a run that sends more than one order for a
 package.
@@ -389,8 +392,9 @@ The eval makes one model call per goal that the rules do not decide.
 - Only the procurement steps of the conductor (and the freight check) go through the specialists
   interface. `cpm_risk` is a tool on the server, but the submittal path (A3) still calls it in
   process. The MCP server holds no state, so records travel in every call (fine at this size). The
-  engine's re-check shares its quote parser with the in-process specialist, so a bug in the parser
-  itself would not be caught by it.
+  engine's re-check runs the same deterministic code (`parse_quote`, `reconcile`) as the specialist,
+  so it catches a lying or broken server, not a bug in that shared code. A stuck MCP call fails
+  after 30 s and the next wake starts a fresh child; at most one failed call is made per wake.
 - The model is a free-tier model (Groq) and the fake model is for tests only. The routing eval
   has not been run live yet, so there is no real-model accuracy number.
 

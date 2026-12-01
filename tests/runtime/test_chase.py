@@ -154,3 +154,11 @@ def test_r74_a_minimal_date_quote_is_judged_by_its_whole_sentence(store):
     assert "more than one" in ok(one, "2027-04-19", "ship on 2027-04-19", two_dates)[1]
     apart = "We acknowledge the order. Shipping depends on approvals; maybe 2027-04-19."
     assert not ok(one, "2027-04-19", "maybe 2027-04-19", apart)[0]
+
+
+def test_a_reply_naming_another_purchase_order_is_not_this_items_answer(store):
+    """R77 review: a sentence that names any other PO-n is not an answer for this PO."""
+    other = "PO-2601 acknowledged and PO-2999 acknowledged, we ship on 2027-02-03"
+    assert "another purchase order" in ok(po(store), "2027-02-03", other, other)[1]
+    gone = "Re PO-2999: acknowledged, we ship on 2027-02-03"
+    assert not ok(po(store), "2027-02-03", gone, gone)[0]

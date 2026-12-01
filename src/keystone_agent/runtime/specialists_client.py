@@ -67,17 +67,20 @@ class InProcess:
 class McpSpecialists:
     transport = "mcp"
 
-    def __init__(self, server: Any) -> None:
-        """``server``: a built ``MCPServer`` (in memory) or ``StdioServerParameters`` (child process)."""
+    def __init__(self, server: Any, start_timeout: float = 30, call_timeout: float = 30) -> None:
+        """``server``: a built ``MCPServer`` (in memory) or ``StdioServerParameters`` (child process).
+        A start or a call that takes longer than its timeout fails with ``SpecialistError``."""
         self._server = server
+        self._start_timeout, self._call_timeout = start_timeout, call_timeout
         self._loop: asyncio.AbstractEventLoop | None = None
         self._client: Client | None = None
         self._stop: asyncio.Event | None = None
         self._thread: threading.Thread | None = None
+        self._task: asyncio.Task | None = None
 
     @classmethod
-    def stdio(cls, command: str, args: list[str]) -> McpSpecialists:
-        return cls(StdioServerParameters(command=command, args=args))
+    def stdio(cls, command: str, args: list[str], **timeouts: float) -> McpSpecialists:
+        return cls(StdioServerParameters(command=command, args=args), **timeouts)
 
     def _start(self) -> None:
         if self._loop is not None:
@@ -97,20 +100,23 @@ class McpSpecialists:
                 failed.append(exc)
                 ready.set()
 
+        task = self._task = self._loop.create_task(hold())
         self._thread = threading.Thread(
-            target=lambda: self._loop.run_until_complete(hold()), name="specialists-mcp", daemon=True
+            target=lambda: self._loop.run_until_complete(task), name="specialists-mcp", daemon=True
         )
         self._thread.start()
-        ready.wait()
-        if failed or self._client is None:
+        if not ready.wait(self._start_timeout) or failed or self._client is None:
+            why = failed[0] if failed else f"no answer within {self._start_timeout:g} s"
             self.close()
-            raise SpecialistError(f"cannot start the specialists server: {failed[0] if failed else 'no session'}")
+            raise SpecialistError(f"cannot start the specialists server: {why}")
 
     def _run(self, make):
         self._start()
         try:
-            return asyncio.run_coroutine_threadsafe(make(self._client), self._loop).result(timeout=120)
+            return asyncio.run_coroutine_threadsafe(make(self._client), self._loop).result(
+                timeout=self._call_timeout)
         except Exception as exc:
+            self.close()  # a dead or stuck session is dropped: the next call starts a fresh one
             raise SpecialistError(f"{type(exc).__name__}: {exc}") from exc
 
     def tools(self) -> dict[str, tuple[set[str], set[str]]]:
@@ -130,12 +136,17 @@ class McpSpecialists:
     def close(self) -> None:
         if self._loop is None:
             return
-        if self._stop is not None:
-            self._loop.call_soon_threadsafe(self._stop.set)
-        if self._thread is not None:
-            self._thread.join(timeout=30)
-        self._loop.close()
-        self._loop = self._client = self._stop = self._thread = None
+        loop, thread, task, stop = self._loop, self._thread, self._task, self._stop
+        self._loop = self._client = self._thread = self._task = self._stop = None
+        if stop is not None:
+            loop.call_soon_threadsafe(stop.set)
+        if thread is not None:
+            thread.join(timeout=5)
+            if thread.is_alive() and task is not None:  # stuck in a handshake: cancel it
+                loop.call_soon_threadsafe(task.cancel)
+                thread.join(timeout=5)
+        if not loop.is_running():  # a loop that will not stop is abandoned, never closed under its thread
+            loop.close()
 
 
 def select_tool(step: str, declared: dict[str, tuple[set[str], set[str]]]) -> str | None:
