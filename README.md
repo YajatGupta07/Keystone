@@ -57,6 +57,19 @@ uv run keystone run A3-late-submittals --profile groq
 uv run keystone run A3-late-submittals --profile groq --crash-at after_execute:send_email#2
 ```
 
+**Several Groq keys (R73).** The free tier is capped per account (about 8K tokens/min plus a daily
+cap). To spread calls over several accounts, set a comma-separated list instead of (or as well as)
+the single key:
+
+```bash
+export GROQ_API_KEYS=key1,key2,key3      # keep it in your shell or a file outside the repo
+```
+
+On HTTP 429/503 the gateway cools that key for its `retry-after` and retries at once on the next
+free key; it sleeps only when every key is cooling. A 401/403 key is skipped for the rest of the
+process. The extractor runs with `reasoning_effort = "low"` in the groq profile. Never commit or
+paste a key; cassettes do not depend on which key was used.
+
 Each run prints its checkpoint score, invariant violations, restarts, LLM call count,
 total latency and cost. Exit codes: **0** all checkpoints pass with no violations,
 **1** something failed, **2** the run needed a model it could not reach.

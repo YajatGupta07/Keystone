@@ -15,7 +15,8 @@ class ProviderConfig(BaseModel):
     kind: Literal["openai_compat", "fake"]
     base_url: str
     model: str
-    api_key_env: str | None = None
+    api_key_env: str | None = None  # also reads <api_key_env>S, comma-separated (key rotation)
+    reasoning_effort: Literal["low", "medium", "high"] | None = None  # gpt-oss on Groq
     max_retry_wait_s: float = 300  # elapsed time spent waiting out HTTP 429/503 per call
     max_retry_attempts: int = 20  # and the most retries per call
 
@@ -60,6 +61,7 @@ PROFILES: dict[str, dict[str, dict]] = {
             "base_url": "https://api.groq.com/openai/v1",
             "model": "openai/gpt-oss-20b",
             "api_key_env": "GROQ_API_KEY",
+            "reasoning_effort": "low",
         },
     },
 }

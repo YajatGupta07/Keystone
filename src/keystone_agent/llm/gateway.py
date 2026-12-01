@@ -30,6 +30,7 @@ __all__ = [
     "RawCompletion",
     "ReplayMiss",
     "make_provider",
+    "read_keys",
 ]
 
 T = TypeVar("T", bound=BaseModel)
@@ -70,27 +71,47 @@ class OpenAICompatProvider:
         self,
         base_url: str,
         model: str,
-        api_key: str | None,
+        api_key: str | list[str] | None,
         timeout: float = 300,
         transport: httpx.BaseTransport | None = None,
         max_retry_wait_s: float = 300,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         max_retry_attempts: int = 20,
+        reasoning_effort: str | None = None,
     ):
+        self.reasoning_effort = reasoning_effort
         self.clock = clock
         self.max_retry_attempts = max_retry_attempts
         self.max_retry_wait_s = max_retry_wait_s
         self.sleep = sleep
         self.base_url = base_url.rstrip("/")
         self.model = model
-        self.api_key = api_key
+        self.keys = [api_key] if isinstance(api_key, str) else list(api_key or [])
+        self.api_key = self.keys[0] if self.keys else None
+        self._cool: dict[int, float] = {}  # key index -> clock time it may be used again
+        self._dead: set[int] = set()  # keys the provider rejected with 401/403
+        self._rr = 0
         self.timeout = timeout
         self.transport = transport
 
-    def _post_with_backoff(self, client: httpx.Client, body: dict, headers: dict) -> httpx.Response:
+    def _pick(self, now: float) -> int | None:
+        """Next live key (round-robin) that is not cooling; None if no key is free."""
+        n = len(self.keys)
+        for i in range(n):
+            k = (self._rr + i) % n
+            if k not in self._dead and self._cool.get(k, 0.0) <= now:
+                self._rr = (k + 1) % n
+                return k
+        return None
+
+    def _post_with_backoff(self, client: httpx.Client, body: dict) -> httpx.Response:
         """POST, waiting out HTTP 429/503, within one ``complete()`` call (the gateway's repair
         loop may call it again, each with a fresh budget).
+
+        With several keys, a 429/503 cools that key until its ``retry-after`` and the request
+        goes straight to the next free key; a 401/403 kills the key for the process. Only when
+        every live key is cooling does it sleep, until the earliest frees.
 
         Each wait is the ``retry-after`` seconds if the server gives them, else 2 s doubling to
         a 60 s cap, and never under 1 s. Gives up with LLMUnavailable after
@@ -99,8 +120,27 @@ class OpenAICompatProvider:
         """
         start = self.clock()
         attempt = 0
+        keys = self.keys or [None]  # no key: one anonymous slot, no auth header
+        n = len(keys)
         while True:
+            now = self.clock()
+            k = self._pick(now) if self.keys else 0
+            if k is None and self.keys:
+                live = [i for i in range(n) if i not in self._dead]
+                if not live:  # all dead: let the provider's own auth error through
+                    k = self._rr % n
+                    self._dead.discard(k)
+                else:
+                    k = min(live, key=lambda i: self._cool.get(i, 0.0))
+            idx = k if k is not None else 0
+            key = keys[idx]
+            headers = {"Authorization": f"Bearer {key}"} if key else {}
             resp = self._post(client, body, headers)
+            if resp.status_code in (401, 403) and self.keys:
+                self._dead.add(idx)
+                if len(self._dead) < n:
+                    continue
+                return resp
             if resp.status_code not in _RETRY_STATUS:
                 return resp
             wait = min(_BACKOFF_CAP, _BACKOFF_START * 2 ** min(attempt, 6))
@@ -112,7 +152,18 @@ class OpenAICompatProvider:
                     hint = hinted
             except (KeyError, ValueError):
                 pass
-            elapsed = self.clock() - start
+            now = self.clock()
+            self._cool[idx] = now + wait
+            if self.keys and any(
+                i not in self._dead and self._cool.get(i, 0.0) <= now for i in range(n)
+            ):
+                continue  # another key is free: no sleep, no retry counted
+            live = [i for i in range(n) if i not in self._dead] or [idx]
+            soonest = min(live, key=lambda i: self._cool.get(i, 0.0))
+            wait = max(self._cool.get(soonest, 0.0) - now, _MIN_WAIT)
+            if hint is not None:
+                hint = wait
+            elapsed = now - start
             if attempt < self.max_retry_attempts and hint is not None and (
                 elapsed + wait > self.max_retry_wait_s
             ):
@@ -126,13 +177,13 @@ class OpenAICompatProvider:
                     f"{attempt} retries and {elapsed:.0f}s"
                 )
             self.sleep(wait)
+            self._cool[soonest] = 0.0  # the sleep covered it (also under a frozen test clock)
             attempt += 1
 
     def _post(self, client: httpx.Client, body: dict, headers: dict) -> httpx.Response:
         return client.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
 
     def complete(self, messages: list[dict], schema: dict, temperature: float) -> RawCompletion:
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         body = {
             "model": self.model,
             "messages": messages,
@@ -143,9 +194,11 @@ class OpenAICompatProvider:
                 "json_schema": {"name": "out", "schema": schema},
             },
         }
+        if self.reasoning_effort:  # only when set, so unset requests stay byte-identical
+            body["reasoning_effort"] = self.reasoning_effort
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
-                resp = self._post_with_backoff(client, body, headers)
+                resp = self._post_with_backoff(client, body)
             if not resp.is_success:
                 failed = _failed_generation(resp)
                 if failed is not None:  # the repair loop validates it and asks again
@@ -210,6 +263,12 @@ class FakeProvider:
         return RawCompletion(self.responder(messages), None, None)
 
 
+def read_keys(var: str) -> list[str]:
+    """Keys from ``$<var>S`` (comma-separated, e.g. GROQ_API_KEYS) then ``$<var>``, deduped."""
+    raw = [*os.environ.get(var + "S", "").split(","), os.environ.get(var, "")]
+    return list(dict.fromkeys(k.strip() for k in raw if k.strip()))
+
+
 def make_provider(
     cfg: ProviderConfig, responder: Callable[[list[dict]], str] | None = None
 ) -> LLMProvider:
@@ -217,11 +276,11 @@ def make_provider(
         if responder is None:
             raise ValueError("kind 'fake' requires a responder")
         return FakeProvider(responder, model=cfg.model)
-    key = os.environ.get(cfg.api_key_env) if cfg.api_key_env else None
     return OpenAICompatProvider(
         cfg.base_url,
         cfg.model,
-        key or None,
+        read_keys(cfg.api_key_env) if cfg.api_key_env else None,
+        reasoning_effort=cfg.reasoning_effort,
         max_retry_wait_s=cfg.max_retry_wait_s,
         max_retry_attempts=cfg.max_retry_attempts,
     )

@@ -43,7 +43,7 @@ from keystone_agent.harness.simulation import REPO_ROOT, CrashHook
 from keystone_agent.host import Host, Mode, build_gateways, find_scenario
 from keystone_agent.llm import bench, routing_eval
 from keystone_agent.llm.cassette import CassetteCorrupt
-from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss
+from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
 from keystone_agent.mcp.keystone_server import build_keystone_server
 from keystone_agent.mcp.world_server import build_world_server
 
@@ -88,7 +88,7 @@ def _load(config: Path | None, profile: str | None, mode: str = "live") -> Confi
     if mode != "replay":
         for provider in (cfg.llm.planner, cfg.llm.extractor):
             var = provider.api_key_env
-            if provider.kind == "openai_compat" and var and not os.environ.get(var):
+            if provider.kind == "openai_compat" and var and not read_keys(var):
                 typer.echo(f"{provider.model} needs an API key: set {var}", err=True)
                 raise typer.Exit(2)
     return cfg
@@ -284,7 +284,7 @@ def bench_models(
         if models is None:
             models = ",".join(dict.fromkeys([planner.model, cfg.llm.extractor.model]))
         if planner.api_key_env:
-            api_key = os.environ[planner.api_key_env]  # _load checked it is set
+            api_key = read_keys(planner.api_key_env)[0]  # _load checked one is set
     base_url = base_url or DEFAULT_BASE_URL
     names = [m.strip() for m in (models or "").split(",") if m.strip()]
     if not names:

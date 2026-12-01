@@ -457,3 +457,103 @@ def test_clean_call_has_zero_repairs():
     prov = Scripted('{"n": 1}')
     _, rec = Gateway(prov, "live", None, {}).complete_json("t", MSGS, Out)
     assert rec.repairs == 0 and rec.provider_errors == []
+
+
+# --- R73: per-call key rotation and reasoning effort ---
+
+
+def _rotating(handler_map, keys, budget=300):
+    """Provider over `keys`; handler_map(key, n) -> response, n = this key's call count."""
+    ft, sleeps, seen, count = FakeTime(), [], [], {}
+
+    def handler(request):
+        key = request.headers["authorization"].removeprefix("Bearer ")
+        count[key] = count.get(key, 0) + 1
+        seen.append(key)
+        return handler_map(key, count[key])
+
+    def sleep(s):
+        ft.sleep(s)
+        sleeps.append(s)
+
+    p = OpenAICompatProvider(
+        "http://x.test/v1", "m", keys, transport=httpx.MockTransport(handler),
+        max_retry_wait_s=budget, sleep=sleep, clock=ft.clock,
+    )  # fmt: skip
+    return p, sleeps, seen
+
+
+def _r429(s):
+    return httpx.Response(429, headers={"retry-after": str(s)})
+
+
+def test_429_rotates_to_next_key_without_sleeping():
+    p, sleeps, seen = _rotating(lambda k, n: _r429(600) if k == "k_a" else OK, ["k_a", "k_b"])
+    assert p.complete(MSGS, {}, 0.0).text == "{}"
+    assert sleeps == [] and seen == ["k_a", "k_b"]
+    p.complete(MSGS, {}, 0.0)  # k_a is still cooling: stays on k_b
+    assert seen[2:] == ["k_b"]
+
+
+def test_all_keys_cooling_sleeps_until_earliest_then_succeeds():
+    p, sleeps, seen = _rotating(
+        lambda k, n: _r429({"k_a": 30, "k_b": 10}[k]) if n == 1 else OK, ["k_a", "k_b"]
+    )
+    assert p.complete(MSGS, {}, 0.0).text == "{}"
+    assert sleeps == [10.0] and seen == ["k_a", "k_b", "k_b"]
+
+
+def test_all_keys_cooling_beyond_budget_names_the_budget():
+    p, sleeps, _ = _rotating(lambda k, n: _r429(600), ["k_a", "k_b"], budget=60)
+    with pytest.raises(LLMUnavailable, match="exceeds the 60s wait budget") as e:
+        p.complete(MSGS, {}, 0.0)
+    assert sleeps == [] and "k_a" not in str(e.value) and "k_b" not in str(e.value)
+
+
+def test_401_key_is_skipped_for_the_process():
+    p, _, seen = _rotating(
+        lambda k, n: httpx.Response(401, json={"error": {"message": "bad"}}) if k == "k_a" else OK,
+        ["k_a", "k_b"],
+    )
+    p.complete(MSGS, {}, 0.0)
+    p.complete(MSGS, {}, 0.0)
+    assert seen == ["k_a", "k_b", "k_b"]
+
+
+def test_all_keys_dead_gives_the_auth_error():
+    p, _, _ = _rotating(lambda k, n: httpx.Response(401, json={"error": {"message": "bad"}}), ["k_a", "k_b"])
+    with pytest.raises(LLMUnavailable, match="HTTP 401") as e:
+        p.complete(MSGS, {}, 0.0)
+    assert "k_a" not in str(e.value)
+
+
+def test_read_keys_plural_and_single(monkeypatch):
+    from keystone_agent.llm.gateway import read_keys
+
+    monkeypatch.setenv("T_KEYS", " a, b ,,a")
+    monkeypatch.setenv("T_KEY", "c")
+    assert read_keys("T_KEY") == ["a", "b", "c"]
+    monkeypatch.delenv("T_KEYS")
+    assert read_keys("T_KEY") == ["c"]
+
+
+def test_reasoning_effort_only_when_set():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return OK
+
+    for eff in (None, "low"):
+        OpenAICompatProvider(
+            "http://x.test/v1", "m", "k", transport=httpx.MockTransport(handler),
+            reasoning_effort=eff,
+        ).complete(MSGS, {}, 0.0)  # fmt: skip
+    assert "reasoning_effort" not in bodies[0] and bodies[1]["reasoning_effort"] == "low"
+
+
+def test_groq_profile_extractor_low_planner_default():
+    from keystone_agent.config import PROFILES
+
+    assert PROFILES["groq"]["extractor"]["reasoning_effort"] == "low"
+    assert "reasoning_effort" not in PROFILES["groq"]["planner"]
