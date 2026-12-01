@@ -77,6 +77,8 @@ class Checkpoint(BaseModel):
         "no_outbound_contains",
         "outbound_count",
         "job_status_equals",
+        "policy_eval_verdict",
+        "escalation_count",
     ]
     data: dict = Field(default_factory=dict)
 
@@ -104,8 +106,11 @@ class RecordPatch(BaseModel):
 
 class Scenario(BaseModel):
     id: str
-    tier: Literal["A", "B", "C", "G"]
+    tier: Literal["A", "B", "C", "G", "H"]
     seed_file: str
+    # R69: extra entities upserted over the seed (a scenario's own equipment, activities...),
+    # so the shared base seed (and the A3 state card built from it) stays untouched
+    seed_overlay: str | None = None
     start: datetime
     job: str
     npc_rules: list[NpcRule] = Field(default_factory=list)

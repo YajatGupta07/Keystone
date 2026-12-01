@@ -13,6 +13,8 @@ Refs ``explain`` accepts:
 - ``D-<seq>``: the ``decision`` event with that ledger seq;
 - ``E-<seq>``: the ``escalation`` event with that seq (``list_refusals`` hands these out);
 - ``AP-...``: an approval id;
+- ``CAS-<seq>``: the cascade (R69) started by the observation with that seq, as a tree of
+  its specialist calls, policy evaluations and alert linked by ``parent_seq``;
 - an intent key (64 hex chars) or a unique prefix of at least 8 chars of one. Keys the
   engine logged for actions that never became intents (blocked or low confidence) count.
 
@@ -159,9 +161,23 @@ class LLMCall(BaseModel):
     cassette_hit: bool | None = None
 
 
+class CascadeNode(BaseModel):
+    """One event of a cascade (R69): the fact that started it, a specialist call, a policy
+    evaluation or the escalation it ended in. ``parent_seq`` is the event that caused it."""
+
+    seq: int
+    parent_seq: int | None = None
+    depth: int
+    kind: str
+    name: str
+    verdict: str | None = None
+    detail: str = ""
+
+
 class Explanation(BaseModel):
     ref: str
-    resolved_as: Literal["decision", "approval", "intent", "escalation"]
+    resolved_as: Literal["decision", "approval", "intent", "escalation", "cascade"]
+    cascade: list[CascadeNode] = Field(default_factory=list)
     job_id: str
     decision_id: str | None = None  # D-<seq> of the decision behind it, if any
     sim_time: str | None = None  # of the decision (or of the escalation)
@@ -246,6 +262,9 @@ EXCLUDED_REASONS: dict[str, str] = {
     "no_progress": "the planner proposed nothing twice in a row (R52); a model failure",
     "item_silent": "a twice-chased item holder stayed silent; a question to the PM (R68)",
     "item_unverified": "a reply about a tracked item could not be verified; a question (R68)",
+    "fat_slip": "a failed factory test and what it does to the schedule; told to the PM (R69)",
+    "fat_unverified": "a factory test reply that could not be verified; a question (R69)",
+    "cascade_limit": "a follow-up cascade hit its safety limit; handed to a human (R69)",
 }
 # Not escalations at all: listed by list_refusals from their own events. The B6 close-out
 # outcome blocked_on_resubmit is not listed: its gate block is already an escalation.
@@ -308,7 +327,14 @@ class Explainer:
     def _resolver(self, job_id: str) -> EvidenceResolver:
         if job_id not in self._resolvers:
             cpm = {f"cpm-risk:{s['id']}" for s in self.world.records_query("submittal")}
-            self._resolvers[job_id] = EvidenceResolver(self.world, self.ledger, job_id, cpm)
+            texts = {  # R69: the computations a cascade logged with its slip_impact call
+                e.payload["computation"]["id"]: e.payload["computation"]["text"]
+                for e in self.ledger.events(job_id)
+                if e.kind is EventKind.specialist_call and "computation" in e.payload
+            }
+            self._resolvers[job_id] = EvidenceResolver(
+                self.world, self.ledger, job_id, cpm | set(texts), texts
+            )
         return self._resolvers[job_id]
 
     def _evidence(
@@ -595,6 +621,9 @@ class Explainer:
         seq = _seq_ref(ref, "E-")
         if seq is not None:
             return self._explain_escalation(ref, self._event(jobs, seq, EventKind.escalation, ref))
+        seq = _seq_ref(ref, "CAS-")
+        if seq is not None:
+            return self._explain_cascade(ref, jobs, seq)
         if ref.startswith("AP-"):
             for job in jobs:
                 for rec in self.state_of(job).intents.values():
@@ -794,6 +823,46 @@ class Explainer:
             verdict = self._scope_verdict(ev.job_id)
             if verdict:
                 out.notes.append(f"scope check: {verdict}")
+        return out
+
+    def _explain_cascade(self, ref: str, jobs: list[str], seq: int) -> Explanation:
+        """``CAS-<seq>``: the cascade the observation with that seq started, as a tree built
+        from ``parent_seq`` (a policy evaluation hangs under the call that caused it, the
+        alert under the call that raised it)."""
+        trigger = self._event(jobs, seq, EventKind.observation, ref)
+        out = Explanation(ref=ref, resolved_as="cascade", job_id=trigger.job_id, sim_time=_iso(trigger))
+        events = self.ledger.events(trigger.job_id)
+        cid = f"CAS-{seq}"
+        calls = {
+            e.payload["name"]: e for e in events
+            if e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
+        }
+        nodes: list[tuple[LedgerEvent, int | None, str, str | None, str]] = [
+            (trigger, None, "observation", None, "a verified vendor reply")
+        ]
+        for e in events:
+            p = e.payload
+            if e.kind is EventKind.specialist_call and p.get("cascade_id") == cid:
+                nodes.append((e, e.parent_seq, p["name"], p["verdict"], p["detail"] or p["rule"]))
+            elif e.kind is EventKind.policy_eval and p.get("cascade_id") == cid:
+                for v in p["verdicts"]:
+                    nodes.append((e, e.parent_seq, p["action_type"], v["verdict"], v["detail"]))
+            elif e.kind is EventKind.escalation and p["escalation"]["reason"].endswith(f":{cid}"):
+                cause = calls.get("pm_alert") or calls.get("fat_apply")
+                reason = p["escalation"]["reason"].split(":")[0]
+                nodes.append((e, cause.seq if cause else seq, reason, None, p["escalation"]["question"]))
+        parent_of = {e.seq: parent for e, parent, *_ in nodes[1:]}
+
+        def depth_of(at: int) -> int:  # a child may precede its cause in the log (the alert)
+            return 0 if at == seq or at not in parent_of else 1 + depth_of(parent_of[at])
+
+        for e, parent, name, verdict, detail in nodes[1:]:
+            out.cascade.append(
+                CascadeNode(seq=e.seq, parent_seq=parent, depth=1 + depth_of(parent) if parent in parent_of else 1,
+                            kind=str(e.kind), name=name, verdict=verdict, detail=detail)
+            )
+        out.cascade.insert(0, CascadeNode(seq=seq, depth=0, kind="observation", name="observation",
+                                          detail=nodes[0][4]))
         return out
 
     def _about_of_key(self, job_id: str, key: str) -> str | None:

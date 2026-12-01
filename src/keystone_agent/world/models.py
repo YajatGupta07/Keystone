@@ -33,6 +33,12 @@ class Equipment(BaseModel):
     kind: str
     rating: str
     location: str
+    # R69: factory acceptance test. Engine-owned: only a verified vendor reply, applied by the
+    # engine, moves ``fat_status``/``fat_date``; ``fat_baseline`` is the date the schedule
+    # was built on. None for equipment with no FAT tracked.
+    fat_status: Literal["scheduled", "failed", "passed"] | None = None
+    fat_date: date | None = None
+    fat_baseline: date | None = None
 
 
 class Submittal(BaseModel):
@@ -92,7 +98,7 @@ class TrackedItem(BaseModel):
     ``answer`` and ``answer_quote``; the LLM writes none of it."""
 
     id: str
-    kind: Literal["po_ack", "closeout_doc"]
+    kind: Literal["po_ack", "closeout_doc", "delivery_confirm"]
     ref: str  # the PO id or the equipment id the item is about
     holder: str  # the party who owes the answer
     ask: str
@@ -107,7 +113,7 @@ class TrackedItem(BaseModel):
     def _expects_matches_kind(self) -> TrackedItem:
         ok = (
             self.expects == "yes_no+date"
-            if self.kind == "po_ack"
+            if self.kind in ("po_ack", "delivery_confirm")
             else self.expects.startswith("doc:") and len(self.expects) > 4
         )
         if not ok:

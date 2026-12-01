@@ -30,7 +30,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 | End | Report: each line cites a record or message; lines that claim something their evidence doesn't contain are dropped; the at-risk list comes from CPM, never the model | `claims.py` |
 | Any time | Kill the process mid-send and restart: **0 duplicate emails**, same final state | ledger + outbox + reconcile |
 
-### 1.3 The other use cases (15 scenarios, every situation in the 1.3 brief)
+### 1.3 The other use cases (19 scenarios, every situation in the 1.3 brief)
 | Situation | Scenario | What Keystone does |
 |---|---|---|
 | Late reply | `A3-late-submittals` | Chases, waits, chases again within site rules, escalates the silent one |
@@ -106,9 +106,15 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-~10,600 lines of Python, 859 tests (`pytest -q -W error`), 15 scenarios.
+~10,600 lines of Python, 939 tests (`pytest -q -W error`), 19 scenarios.
 
 ---
+
+### 3.1 Generality: jobs the submittal path was never built for (R68)
+`runtime/jobspec.py` routes a goal by keywords: submittal goals keep the built-in path byte for byte (`tests/runtime/test_a3_prompt_hash.py` pins the A3 plan, decide and extractor prompts); other goals are compiled once into a `JobSpec` (primitive whitelist, selector over item fields, non-empty match, one repair). `Engine._run_items` then runs it with no planner call: templated Tier-2 chases (`runtime/chase.py`), one quarantined `item_answer` call per reply, `verify_answer` in code, engine applies through the gate, `item_silent` after two chases and two business days. `unsupported` and invalid specs refuse the job once.
+
+### 3.2 Cascades (R69)
+A goal naming the FAT routes to `Engine._run_fat`. `runtime/fat.py` reads a vendor's test result (separate small prompt, only for the equipment's builder and only with FAT cue words) and verifies the quote. `runtime/orchestrator.py` holds `REGISTRY` (`fat_apply`, `slip_impact`, `ship_release_check`, `delivery_reconfirm`, `pm_alert`) and `cascade()`: rounds of entries whose inputs changed, in registry order; depth <= 6, <= 12 calls per wake, a field set twice stops it (`cascade_limit`). Each call is a `specialist_call` with `cascade_id`, `rule`, `output_sha256`, `verdict` and `parent_seq`; calls are logged once by index, so a crash mid-cascade is finished by the next wake. The shipping check evaluates the `require_before` rule on action type `ship_release` and logs `policy_eval`; the delivery re-confirm reuses the chase runner. `explain("CAS-<observation seq>")` renders the tree. The scenario's own entities (carrier, FAT activities, policy, delivery item) come from `data/alpha/fat.json`, an overlay, so the shared seed and the A3 card are unchanged.
 
 ## 4. Data architecture
 
@@ -122,6 +128,8 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 
 ### 4.2 World entities (`world/store.py` `ENTITIES`)
 `party` (incl. `bank_ref`, `remit_status`), `equipment`, `submittal` (status, due, promised_date, notes, history, required_docs …), `activity` (schedule, predecessors), `message` (incl. idempotency key, `about`), `policy` (site rules).
+
+`po`, `item` (R68: tracked items, engine-owned status and answer; R69 adds kind `delivery_confirm`) and, on `equipment`, `fat_status`, `fat_date`, `fat_baseline` (engine-owned, R69).
 
 ### 4.3 Ledger event kinds (`runtime/ledger.py` `EventKind`)
 `job_created`, `plan_proposed`, `plan_diff`, `wake`, `observation`, `decision`, `intent`, `approval_requested`, `approval_granted`, `approval_denied`, `effect_executed`, `effect_confirmed`, `effect_failed`, `reconcile`, `specialist_call`, `escalation`, `report`, `policy_eval`, `engine_note`, `restart`.

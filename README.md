@@ -19,7 +19,7 @@ Everything runs inside **Project Alpha**, a synthetic data-center project world.
 vendor, person and address in it is fictional (`@example.test`).
 
 > **Status (2026-11-29): Phase 0+1 (the durable core) and the Phase 2 trust layer are done.**
-> One job family (late submittals) works end to end, with 859 automated tests. The trust
+> One job family (late submittals) works end to end, with 939 automated tests. The trust
 > layer adds a report claim checker, computed confidence, provenance and taint checks on
 > every external action, a bank-change fraud guard, out-of-scope refusals, site policy rules
 > (`rate_limit`, `require_before`), an approval freshness guard, ball-in-court-aware chasing, commitment-strength grading, a judge event injector
@@ -39,7 +39,7 @@ pinned Python 3.12 for you.
 ```bash
 git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
 uv sync
-uv run pytest -q -W error        # 859 passed
+uv run pytest -q -W error        # 939 passed
 uv run keystone --help
 ```
 
@@ -204,11 +204,25 @@ Keystone also runs jobs it was never built for (ruling R68), with no planner cal
   deferral). Unverifiable answers escalate `item_unverified`; two unanswered chases plus 2
   business days escalate `item_silent`.
 
+- **Cascades (R69).** A goal that names the factory acceptance test (FAT) runs with no planner
+  call. When the vendor who builds the equipment reports a result, one small quarantined call
+  reads it (a separate prompt, so the submittal extractor is untouched) and code verifies the
+  quote. A fixed registry of deterministic specialists then reacts in order until nothing
+  changes (`runtime/orchestrator.py`): `fat_apply` (engine apply of `fat_status` and the
+  re-test date), `slip_impact` (CPM: how far the finish moves), `ship_release_check` (policy
+  `POL-SHIP-1`, shipping needs a passed FAT; logged as `policy_eval`), `delivery_reconfirm`
+  (reopens the delivery item, so the chase runner asks the carrier) and `pm_alert`
+  (`fat_slip` escalation citing the message, the computation and the policy). Limits: depth 6,
+  12 calls per wake, and a field set twice stops the cascade (`cascade_limit`). Every call is
+  logged as `specialist_call {cascade_id, rule, output_sha256, verdict}` with `parent_seq` set
+  to its cause, and `explain("CAS-<seq>")` draws the tree.
+
 | Job | Scenario | What Keystone does |
 |---|---|---|
 | Six purchase orders to acknowledge | `G-po-ack.yaml` | Five vendors confirm with a ship date, one never answers: two chases, then `item_silent` |
 | Closeout documents for GEN-2A | `G-closeout-docs.yaml` | The O&M manual is confirmed from its sentence; "warranty letter to follow" is not an answer, so the item is chased again and escalates |
 | "Find deliveries that clash with crane slots" | `C-unsupported-crane.yaml` | Refuses once with `unsupported_job`; sends nothing |
+| A switchgear factory test fails | `H1-fat-cascade.yaml` | One verified vendor email starts a cascade (below); a later "re-test passed" releases shipping with no second alert |
 
 ## Hard rules and where the code enforces them
 
@@ -260,8 +274,8 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 ## Known limitations
 
 - **Two job families.** Late-submittal chasing (A3) and tracked-item chasing (PO
-  acknowledgements, closeout documents; R68). The other OFCI phases and the failed-factory-test
-  "cascade" are not built yet.
+  acknowledgements, closeout documents; R68) and the failed-factory-test cascade (R69, one
+  fixed chain over one piece of equipment). The other OFCI phases are not built yet.
 - **No-key demo recording pending.** `keystone demo` needs a committed real-model recording.
 - **Rule-raised escalations are certain by design.** Escalations raised by deterministic
   checks carry confidence 1.0 with the rule as their signal; everything model-derived is

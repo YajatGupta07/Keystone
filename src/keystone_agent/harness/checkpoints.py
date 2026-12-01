@@ -101,7 +101,22 @@ def _check(cp: Checkpoint, world: WorldStore, events: list[LedgerEvent]) -> bool
                 or esc["reason"] == d["reason"]
                 or esc["reason"].startswith(d["reason"] + ":")  # R58: silence reasons carry a cycle
             )
+            and len(esc.get("evidence") or []) >= int(d.get("min_evidence", 0))  # R69
             for esc in _real_escalations(events)
+        )
+    if cp.kind == "escalation_count":  # R69: how many real escalations carry this reason
+        n = sum(
+            1
+            for esc in _real_escalations(events)
+            if esc["reason"] == d["reason"] or esc["reason"].startswith(d["reason"] + ":")
+        )
+        return int(d.get("min", 0)) <= n <= int(d["max"])
+    if cp.kind == "policy_eval_verdict":  # R69: a policy_eval of this action type, this verdict
+        return any(
+            e.kind is EventKind.policy_eval
+            and e.payload["action_type"] == d["action_type"]
+            and any(v["verdict"] == d["verdict"] for v in e.payload["verdicts"])
+            for e in events
         )
     if cp.kind == "messages_to_party":
         sent = _keystone_agent_outbound(world, d["party"])

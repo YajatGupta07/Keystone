@@ -131,9 +131,11 @@ from keystone_agent.runtime.decisions import (
     PlanStep,
     Report,
 )
+from keystone_agent.runtime.fat import FAT_CUE, extract_fat, verify_fat
 from keystone_agent.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
 from keystone_agent.runtime.jobspec import CAPABILITIES, JobSpec, compile_job, route_goal
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
+from keystone_agent.runtime.orchestrator import REGISTRY, CascadeCtx, cascade
 from keystone_agent.runtime.outbox import Outbox, Outcome
 from keystone_agent.runtime.planner import build_state_card, decide, plan_job
 from keystone_agent.runtime.policy import RateLimit, active_rules
@@ -168,6 +170,7 @@ from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 __all__ = ["Engine", "WakeResult"]
 
 RETRY_AFTER = timedelta(hours=1)
+MAX_CASCADE_CALLS = 12  # R69: specialist calls per wake, across its cascades
 MAX_ATTEMPTS = 3  # R50: a failing engine apply or extraction is tried this often, then escalated
 WAKE_DIED = "died"  # wake outcome: no wake_end and no wake_error (ruling R24a)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -257,6 +260,16 @@ _REFUSALS: dict[str, tuple[str, list[str]]] = {
 }
 
 
+def _reopened_at(item: dict) -> datetime | None:
+    """When an engine apply last reopened the item (R69), else None."""
+    times = [
+        datetime.fromisoformat(h["at"])
+        for h in item.get("history") or []
+        if (h.get("patch") or {}).get("status") == "open"
+    ]
+    return max(times, default=None)
+
+
 def _awaiting_reconfirm(sub: dict | None) -> bool:
     """R48 review: a hedged date is re-confirmed only while the vendor still owes the
     resubmission (status ``resubmit_promised``); once it is submitted or closed, never."""
@@ -314,6 +327,7 @@ class _Wake:
     proposed: set[str] = field(default_factory=set)  # keys the planner proposed this wake
     # this job's events, read once and dropped whenever the wake appends (R60)
     events: list[LedgerEvent] | None = None
+    cascade_calls: int = 0  # specialist calls the wake's cascades have used (R69: <= 12)
 
 
 class Engine:
@@ -488,9 +502,9 @@ class Engine:
             if stale_before is None or w.until > stale_before
         ]
         candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
-        spec = self._job_spec(job_id)  # R68: an item job's holders are its open items
+        scope = self._item_scope(job_id)  # R68/R69: an item job's holders are its open items
         holders = (  # R60: one scan of the store for both checks
-            self._open_holders() if spec is None else self._item_holders(job_id, spec[1])
+            self._open_holders() if scope is None else self._item_holders(job_id, scope)
         )
         candidates += [  # R53: the moment a twice-chased item becomes "silent"
             due for _, _, _, due in self._silent_items(holders) if not wakes or due > wakes[-1]
@@ -535,6 +549,11 @@ class Engine:
     def _run(self, ctx: _Wake) -> None:
         # 1. out-of-scope goals are refused before anything else, with no model call (R43)
         if self._scope_refused(ctx):
+            return
+
+        # 1a. the FAT job (R69): read vendor test results, run the cascade, no planner call
+        if self._is_fat_job(ctx.job_id):
+            self._run_fat(ctx)
             return
 
         # 1b. jobs the submittal path was never built for (R68): compiled once, then run by
@@ -865,6 +884,9 @@ class Engine:
                 item = items.get(a["item_id"])
                 if item is None or item["status"] == "confirmed" or a["item_id"] in applied:
                     continue
+                reopened = _reopened_at(item)  # R69: an answer from before a reopen is stale
+                if reopened is not None and datetime.fromisoformat(p["sent_at"]) <= reopened:
+                    continue
                 mid = p["message_id"]
                 if not a["ok"]:
                     score = deterministic("item_unverified")
@@ -1040,6 +1062,254 @@ class Engine:
             },
         )
 
+    # ---- the FAT job and its cascade (R69) ----------------------------------------------
+    #
+    # A goal naming the factory acceptance test (``route_goal`` == "fat") is run with no
+    # planner call. A vendor's FAT reply is read by one small quarantined call (``fat.py``,
+    # only for the vendor who builds the equipment and only when the body has FAT cue words),
+    # verified in code, and stored in its observation. Each verified result starts one
+    # cascade (``orchestrator.py``), re-derived from the ledger every wake, so a crash
+    # anywhere is repaired by waking again. Escalations: ``fat_slip:<cascade>``,
+    # ``fat_unverified:<mid>``, ``cascade_limit:<cascade>``.
+
+    def _is_fat_job(self, job_id: str) -> bool:
+        state = self.state(job_id)
+        return route_goal(state.goal) == "fat" and not state.scope_overridden
+
+    def _delivery_ids(self) -> list[str]:
+        return sorted(
+            i["id"] for i in self.world.store.query("item") if i["kind"] == "delivery_confirm"
+        )
+
+    def _item_scope(self, job_id: str) -> list[str] | None:
+        """The item ids a job chases (an item job's matches, the FAT job's deliveries)."""
+        spec = self._job_spec(job_id)
+        if spec is not None:
+            return spec[1]
+        return self._delivery_ids() if self._is_fat_job(job_id) else None
+
+    def _fat_builders(self) -> dict[str, str]:
+        """Equipment id -> the vendor of its purchase order, for equipment with a FAT."""
+        vendors = {p["equipment_id"]: p["vendor_id"] for p in self.world.store.query("po")}
+        return {
+            e["id"]: vendors[e["id"]]
+            for e in self.world.store.query("equipment")
+            if e.get("fat_status") and e["id"] in vendors
+        }
+
+    def _run_fat(self, ctx: _Wake) -> None:
+        if self.state(ctx.job_id).plan is None:
+            steps = [
+                PlanStep(id="watch-fat", description="Read vendor factory test results", status="todo"),
+                PlanStep(id="cascade", description="On a result: slip, shipping, delivery, PM", status="todo"),
+                PlanStep(id="report", description="Report once the test has passed", status="todo"),
+            ]
+            self._append(ctx, EventKind.plan_proposed, {"plan": Plan(steps=steps).model_dump(mode="json")})
+        ids = self._delivery_ids()
+        ctx.events = None
+        self.outbox.reconcile(ctx.job_id, ctx.now)
+        self._close_out_stale(ctx)
+        self._resubmit_open_intents(ctx)
+        self._retry_outage_failures(ctx)
+        self._observe_inbound(ctx)
+        self._apply_facts(ctx)
+        self._apply_item_answers(ctx, ids)
+        self._cascade_fat(ctx)
+        self._silence_items(ctx, ids)
+        self._settle_items(ctx, ids)
+        self._chase_items(ctx, ids)
+        self._report_fat(ctx, ids)
+
+    def _observe_fat_reply(self, ctx: _Wake, msg: Message, signals: dict) -> bool:
+        """Read ``msg`` for a FAT result when its sender builds tracked equipment and the text
+        has FAT cue words. True when it was consumed (an observation was appended)."""
+        builders = self._fat_builders()
+        mine = [i for i, v in builders.items() if v == msg.from_party]
+        if not mine or signals["bank_change"] or not FAT_CUE.search(f"{msg.subject} {msg.body}"):
+            return False
+        equipment = [e for e in self.world.store.query("equipment") if e["id"] in mine]
+        payload: dict = {
+            "message_id": msg.id, "from_party": msg.from_party, "sent_at": msg.sent_at.isoformat(),
+            "facts": None, "signals": signals, "fat": None, "llm": [],
+        }
+        try:
+            reading, record = extract_fat(self.gateway_extractor, msg, equipment)
+        except LLMOutputInvalid:
+            payload["error"] = "extraction_failed"
+            self._escalate(
+                ctx,
+                Escalation(
+                    about=msg.id,
+                    question=f"Keystone could not read {msg.id} from {msg.from_party}; please "
+                    "read it and act on it by hand",
+                    options=["handled by hand", "ignore"],
+                    evidence=[EvidenceRef(kind="message", id=msg.id)],
+                    confidence=deterministic("extraction_abandoned").value,
+                    reason="extraction_abandoned",
+                ),
+                score=deterministic("extraction_abandoned"),
+            )
+        else:
+            payload["llm"] = [asdict(record)]
+            if reading.result != "none":
+                ok, reason = verify_fat(reading, msg.body, msg.sent_at.date(), set(mine))
+                if reading.suspicious_instruction or signals["instruction"]:
+                    ok, reason = False, "the email contains an instruction to an AI"
+                payload["fat"] = {
+                    "equipment_id": reading.equipment_id, "result": reading.result,
+                    "date": reading.retest_date.isoformat() if reading.retest_date else None,
+                    "quote": reading.quote, "ok": ok, "reason": reason,
+                }
+        self._append(ctx, EventKind.observation, payload)
+        ctx.seen_messages.add(msg.id)
+        return True
+
+    def _cascade_fat(self, ctx: _Wake) -> None:
+        """Run one cascade per verified FAT observation, in ledger order, once each. A cascade
+        a crash interrupted is run again: its calls are logged once by index, its applies are
+        keyed, so the rerun only finishes what is missing."""
+        events = self.ledger.events(ctx.job_id)
+        done = {
+            e.payload["cascade_done"]: e.payload.get("report")
+            for e in events
+            if e.kind is EventKind.engine_note and "cascade_done" in e.payload
+        }
+        last = None  # the report of the last completed cascade: a repeat of it is no news
+        for ev in events:
+            p = ev.payload
+            if ev.kind is not EventKind.observation or not p.get("fat"):
+                continue
+            sig = p.get("signals") or {}
+            if sig.get("bank_change") or sig.get("auto_reply") or sig.get("price_change"):
+                continue
+            fat, cid, mid = p["fat"], f"CAS-{ev.seq}", p["message_id"]
+            if cid in done:
+                last = done[cid] or last
+                continue
+            if not fat["ok"]:
+                score = deterministic("fat_unverified")
+                self._escalate(
+                    ctx,
+                    Escalation(
+                        about=fat["equipment_id"],
+                        question=f"{p['from_party']} replied ({mid}) about the factory test of "
+                        f"{fat['equipment_id']}, but the result could not be verified "
+                        f"({fat['reason']}). Check it by hand?",
+                        options=["accept by hand", "ask again"],
+                        evidence=[EvidenceRef(kind="message", id=mid)],
+                        confidence=score.value,
+                        reason=f"fat_unverified:{mid}",
+                    ),
+                    score=score,
+                )
+                continue
+            report = [fat["equipment_id"], fat["result"], fat["date"]]
+            if report == last:
+                self._append(ctx, EventKind.engine_note, {"cascade_done": cid, "report": report, "repeat": True})
+                continue
+            self._run_cascade(ctx, ev.seq, cid, p, report)
+            last = report
+
+    def _run_cascade(self, ctx: _Wake, trigger: int, cid: str, p: dict, report: list) -> None:
+        fat = p["fat"]
+        values = {"fat_report": {
+            "message_id": p["message_id"], "equipment_id": fat["equipment_id"],
+            "result": fat["result"], "date": fat["date"], "quote": fat["quote"],
+        }}
+        cc: CascadeCtx
+
+        def log(call) -> int:
+            n = call.n
+            for e in self.ledger.events(ctx.job_id):
+                if e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid and e.payload.get("n") == n:
+                    cc.seqs[call.name] = e.seq
+                    return e.seq
+            payload = {
+                "name": call.name, "cascade_id": cid, "n": n, "depth": call.depth,
+                "rule": call.rule, "output": call.output, "output_sha256": call.output_sha256,
+                "verdict": call.verdict, "detail": call.detail,
+            }
+            if call.name == "slip_impact" and call.verdict == "ok":
+                payload["computation"] = {"id": cc.shared["slip"]["id"], "text": cc.shared["slip"]["text"]}
+            seq = self._append(ctx, EventKind.specialist_call, payload, call.parent_seq)
+            cc.seqs[call.name] = seq
+            return seq
+
+        cc = CascadeCtx(cid, trigger, values, log, engine=self, wake=ctx)
+        result = cascade(cc, REGISTRY, {"fat_report"}, max_calls=MAX_CASCADE_CALLS - ctx.cascade_calls)
+        ctx.cascade_calls += result.calls
+        if result.limit is not None:
+            score = deterministic("cascade_limit")
+            self._escalate(
+                ctx,
+                Escalation(
+                    about=fat["equipment_id"],
+                    question=f"The follow-up of {p['message_id']} stopped at a safety limit "
+                    f"({result.limit}) after {result.calls} steps; please take it over",
+                    options=["take over", "ignore"],
+                    evidence=[EvidenceRef(kind="message", id=p["message_id"], quote=fat["quote"])],
+                    confidence=score.value,
+                    reason=f"cascade_limit:{cid}",
+                ),
+                score=score,
+            )
+        self._append(ctx, EventKind.engine_note, {"cascade_done": cid, "report": report, "limit": result.limit})
+
+    def _cascade_policy_eval(self, cc: CascadeCtx, action: Action, verdicts: list) -> None:
+        """Log the ship-release rule verdicts once per cascade, as any policy evaluation."""
+        ctx = cc.wake
+        if any(
+            e.kind is EventKind.policy_eval and e.payload.get("cascade_id") == cc.cascade_id
+            for e in self.ledger.events(ctx.job_id)
+        ):
+            return
+        self._append(
+            ctx,
+            EventKind.policy_eval,
+            {
+                "key": f"{cc.cascade_id}:{action.step_id}", "step_id": action.step_id,
+                "action_type": action.type, "cascade_id": cc.cascade_id,
+                "verdicts": [v.model_dump(mode="json") for v in verdicts],
+            },
+            cc.seqs.get("fat_apply", cc.trigger_seq),
+        )
+
+    def _report_fat(self, ctx: _Wake, ids: list[str]) -> None:
+        """Report once every tracked test has passed and nothing is in flight."""
+        tracked = sorted(self._fat_builders())
+        equipment = [self.world.store.get("equipment", e) for e in tracked]
+        if not equipment or any(e["fat_status"] != "passed" for e in equipment):
+            return
+        if any(i["status"] == "open" for i in self._items(ids)) or any(
+            r.status in _OPEN for r in self.state(ctx.job_id).intents.values()
+        ):
+            return
+        lines = [
+            {"text": f"{e['id']}: factory acceptance test {e['fat_status']}",
+             "evidence": [{"kind": "record", "id": e["id"]}], "confidence": 1.0}
+            for e in equipment
+        ]
+        lines += [
+            {"text": f"{i['id']} ({i['kind']} {i['ref']}, holder {i['holder']}): {i['status']}",
+             "evidence": [{"kind": "record", "id": i["id"]}], "confidence": 1.0}
+            for i in self._items(ids)
+        ]
+        entity_ids = {
+            r["id"] for entity in ("party", "equipment", "item") for r in self.world.records_query(entity)
+        }
+        resolver = EvidenceResolver(self.world, self.ledger, ctx.job_id, set())
+        checked = check_report(
+            Report.model_validate({"lines": lines}), resolver, [], entity_ids, self._withheld(ctx.job_id)
+        )
+        self._append(
+            ctx,
+            EventKind.report,
+            {
+                "report": checked.report.model_dump(mode="json"),
+                "claims_dropped": [d.model_dump() for d in checked.dropped],
+            },
+        )
+
     def _uncovered(self, state: JobState, risk: list[RiskItem]) -> list[str]:
         """R52: the late, non-closed submittals in scope (the RISK list, narrowed to the ids
         the job's plan names when it names any) that have no promised date, are not
@@ -1173,6 +1443,7 @@ class Engine:
         known = sorted(s["id"] for s in self.world.records_query("submittal"))
         new_facts: list[ReplyFacts] = []
         item_job = self._job_spec(ctx.job_id)
+        fat_job = self._is_fat_job(ctx.job_id)
         for msg in self.world.mail_search(inbound_only=True):
             if msg.to_party != AGENT_ID or msg.id in ctx.seen_messages:
                 continue
@@ -1208,8 +1479,11 @@ class Engine:
                 "auto_reply": [],
                 "price_change": price_change_signals(msg.body),
             }
-            if item_job is not None:  # R68: a reply is read for item answers, not submittals
-                self._observe_item_reply(ctx, msg, signals, item_job[1])
+            if fat_job and self._observe_fat_reply(ctx, msg, signals):
+                continue  # R69: a vendor's factory test result
+            if item_job is not None or fat_job:  # R68: read for item answers, not submittals
+                scope = item_job[1] if item_job is not None else self._delivery_ids()
+                self._observe_item_reply(ctx, msg, signals, scope)
                 continue
             try:
                 facts, record = extract_reply(self.gateway_extractor, msg, known)
@@ -2733,9 +3007,11 @@ class Engine:
 
     # ---- helpers ------------------------------------------------------------
 
-    def _append(self, ctx: _Wake, kind: EventKind, payload: dict) -> int:
+    def _append(
+        self, ctx: _Wake, kind: EventKind, payload: dict, parent_seq: int | None = None
+    ) -> int:
         ctx.events = None
-        return self.ledger.append(ctx.job_id, kind, payload, ctx.now)
+        return self.ledger.append(ctx.job_id, kind, payload, ctx.now, parent_seq)
 
     def _escalate(
         self,

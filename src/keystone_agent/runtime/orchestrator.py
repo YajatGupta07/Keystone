@@ -1,0 +1,343 @@
+"""Cascade orchestration (R69): one verified fact changes, and a fixed registry of
+deterministic specialists reacts, in order, until nothing changes.
+
+``cascade`` is a small loop over ``REGISTRY``. An entry names the fields it ``consumes`` and
+``produces``; a round runs every entry whose inputs changed in the previous round, in registry
+order, and the fields they set are the next round's changes. Every call is logged as
+``specialist_call {name, cascade_id, rule, output_sha256, verdict}`` whose ``parent_seq`` is
+the event that caused it, so ``explain`` can draw the tree. No model is called here: an entry
+is code, and its ``verifier`` checks its own output before the output counts.
+
+Limits (breach: the engine escalates ``cascade_limit``): depth <= 6 rounds, <= 12 calls per
+wake, and a field set twice in one cascade stops it (no ping-pong between two entries).
+
+The FAT chain (O2): ``fat_apply`` -> ``slip_impact`` + ``ship_release_check`` ->
+``delivery_reconfirm`` + ``pm_alert``. The entries act through the engine (``ctx.engine``,
+``ctx.wake``): every write is an engine apply through the gate, every email a chase through
+``_submit``, so nothing here bypasses the gate, the outbox or the policy rules.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any
+
+from keystone_agent.runtime.claims import EvidenceResolver
+from keystone_agent.runtime.confidence import deterministic
+from keystone_agent.runtime.decisions import Action, Escalation, EvidenceRef
+from keystone_agent.runtime.policy import evaluate
+from keystone_agent.specialists.cpm import compute, slip_impact
+
+__all__ = [
+    "MAX_CALLS",
+    "MAX_DEPTH",
+    "REGISTRY",
+    "Call",
+    "CascadeCtx",
+    "CascadeResult",
+    "Entry",
+    "cascade",
+]
+
+MAX_DEPTH = 6
+MAX_CALLS = 12  # per wake
+
+
+@dataclass
+class Call:
+    n: int
+    depth: int
+    name: str
+    rule: str
+    output: dict
+    output_sha256: str
+    verdict: str  # ok | rejected
+    detail: str
+    parent_seq: int
+
+
+@dataclass
+class CascadeCtx:
+    cascade_id: str
+    trigger_seq: int
+    values: dict[str, Any]
+    log: Callable[[Call], int]  # appends the call, returns its ledger seq
+    engine: Any = None
+    wake: Any = None
+    seqs: dict[str, int] = field(default_factory=dict)  # entry name -> its call's ledger seq
+    shared: dict[str, Any] = field(default_factory=dict)  # non-field notes, re-derived on a rerun
+    detail: str = ""  # set by an entry's run; logged with its call
+
+
+@dataclass(frozen=True)
+class Entry:
+    name: str
+    rule: str  # the rule in words, logged with every call
+    consumes: frozenset[str]
+    produces: frozenset[str]
+    run: Callable[[CascadeCtx], dict[str, Any]]
+    verifier: Callable[[CascadeCtx, dict[str, Any]], tuple[bool, str]]
+
+
+@dataclass
+class CascadeResult:
+    values: dict[str, Any]
+    calls: int = 0
+    limit: str | None = None  # None: ran to a fixpoint
+
+
+def _sha(output: dict) -> str:
+    blob = json.dumps(output, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def cascade(
+    ctx: CascadeCtx,
+    registry: list[Entry],
+    changed: set[str],
+    max_calls: int = MAX_CALLS,
+    max_depth: int = MAX_DEPTH,
+) -> CascadeResult:
+    """Run ``registry`` over ``ctx.values`` from the ``changed`` fields until nothing changes."""
+    result = CascadeResult(values=ctx.values)
+    set_count = {f: 1 for f in changed}  # the trigger counts as the first set
+    producer = {f: ctx.trigger_seq for f in changed}  # field -> seq of what last set it
+    depth = 0
+    while changed:
+        depth += 1
+        if depth > max_depth:
+            result.limit = "depth"
+            return result
+        produced: dict[str, int] = {}
+        for entry in registry:
+            causes = sorted(entry.consumes & changed)
+            if not causes:
+                continue
+            if result.calls >= max_calls:
+                result.limit = "calls"
+                return result
+            result.calls += 1
+            ctx.detail = ""
+            output = entry.run(ctx)
+            ok, why = entry.verifier(ctx, output)
+            extra = sorted(set(output) - entry.produces)
+            if extra:
+                ok, why = False, f"set undeclared field(s) {', '.join(extra)}"
+            twice = next(
+                (f for f in sorted(output) if ok and f in set_count and output[f] != ctx.values.get(f)),
+                None,
+            )
+            if twice is not None:
+                ok, why = False, f"field {twice} would be set twice"
+                result.limit = f"field_set_twice:{twice}"
+            seq = ctx.log(
+                Call(
+                    n=result.calls, depth=depth, name=entry.name, rule=entry.rule,
+                    output=output, output_sha256=_sha(output),
+                    verdict="ok" if ok else "rejected", detail=why if not ok else ctx.detail,
+                    parent_seq=producer[causes[0]],
+                )
+            )
+            if result.limit is not None:
+                return result
+            if not ok:
+                continue
+            for name, value in output.items():
+                if ctx.values.get(name) == value and name in ctx.values:
+                    continue  # no change
+                ctx.values[name] = value
+                set_count[name] = set_count.get(name, 0) + 1
+                produced[name] = seq
+        changed = set(produced)
+        producer.update(produced)
+    return result
+
+
+# ---- the FAT entries (O2) ------------------------------------------------------------------
+
+
+def _ship_action(ctx: CascadeCtx) -> Action:
+    eq = ctx.values["fat_report"]["equipment_id"]
+    return Action(
+        type="ship_release",
+        step_id=f"ship-{eq}-{ctx.cascade_id}",
+        target={"entity": "equipment", "id": eq},
+        evidence=[EvidenceRef(kind="record", id=eq)],
+        confidence=1.0,
+        rationale="may the equipment be released for shipping",
+    )
+
+
+def _fat_apply(ctx: CascadeCtx) -> dict[str, Any]:
+    r = ctx.values["fat_report"]
+    patch: dict[str, Any] = {"fat_status": r["result"]}
+    if r["result"] == "failed":
+        patch["fat_date"] = r["date"]
+    ctx.engine._submit(
+        ctx.wake,
+        Action(
+            type="update_record",
+            step_id=f"apply-fat-{r['message_id']}",
+            target={"entity": "equipment", "id": r["equipment_id"]},
+            args={"patch": patch},
+            evidence=[EvidenceRef(kind="message", id=r["message_id"], quote=r["quote"])],
+            confidence=1.0,
+            rationale="a verified vendor reply states the factory test result",
+        ),
+    )
+    return patch
+
+
+def _fat_apply_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
+    rec = ctx.engine.world.store.get("equipment", ctx.values["fat_report"]["equipment_id"]) or {}
+    bad = [k for k, v in out.items() if str(rec.get(k)) != str(v)]
+    return (not bad, "ok" if not bad else f"world does not hold {', '.join(bad)}")
+
+
+def _slip_impact(ctx: CascadeCtx) -> dict[str, Any]:
+    eq = ctx.values["fat_report"]["equipment_id"]
+    rec = ctx.engine.world.store.get("equipment", eq)
+    slip = max(0, (date.fromisoformat(ctx.values["fat_date"]) - date.fromisoformat(rec["fat_baseline"])).days)
+    acts = ctx.engine.world.schedule_get()
+    impact = slip_impact(acts, f"FAT-{eq}", slip)
+    cid = f"cascade:{ctx.cascade_id}:slip_impact"
+    text = (
+        f"FAT-{eq} slips {slip} days (re-test {ctx.values['fat_date']}, planned "
+        f"{rec['fat_baseline']}): project finish moves {impact.delay_days} days to day "
+        f"{impact.new_finish}, {impact.float_consumed} days of float used"
+    )
+    ctx.shared["slip"] = {"id": cid, "text": text, "delay_days": impact.delay_days}
+    ctx.detail = text
+    return {"slip_days": slip}
+
+
+def _slip_impact_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
+    eq = ctx.values["fat_report"]["equipment_id"]
+    acts = {a.id: a for a in ctx.engine.world.schedule_get()}
+    if f"FAT-{eq}" not in acts or f"SHIP-{eq}" not in acts:
+        return False, f"no FAT/SHIP activity for {eq}"
+    base = compute(list(acts.values())).finish  # recompute: the delay is a pure CPM difference
+    moved = slip_impact(list(acts.values()), f"FAT-{eq}", out["slip_days"])
+    return moved.new_finish - base == ctx.shared["slip"]["delay_days"], "ok"
+
+
+def _ship_release_check(ctx: CascadeCtx) -> dict[str, Any]:
+    action = _ship_action(ctx)
+    eng = ctx.engine
+    verdicts = evaluate(
+        action, f"{ctx.cascade_id}:{action.step_id}", eng.state(ctx.wake.job_id), eng.world,
+        ctx.wake.now,
+    )
+    ctx.shared["policy"] = verdicts
+    block = next((v for v in verdicts if v.verdict == "block"), None)
+    if verdicts:
+        eng._cascade_policy_eval(ctx, action, verdicts)
+    ctx.detail = block.detail if block else "ship release allowed"
+    return {"ship_release": "block" if block else "allow"}
+
+
+def _ship_release_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
+    return (bool(ctx.shared["policy"]), "ok" if ctx.shared["policy"] else "no ship_release rule")
+
+
+def _delivery_reconfirm(ctx: CascadeCtx) -> dict[str, Any]:
+    if ctx.values["ship_release"] != "block":
+        return {}
+    eq = ctx.values["fat_report"]["equipment_id"]
+    item = next((i for i in ctx.engine.world.store.query("item")
+                 if i["kind"] == "delivery_confirm" and i["ref"] == eq), None)
+    if item is None:
+        return {}
+    ctx.shared["item"] = item["id"]
+    if item["status"] != "open":  # the chase runner then sends the templated re-confirm
+        ctx.engine._submit(
+            ctx.wake,
+            Action(
+                type="update_record",
+                step_id=f"apply-item-{item['id']}-reopen-{ctx.cascade_id}",
+                target={"entity": "item", "id": item["id"]},
+                args={"patch": {"status": "open", "answer": None, "answer_quote": None}},
+                evidence=[EvidenceRef(kind="record", id=item["id"])],
+                confidence=1.0,
+                rationale="shipping is blocked by a failed factory test: reconfirm delivery",
+            ),
+        )
+    ctx.detail = f"{item['id']} reopened for {item['holder']}"
+    return {"delivery": f"reopened:{item['id']}"}
+
+
+def _delivery_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
+    if not out:
+        return True, "ok"
+    item = ctx.engine.world.store.get("item", ctx.shared["item"])
+    holder = ctx.engine.world.store.get("party", item["holder"]) if item else None
+    return (holder is not None and item["status"] in ("open", "confirmed", "escalated"),
+            "ok" if holder else "the item's holder is not a party on file")
+
+
+def _pm_alert(ctx: CascadeCtx) -> dict[str, Any]:
+    if ctx.values["ship_release"] != "block":
+        return {}
+    r, slip, eng = ctx.values["fat_report"], ctx.shared["slip"], ctx.engine
+    block = next(v for v in ctx.shared["policy"] if v.verdict == "block")
+    refs = [
+        EvidenceRef(kind="message", id=r["message_id"], quote=r["quote"]),
+        EvidenceRef(kind="computation", id=slip["id"]),
+        EvidenceRef(kind="record", id=block.rule_id),
+    ]
+    ctx.shared["refs"] = refs
+    delivery = ctx.values.get("delivery")
+    score = deterministic("fat_slip")
+    eng._escalate(
+        ctx.wake,
+        Escalation(
+            about=r["equipment_id"],
+            question=(
+                f"{r['equipment_id']} failed its factory acceptance test ({r['message_id']}: "
+                f"\"{r['quote']}\"). {slip['text']}. Shipping is blocked by {block.rule_id} until "
+                f"it passes"
+                + (f"; Keystone asked the carrier to reconfirm delivery ({delivery.split(':')[1]})"
+                   if delivery else "")
+                + ". Re-plan around it, or accept the slip?"
+            ),
+            options=["re-plan", "accept the slip"],
+            evidence=refs,
+            confidence=score.value,
+            reason=f"fat_slip:{ctx.cascade_id}",
+        ),
+        score=score,
+    )
+    return {"alert": f"fat_slip:{ctx.cascade_id}"}
+
+
+def _pm_alert_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
+    if not out:
+        return True, "ok"
+    slip = ctx.shared["slip"]
+    resolver = EvidenceResolver(
+        ctx.engine.world, ctx.engine.ledger, ctx.wake.job_id, {slip["id"]}, {slip["id"]: slip["text"]}
+    )
+    bad = [f"{x.kind}:{x.id}" for x in ctx.shared["refs"] if not resolver.resolves(x)]
+    return (not bad, "ok" if not bad else f"unresolved evidence {', '.join(bad)}")
+
+
+def _entry(name, rule, consumes, produces, run, verifier) -> Entry:
+    return Entry(name, rule, frozenset(consumes), frozenset(produces), run, verifier)
+
+
+REGISTRY: list[Entry] = [
+    _entry("fat_apply", "a verified vendor reply sets the equipment's FAT status (and re-test date)",
+           {"fat_report"}, {"fat_status", "fat_date"}, _fat_apply, _fat_apply_ok),
+    _entry("slip_impact", "a new FAT date slips the FAT activity; CPM gives the finish delay",
+           {"fat_date"}, {"slip_days"}, _slip_impact, _slip_impact_ok),
+    _entry("ship_release_check", "policy require_before ship_release on fat_status == passed",
+           {"fat_status"}, {"ship_release"}, _ship_release_check, _ship_release_ok),
+    _entry("delivery_reconfirm", "a blocked shipment reopens the delivery item for the carrier",
+           {"ship_release"}, {"delivery"}, _delivery_reconfirm, _delivery_ok),
+    _entry("pm_alert", "a blocked shipment with a slip is raised to the PM with its evidence",
+           {"slip_days"}, {"alert"}, _pm_alert, _pm_alert_ok),
+]

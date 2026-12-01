@@ -1,0 +1,35 @@
+{
+  "synthetic": true,
+  "_note": "R69 overlay for scenario H1-fat-cascade: upserted over base.json so the shared seed (and the A3 state card) stays untouched. SWGR-2A gets a factory acceptance test (FAT) and a shipping step after it; a carrier party and a delivery item are added. All synthetic.",
+  "party": [
+    {"id": "P-CARRIER", "org": "Harbor Freight Lines (synthetic)", "name": "Sam Okoro", "role": "carrier", "email": "sam.okoro@example.test", "timezone": "UTC", "language": "en"}
+  ],
+  "equipment": [
+    {"id": "SWGR-2A", "kind": "switchgear", "rating": "480V 4000A", "location": "Hall 2", "fat_status": "scheduled", "fat_date": "2027-01-11", "fat_baseline": "2027-01-11"}
+  ],
+  "activity": [
+    {"id": "FAT-SWGR-2A", "name": "Factory acceptance test of SWGR-2A", "duration_days": 10, "predecessors": []},
+    {"id": "SHIP-SWGR-2A", "name": "Ship SWGR-2A to site", "duration_days": 18, "predecessors": ["FAT-SWGR-2A"]},
+    {"id": "A110", "name": "Set SWGR-2A", "duration_days": 5, "predecessors": ["A100", "SHIP-SWGR-2A"]}
+  ],
+  "policy": [
+    {
+      "id": "POL-SHIP-1", "status": "active", "source": "seed",
+      "text": "Equipment is released for shipping only after its factory acceptance test has passed.",
+      "rule": {
+        "kind": "require_before", "id": "POL-SHIP-1",
+        "text": "Equipment is released for shipping only after its factory acceptance test has passed.",
+        "action": "ship_release",
+        "prerequisite": {"entity": "equipment", "id": "$target.id", "field": "fat_status", "equals": "passed"}
+      }
+    }
+  ],
+  "item": [
+    {
+      "id": "IT-DEL-0001", "kind": "delivery_confirm", "ref": "SWGR-2A", "holder": "P-CARRIER",
+      "ask": "Please reconfirm your delivery slot for SWGR-2A (PO-2601): its factory test needs a re-test, so the ship date is moving.",
+      "due": "2027-01-28", "expects": "yes_no+date", "status": "confirmed",
+      "answer": "2027-02-01", "answer_quote": "Delivery slot for SWGR-2A confirmed for 2027-02-01"
+    }
+  ]
+}

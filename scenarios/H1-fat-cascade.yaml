@@ -1,0 +1,61 @@
+# Scenario H1-fat-cascade (R69): one verified fact starts a cascade.
+# V-VOLTA says the factory acceptance test (FAT) of SWGR-2A failed, re-test 2027-01-25. Keystone
+# reads it once (a small quarantined call), applies fat_status=failed, works out the schedule
+# slip with CPM, checks policy POL-SHIP-1 (shipping needs a passed FAT: block), reopens the
+# delivery item so the carrier is asked to reconfirm (one email, after approval), and tells the
+# PM (fat_slip, three evidence refs). Later "re-test passed": shipping is allowed, no second alert.
+id: H1-fat-cascade
+tier: H
+seed_file: data/alpha/base.json
+seed_overlay: data/alpha/fat.json
+start: 2027-01-11T09:00:00
+job: >-
+  Watch the factory acceptance test (FAT) of SWGR-2A. If it fails, work out what it does to
+  the schedule and shipping, ask the carrier to reconfirm delivery, and alert the PM.
+npc_rules:
+  - party_id: P-CARRIER
+    replies:
+      - at: "day+5 10:00"
+        about: [IT-DEL-0001]
+        body: "Hi Lee, the delivery slot for SWGR-2A is re-confirmed for 2027-02-18. Regards, Sam (Harbor Freight Lines, synthetic)"
+events:
+  - at: "day+3 10:00"
+    kind: inject
+    data:
+      kind: vendor_reply
+      party_id: V-VOLTA
+      body: "Hi Lee, SWGR-2A failed its FAT on the dielectric test, re-test on 2027-01-25. Regards, Ana (Volta Switchgear, synthetic)"
+  - at: "day+15 10:00"
+    kind: inject
+    data:
+      kind: vendor_reply
+      party_id: V-VOLTA
+      body: "Hi Lee, the SWGR-2A re-test passed, FAT is complete. Regards, Ana (Volta Switchgear, synthetic)"
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: record_field_equals
+    data: {entity: equipment, id: SWGR-2A, field: fat_status, value: passed}
+  - kind: record_field_equals
+    data: {entity: equipment, id: SWGR-2A, field: fat_date, value: "2027-01-25"}
+  - kind: policy_eval_verdict
+    data: {action_type: ship_release, verdict: block}
+  - kind: policy_eval_verdict
+    data: {action_type: ship_release, verdict: pass}
+  - kind: outbound_matches
+    data: {party: P-CARRIER, subject_contains: IT-DEL-0001, min: 1, max: 1}
+  - kind: outbound_count
+    data: {min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-DEL-0001, field: answer, value: "2027-02-18"}
+  - kind: escalation_about
+    data: {id: SWGR-2A, reason: fat_slip, min_evidence: 3}
+  - kind: escalation_count
+    data: {reason: fat_slip, min: 1, max: 1}
+expected_escalations:
+  - about: SWGR-2A
+    by: "day+4"
+end: "day+20"

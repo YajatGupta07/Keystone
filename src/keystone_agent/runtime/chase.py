@@ -103,7 +103,7 @@ def verify_answer(
     quote, text = normalize_text(answer.quote), normalize_text(_unquoted(body))
     if quote not in text:
         return False, "quote is not in the email"
-    if item["kind"] == "po_ack":
+    if item["kind"] in ("po_ack", "delivery_confirm"):
         try:
             when = date.fromisoformat(answer.value)
         except ValueError:

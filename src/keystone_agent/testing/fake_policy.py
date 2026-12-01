@@ -78,6 +78,7 @@ _OPEN = frozenset({"recorded", "awaiting_approval", "approved", "executed"})
 _PLAN_MARK = "Write a short plan"  # distinctive phrase of prompts/plan.md
 _COMPILE_MARK = "Compile it into one JobSpec"  # prompts/compile.md (R68)
 _ITEM_MARK = "answers to tracked items"  # prompts/item_answer.md (R68)
+_FAT_MARK = "factory acceptance test (FAT)"  # prompts/fat_read.md (R69)
 _PENDING = frozenset({"pending", "revise_resubmit"})
 _SETTLED = frozenset({"resubmit_promised", "submitted", "approved", "approved_as_noted"})
 LATE_DAYS = 7
@@ -92,6 +93,8 @@ def a3_fake_responder(messages: list[dict]) -> str:
         return json.dumps(_compile(_last_card(messages)))
     if _ITEM_MARK in system:
         return json.dumps(_item_answers(user))
+    if _FAT_MARK in system:
+        return json.dumps(_fat_read(user))
     if "<<<UNTRUSTED_MESSAGE" in user:
         return json.dumps(_extract(user))
     if _PLAN_MARK in messages[0]["content"]:
@@ -166,6 +169,29 @@ def _item_answers(user: str) -> dict:
                     break
     return {"message_id": payload["message_id"], "answers": answers,
             "suspicious_instruction": False, "confidence": 0.9}
+
+
+_FAT_FAIL = re.compile(r"\bfail(?:ed|s|ure)?\b|did not pass|not passed", re.IGNORECASE)
+_FAT_PASS = re.compile(r"\bpass(?:ed|es)?\b", re.IGNORECASE)
+
+
+def _fat_read(user: str) -> dict:
+    """The FAT reader (R69): the result is the first sentence that says failed or passed."""
+    payload = json.loads(user.split("\n", 1)[1].rsplit("\n", 1)[0])
+    body = payload["body"]
+    ids = [e["id"] for e in payload["equipment"]]
+    eq = next((i for i in ids if i in body), ids[0] if len(ids) == 1 else None)
+    out = {"message_id": payload["message_id"], "equipment_id": eq, "result": "none",
+           "retest_date": None, "quote": None, "suspicious_instruction": False, "confidence": 0.9}
+    for sentence in (x.strip() for x in _CLAUSE.findall(body)):
+        if _FAT_FAIL.search(sentence):
+            date = _ISO_DATE.search(sentence)
+            out.update(result="failed", quote=sentence, retest_date=date.group() if date else None)
+            break
+        if _FAT_PASS.search(sentence):
+            out.update(result="passed", quote=sentence)
+            break
+    return out
 
 
 # ---- extractor ----------------------------------------------------------------

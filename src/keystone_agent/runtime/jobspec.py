@@ -39,11 +39,15 @@ CAPABILITIES = (
     "sent), report_only (list tracked items and their status), and the submittal log job"
 )
 _SUBMITTAL = re.compile(r"submittal|resubmit", re.IGNORECASE)
+_FAT = re.compile(r"\bFAT\b|(?i:factory[ -]acceptance)")
 
 
 def route_goal(goal: str) -> str:
-    """``"submittal"`` (the built-in path, unchanged) or ``"compile"``. Keywords only."""
-    return "submittal" if _SUBMITTAL.search(goal) else "compile"
+    """``"submittal"`` (the built-in path, unchanged), ``"fat"`` (a factory acceptance test
+    watch, R69) or ``"compile"``. Keywords only."""
+    if _SUBMITTAL.search(goal):
+        return "submittal"
+    return "fat" if _FAT.search(goal) else "compile"
 
 
 class JobSpec(BaseModel):
