@@ -97,6 +97,21 @@ All of seq 5-12, 21 share `cascade_id` `CAS-4` (the plan's seq). `explain("CAS-4
 The other C2 scenarios: `C2-procure-switchgear` (all clean, Volta is cheapest and compliant, so
 there is no disagreement escalation) and `C2-over-budget` (every bid is over budget: `over_budget`, nothing is sent).
 
+**Getting the quotes first (R75b): `C2-procure-rfq`.** Same goal, seed `procure_rfq.json`: only
+Volta has a quote. After `find_vendors` the conductor logs `request_quotes` (the vendors with no
+quote: Arcline, Northgrid) and sends each one templated RFQ (`rfq-PKG-SWGR-480-<vendor>`, Tier 2,
+approved). Once an RFQ is sent, the engine writes the tracked item `IT-RFQ-<vendor>-<package>`
+(`kind: quote`). A reply on an open quote item is not sent to the extractor: the engine stores the
+body as `DOC-Q-<vendor>-<message id>` (`source_message` set), `parse_quote` verifies it, and the
+item is confirmed with the doc id as its answer. When both items are settled (or at
+`quotes_due`), the unchanged `compare_bids` -> `spec_check` -> `reconcile` -> `place_order` runs
+over three bids and orders the cheapest compliant one (Arcline). In `C2-procure-rfq-silent`
+Northgrid never answers: one chase (the RFQ was request 1), then `item_silent`, the item becomes
+`escalated`, and the conductor compares the two quotes in hand. A reply that does not parse is
+escalated `quote_unreadable:<vendor>`; fewer than two verified quotes is `too_few_quotes`.
+Raw reply text never enters the trusted corpus: its totals reach an order only through the job's
+own logged `compare_bids`.
+
 ---
 
 ## 3. An unseen job, event by event: `P-compose-unseen`
@@ -168,6 +183,8 @@ model yet, so there is no real-model number to quote.
   to the model. "Chase V-VOLTA about PO-2601 and report where it stands" fits two playbooks, so
   it also goes to the model. Both are traps in the eval. A negation in other words ("hold off on
   chasing") is not caught.
+- **RFQ limits.** A late reply to an escalated request is ignored; one RFQ per vendor (a re-quote
+  needs a human); a reply must name the package id; quote replies must follow the quote format.
 - **Quote format.** `parse_quote` reads one format. Another layout is `unverified` and excluded.
 - **Learned slots.** Only slots the goal named become params (package, holder, ref, by id); a
   reworded goal matches on one verb plus one noun; a name instead of an id does not resolve.

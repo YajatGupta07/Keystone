@@ -100,7 +100,7 @@ class TrackedItem(BaseModel):
     ``answer`` and ``answer_quote``; the LLM writes none of it."""
 
     id: str
-    kind: Literal["po_ack", "closeout_doc", "delivery_confirm"]
+    kind: Literal["po_ack", "closeout_doc", "delivery_confirm", "quote"]
     ref: str  # the PO id or the equipment id the item is about
     holder: str  # the party who owes the answer
     ask: str
@@ -116,6 +116,8 @@ class TrackedItem(BaseModel):
         ok = (
             self.expects == "yes_no+date"
             if self.kind in ("po_ack", "delivery_confirm")
+            else self.expects == "quote"  # R75b: a vendor's reply to our request for quotation
+            if self.kind == "quote"
             else self.expects.startswith("doc:") and len(self.expects) > 4
         )
         if not ok:
@@ -172,6 +174,7 @@ class Spec(BaseModel):
     max_weeks: int
     need_by: date
     budget: float
+    quotes_due: date | None = None  # R75b: when to compare with the quotes in hand (default need_by - 21 days)
 
 
 class Doc(BaseModel):
@@ -183,3 +186,4 @@ class Doc(BaseModel):
     package: str
     text: str
     received: date
+    source_message: str | None = None  # R75b: the inbound message a reply quote was stored from

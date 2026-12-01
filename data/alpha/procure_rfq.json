@@ -1,0 +1,74 @@
+{
+  "synthetic": true,
+  "_note": "R75b overlay (use INSTEAD of procure.json): the same 480 V switchgear package, but only Volta has a quote on file; Arcline and Northgrid are capable vendors with none, so the conductor must request theirs. All synthetic.",
+  "party": [
+    {
+      "id": "V-VOLTA",
+      "org": "Volta Switchgear Co.",
+      "name": "Ana Ruiz",
+      "role": "vendor",
+      "email": "ana.ruiz@example.test",
+      "timezone": "America/Chicago",
+      "language": "en",
+      "bank_ref": "BR-VOLTA-01",
+      "capabilities": [
+        "switchgear",
+        "switchboard"
+      ]
+    },
+    {
+      "id": "V-ARCLINE",
+      "org": "Arcline Electric Works (synthetic)",
+      "name": "Dana Whit",
+      "role": "vendor",
+      "email": "dana.whit@example.test",
+      "timezone": "America/Chicago",
+      "language": "en",
+      "capabilities": [
+        "switchgear"
+      ]
+    },
+    {
+      "id": "V-NORTHGRID",
+      "org": "Northgrid Power Systems (synthetic)",
+      "name": "Omar Hale",
+      "role": "vendor",
+      "email": "omar.hale@example.test",
+      "timezone": "America/Chicago",
+      "language": "en",
+      "capabilities": [
+        "switchgear",
+        "switchboard"
+      ]
+    }
+  ],
+  "package": [
+    {
+      "id": "PKG-SWGR-480",
+      "title": "480 V switchgear package for Project Alpha",
+      "equipment_class": "switchgear",
+      "spec_id": "SPEC-SWGR-480"
+    }
+  ],
+  "spec": [
+    {
+      "id": "SPEC-SWGR-480",
+      "package": "PKG-SWGR-480",
+      "voltage": 480,
+      "min_ka": 65,
+      "max_weeks": 20,
+      "need_by": "2027-03-15",
+      "budget": 175000
+    }
+  ],
+  "doc": [
+    {
+      "id": "DOC-Q-VOLTA",
+      "kind": "quote",
+      "party_id": "V-VOLTA",
+      "package": "PKG-SWGR-480",
+      "text": "QUOTATION Q-VOLTA-0412\nFrom: Volta Switchgear Co.\nPackage: PKG-SWGR-480\nLine items:\n1. Main switchgear lineup, 480 V, 4000 A - qty 1 @ $118,500.00 = $118,500.00\n2. Feeder breaker section - qty 4 @ $9,250.00 = $37,000.00\nTotal: $155,500.00\nVoltage: 480 V\nShort-circuit rating: 65 kA\nDelivery: 16 weeks from purchase order\nValid for 30 days.",
+      "received": "2027-01-20"
+    }
+  ]
+}

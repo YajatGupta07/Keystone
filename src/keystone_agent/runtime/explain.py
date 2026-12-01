@@ -274,6 +274,10 @@ EXCLUDED_REASONS: dict[str, str] = {
     "order_late": "today is past the order-by date; no order drafted",
     "quote_unverified": "a quote that failed parsing or verification; excluded (R72c)",
     "no_compliant_bid": "no usable bid for the package; no order drafted",
+    # R75b: the RFQ gather rules
+    "too_few_quotes": "fewer than 2 verified quotes after the requests; no order drafted",
+    "quote_overdue": "a requested quote had not come by quotes_due; compared without it",
+    "quote_unreadable": "a vendor's reply to a quote request could not be read as a quote; its text is shown",
 }
 # Not escalations at all: listed by list_refusals from their own events. The B6 close-out
 # outcome blocked_on_resubmit is not listed: its gate block is already an escalation.

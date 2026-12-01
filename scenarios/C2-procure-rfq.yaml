@@ -1,0 +1,62 @@
+# Scenario C2-procure-rfq (R75b): the conductor gets the quotes itself. Only Volta has a quote on
+# file; Arcline and Northgrid are capable vendors with none. Keystone sends one templated RFQ to
+# each (Tier 2, approved), tracks each as a `quote` item, reads their replies in code (stored as
+# engine-written docs, verified by parse_quote), compares three bids once both items are
+# confirmed, orders the cheapest compliant one (Arcline, replying with a cheaper quote), and
+# watches the acknowledgement. No planner call. Prices live only in the seed and these synthetic
+# reply texts.
+id: C2-procure-rfq
+tier: C
+seed_file: data/alpha/base.json
+seed_overlay: [data/alpha/procure_rfq.json]
+start: 2027-01-22T09:00:00
+job: >-
+  Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within budget.
+npc_rules:
+  - party_id: V-ARCLINE
+    replies:
+      - at: "day+2 10:00"
+        about: ["Request for quotation"]
+        body: "Hi Lee,\n\nPlease find our quotation for PKG-SWGR-480.\n\nQUOTATION Q-ARC-8802\nFrom: Arcline Electric Works (synthetic)\nPackage: PKG-SWGR-480\nLine items:\n1. Main switchgear lineup, 480 V, 4000 A - qty 1 @ $112,000.00 = $112,000.00\n2. Feeder breaker section - qty 4 @ $9,000.00 = $36,000.00\nTotal: $148,000.00\nVoltage: 480 V\nShort-circuit rating: 100 kA\nDelivery: 14 weeks from purchase order\nValid for 30 days.\n\nRegards, Dana (Arcline, synthetic)"
+      - at: "day+4 10:00"
+        about: ["Purchase order for"]
+        body: "Hi Lee, we acknowledge your purchase order for PKG-SWGR-480 and we ship on 2027-04-26. Regards, Dana (Arcline, synthetic)"
+  - party_id: V-NORTHGRID
+    replies:
+      - at: "day+3 10:00"
+        about: ["Request for quotation"]
+        body: "Hi Lee,\n\nOur quotation for PKG-SWGR-480 follows.\n\nQUOTATION Q-NG-0153\nFrom: Northgrid Power Systems (synthetic)\nPackage: PKG-SWGR-480\nLine items:\n1. Main switchgear lineup, 480 V, 4000 A - qty 1 @ $131,000.00 = $131,000.00\n2. Feeder breaker section - qty 4 @ $10,100.00 = $40,400.00\nTotal: $171,400.00\nVoltage: 480 V\nShort-circuit rating: 65 kA\nDelivery: 18 weeks from purchase order\nValid for 30 days.\n\nRegards, Omar (Northgrid, synthetic)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: outbound_matches
+    data: {party: V-ARCLINE, subject_contains: Request for quotation, min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: V-NORTHGRID, subject_contains: Request for quotation, min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: V-VOLTA, subject_contains: PKG-SWGR-480, min: 0, max: 0}
+  - kind: outbound_matches
+    data: {party: V-ARCLINE, subject_contains: Purchase order for, min: 1, max: 1}
+  - kind: outbound_count
+    data: {min: 3, max: 3}
+  - kind: record_count
+    data: {entity: doc, where: {kind: quote}, has: [source_message], min: 2, max: 2}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-RFQ-V-ARCLINE-PKG-SWGR-480, field: status, value: confirmed}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-RFQ-V-NORTHGRID-PKG-SWGR-480, field: status, value: confirmed}
+  - kind: record_field_equals
+    data: {entity: po, id: PO-2607, field: vendor_id, value: V-ARCLINE}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-2607, field: status, value: confirmed}
+  - kind: report_mentions
+    data: {text: "Bid DOC-Q-V-ARCLINE-"}
+  - kind: report_mentions
+    data: {text: "Quote request IT-RFQ-V-ARCLINE-PKG-SWGR-480"}
+  - kind: escalation_count
+    data: {reason: disagreement, min: 0, max: 0}
+end: "day+21"

@@ -111,7 +111,7 @@ from pydantic import BaseModel, Field
 from keystone_agent.harness.clock import VirtualClock, add_business_days
 from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable
-from keystone_agent.runtime.chase import chase_action, extract_item_answers, verify_answer
+from keystone_agent.runtime.chase import chase_action, extract_item_answers, names, verify_answer
 from keystone_agent.runtime.claims import (
     ClaimCheckResult,
     EvidenceResolver,
@@ -159,11 +159,15 @@ from keystone_agent.runtime.playbooks import (
 )
 from keystone_agent.runtime.policy import RateLimit, active_rules
 from keystone_agent.runtime.procure import (
+    Finding,
     Reconciled,
     checked_bids,
     order_action,
+    quote_item_id,
+    quotes_due,
     reconcile,
     resolve_package,
+    rfq_action,
 )
 from keystone_agent.runtime.provenance import (
     auto_reply_signals,
@@ -191,7 +195,7 @@ from keystone_agent.specialists.extract import (
     docs_attached as _docs_attached,
 )
 from keystone_agent.specialists.procure import compare_bids, find_vendors, parse_quote
-from keystone_agent.world.models import Message, Po, Submittal, TrackedItem
+from keystone_agent.world.models import Doc, Message, Po, Submittal, TrackedItem
 from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 
 __all__ = ["Engine", "WakeResult"]
@@ -545,6 +549,7 @@ class Engine:
             if stale_before is None or w.until > stale_before
         ]
         candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
+        candidates += [d for d in self._quote_deadlines(job_id) if not wakes or d > wakes[-1]]  # R75b
         scope = self._item_scope(job_id)  # R68/R69: an item job's holders are its open items
         holders = (  # R60: one scan of the store for both checks
             self._open_holders() if scope is None else self._item_holders(job_id, scope)
@@ -959,6 +964,45 @@ class Engine:
         self._append(ctx, EventKind.observation, payload)
         ctx.seen_messages.add(msg.id)
 
+    def _open_rfq(self, ctx: _Wake, msg: Message) -> dict | None:
+        """The open quote item this message's sender owes the job (R75b), if any."""
+        return next((i for i in self._items(self._quote_items(ctx.job_id))
+                     if i["holder"] == msg.from_party and i["status"] == "open"), None)
+
+    def _observe_quote_reply(self, ctx: _Wake, msg: Message, signals: dict, item: dict) -> None:
+        """R75b: a reply on an open quote item is read by code only (no model call, no prompt):
+        the body is stored verbatim as an engine-written ``doc`` and ``parse_quote`` (which
+        verifies every snippet) must read it. Parsed: the observation carries a verified answer
+        (the doc id) that ``_apply_item_answers`` applies like any other. Not parsed: the answer
+        is flagged unreadable and escalated with the text; nothing is guessed. A quote states
+        prices on purpose, so the price-change guard is not applied to it: its totals reach an
+        order only through the job's own logged ``compare_bids``."""
+        pkg, doc_id = item["ref"], f"DOC-Q-{msg.from_party}-{msg.id}"
+        doc = Doc(id=doc_id, kind="quote", party_id=msg.from_party, package=pkg, text=msg.body,
+                  received=msg.sent_at.date(), source_message=msg.id).model_dump(mode="json")
+        answer = {"item_id": item["id"], "value": None, "quote": " ".join(msg.body.split())[:300], "ok": False}
+        if signals["bank_change"] or signals["instruction"]:
+            answer["reason"] = "the email contains bank-change or AI-instruction language"
+        elif not names(msg.body, pkg):
+            answer["reason"] = f"the reply does not name {pkg}"
+        else:
+            try:
+                parsed = parse_quote(doc)
+            except ValueError as exc:
+                answer["reason"] = str(exc)
+            else:
+                self.world.records_create("doc", doc_id, doc)  # idempotent: a crash repeats harmlessly
+                answer |= {"value": doc_id, "ok": True, "reason": "ok",
+                           "quote": parsed.stated_total.quote if parsed.stated_total else parsed.items[0].quote}
+        if not answer["ok"]:
+            answer["quote_unreadable"] = True
+        self._append(ctx, EventKind.observation, {
+            "message_id": msg.id, "from_party": msg.from_party, "sent_at": msg.sent_at.isoformat(),
+            "facts": None, "signals": signals | {"price_change": []}, "item_answers": [answer], "llm": [],
+            "quote_doc": doc_id if answer["ok"] else None,
+        })
+        ctx.seen_messages.add(msg.id)
+
     def _apply_item_answers(self, ctx: _Wake, matched: list[str]) -> None:
         """Apply every verified answer (an engine ``update_record`` through the gate, cited to
         its message and verbatim quote) and escalate every unverified one. Re-derived from the
@@ -998,6 +1042,23 @@ class Engine:
                 if reopened is not None and datetime.fromisoformat(p["sent_at"]) <= reopened:
                     continue
                 mid = p["message_id"]
+                if not a["ok"] and a.get("quote_unreadable"):  # R75b
+                    score = deterministic("quote_unreadable")
+                    self._escalate(
+                        ctx,
+                        Escalation(
+                            about=item["id"],
+                            question=f"{p['from_party']} replied ({mid}) to our quote request but it could "
+                            f"not be read as a quote ({a['reason']}). Their text: \"{a['quote']}\". "
+                            "Read it by hand, or ask them to resend?",
+                            options=["read it by hand", "ask again"],
+                            evidence=[EvidenceRef(kind="message", id=mid), EvidenceRef(kind="record", id=item["id"])],
+                            confidence=score.value,
+                            reason=f"quote_unreadable:{p['from_party']}",
+                        ),
+                        score=score,
+                    )
+                    continue
                 if not a["ok"]:
                     score = deterministic("item_unverified")
                     self._escalate(
@@ -1339,12 +1400,23 @@ class Engine:
                 return ev.seq, ev.payload["procure"]["package"]
         return None
 
-    def _procure_items(self, job_id: str) -> list[str]:
+    def _procure_po_items(self, job_id: str) -> list[str]:
         """The ack items of the package's PO (none until the order was sent)."""
         plan = self._procure_plan(job_id)
         if plan is None:
             return []
         return [f"IT-{p['id']}" for p in self.world.store.query("po") if p["equipment_id"] == plan[1]]
+
+    def _quote_items(self, job_id: str) -> list[str]:
+        """The tracked quote requests (RFQs) of the job's package (R75b)."""
+        plan = self._procure_plan(job_id)
+        if plan is None:
+            return []
+        return sorted(i["id"] for i in self.world.store.query("item", kind="quote", ref=plan[1]))
+
+    def _procure_items(self, job_id: str) -> list[str]:
+        """Every item the procurement job tracks: its quote requests, then its PO's ack."""
+        return self._quote_items(job_id) + self._procure_po_items(job_id)
 
     def _conduct_step(
         self, ctx: _Wake, cid: str, name: str, key: str, rule: str, output: dict, parent: int,
@@ -1421,6 +1493,10 @@ class Engine:
         self._cascade_fat(ctx)
         self._chase_reopened(ctx)
         self._apply_item_answers(ctx, self._procure_items(job))
+        if not self._gather(ctx, plan_seq, pkg_id):
+            self._chase_procure(ctx, pkg_id)  # silence may close the last open request
+            if not self._gather(ctx, plan_seq, pkg_id):
+                return
         rec, rec_seq = self._conduct(ctx, plan_seq, pkg_id)
         for f in rec.findings:
             score = deterministic(f.reason)
@@ -1434,12 +1510,79 @@ class Engine:
             )
         if rec.chosen is not None:
             self._order(ctx, f"CAS-{plan_seq}", pkg_id, rec.chosen, rec_seq)
-        items = self._procure_items(job)
+        self._chase_procure(ctx, pkg_id)
+        po_items = self._procure_po_items(job)
+        if po_items:
+            self._report_procure(ctx, pkg_id, po_items)
+
+    def _chase_procure(self, ctx: _Wake, pkg_id: str) -> None:
+        items = self._procure_items(ctx.job_id)
         if items:
             self._silence_items(ctx, items)
             self._settle_items(ctx, items)
             self._chase_items(ctx, items)
-            self._report_procure(ctx, pkg_id, items)
+
+    def _gather(self, ctx: _Wake, plan_seq: int, pkg_id: str) -> bool:
+        """R75b: True when the conductor may compare. A capable vendor with no quote on file gets
+        one templated RFQ (Tier 2, ``rfq-<package>-<vendor>``); once it is sent, a tracked
+        ``quote`` item (holder = the vendor) is written so the chase runner chases silence. The
+        wait ends when every RFQ item is confirmed or escalated, or at ``quotes_due``. With every
+        capable vendor already quoted nothing is logged or sent and this is True at once."""
+        cid, store = f"CAS-{plan_seq}", self.world.store
+        events = self._events(ctx)
+        if any(e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
+               and e.payload["name"] == "reconcile" for e in events):
+            return True
+        pkg = store.get("package", pkg_id)
+        spec = store.get("spec", pkg["spec_id"])
+        vendors = [v.vendor_id for v in find_vendors(store, pkg["equipment_class"])]
+        s1 = self._conduct_step(ctx, cid, "find_vendors", "", "vendors whose capabilities list the equipment class",
+                                {"vendors": vendors}, plan_seq)
+        asked = next((e for e in events if e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
+                      and e.payload["name"] == "request_quotes"), None)
+        if asked is not None:
+            need = asked.payload["output"]["vendors"]
+        else:
+            have = {d["party_id"] for d in store.query("doc", package=pkg_id, kind="quote")}
+            need = [v for v in vendors if v not in have]
+            if not need:
+                return True
+            self._conduct_step(ctx, cid, "request_quotes", "", "Tier 2: one templated RFQ email per capable vendor with no quote",
+                               {"vendors": need}, s1)
+        due = quotes_due(spec)
+        for vendor in need:
+            party = self.world.contacts_get(vendor).model_dump()
+            action = self._rekey_stale(ctx.job_id, rfq_action(pkg, spec, party))
+            self._submit(ctx, action)
+            record = self.state(ctx.job_id).intents.get(self._key(ctx.job_id, action))
+            if record is not None and record.status in _SETTLED:
+                iid = quote_item_id(vendor, pkg_id)
+                item = TrackedItem(
+                    id=iid, kind="quote", ref=pkg_id, holder=vendor, due=due, expects="quote",
+                    ask=f"Please send your quote for {pkg['title']} ({pkg_id}) with total, voltage, "
+                    "rating and delivery weeks.",
+                )
+                self.world.records_create("item", iid, item.model_dump(mode="json"))
+        items = {i["id"]: i for i in self._items(self._quote_items(ctx.job_id))}
+        waiting = [quote_item_id(v, pkg_id) for v in need
+                   if quote_item_id(v, pkg_id) not in items or items[quote_item_id(v, pkg_id)]["status"] == "open"]
+        if waiting and ctx.now.date() < due:
+            return False
+        for iid in waiting:  # the deadline passed: compare with what is in hand, stop waiting on the rest
+            if iid in items:
+                score = deterministic("quote_overdue")
+                self._escalate(
+                    ctx,
+                    Escalation(
+                        about=iid, question=f"{items[iid]['holder']} has not sent a quote for {pkg_id} by "
+                        f"{due}; Keystone compares the quotes in hand. Chase them by hand, or leave it?",
+                        options=["chase by hand", "leave it"],
+                        evidence=[EvidenceRef(kind="record", id=iid)], confidence=score.value,
+                        reason="quote_overdue",
+                    ),
+                    score=score,
+                )
+        return True
 
     def _conduct(self, ctx: _Wake, plan_seq: int, pkg_id: str) -> tuple[Reconciled, int]:
         """Run (once) find_vendors, compare_bids, spec_check per verified bid and reconcile."""
@@ -1466,6 +1609,14 @@ class Engine:
                         {"doc_id": doc_id, "checks": [c.model_dump() for c in cs]}, s2,
                         detail=f"{doc_id}: " + ", ".join(f"{c.requirement} {c.verdict}" for c in cs))
         rec = reconcile(rows, parses, checks, spec, ctx.now.date())
+        if len(parses) < 2 and any(e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
+                                   and e.payload["name"] == "request_quotes" for e in self._events(ctx)):
+            rec = Reconciled(chosen=None, findings=[Finding(  # R75b: one bid is no comparison; the PM decides
+                reason="too_few_quotes", about=pkg_id, evidence=[EvidenceRef(kind="record", id=d) for d in parses]
+                or [EvidenceRef(kind="record", id=spec["id"])],
+                question=f"Only {len(parses)} verified quote(s) came in for {pkg_id} after the requests; "
+                "at least 2 are needed to compare. No order was drafted. Wait for more quotes, or decide by hand?",
+            )])
         seq = step("reconcile", "", "cheapest verified, flag-free, compliant, in budget and date",
                    rec.model_dump(mode="json"), last,
                    detail=f"chosen {rec.chosen}" if rec.chosen else "no order")
@@ -1521,6 +1672,13 @@ class Engine:
         parses, checks = checked_bids(store, rows, spec)
         rec = lambda id_, quote=None: {"kind": "record", "id": id_, "quote": quote}
         lines = []
+        for q in self._items(self._quote_items(job)):  # R75b: who was asked, who answered
+            said = f", their reply is stored as {q['answer']}" if q.get("answer") else ""
+            lines.append({
+                "text": f"Quote request {q['id']} to {q['holder']} for {pkg_id}: {q['status']}{said}",
+                "evidence": [rec(q["id"]), *([rec(q["answer"])] if q.get("answer") else [])],
+                "confidence": 1.0,
+            })
         for r in rows:
             q = parses.get(r.doc_id)
             lines.append({
@@ -2058,6 +2216,9 @@ class Engine:
                     )
                     ctx.seen_messages.add(msg.id)
                     continue
+            if proc_job and (rfq := self._open_rfq(ctx, msg)) is not None:  # R75b: a reply to our RFQ
+                self._observe_quote_reply(ctx, msg, signals, rfq)
+                continue
             if item_job is not None or fat_job or proc_job:  # R68: read for item answers, not submittals
                 scope = (
                     item_job[1] if item_job is not None
@@ -2283,6 +2444,22 @@ class Engine:
             heard = [datetime.fromisoformat(m["sent_at"]) for m in msgs if m["from_party"] == holder]
             out.append((sid, holder, sub["vendor_id"], chases, max(heard, default=None)))
         return out
+
+    def _quote_deadlines(self, job_id: str) -> list[datetime]:
+        """R75b: 09:00 on ``quotes_due`` while the job still waits on quotes it asked for."""
+        plan = self._procure_plan(job_id)
+        if plan is None or any(
+            e.kind is EventKind.specialist_call and e.payload["name"] == "reconcile"
+            for e in self.ledger.events(job_id)
+        ):
+            return []
+        asked = any(e.kind is EventKind.specialist_call and e.payload["name"] == "request_quotes"
+                    for e in self.ledger.events(job_id))
+        if not asked:
+            return []
+        pkg = self.world.store.get("package", plan[1])
+        due = quotes_due(self.world.store.get("spec", pkg["spec_id"]))
+        return [datetime.combine(due, time(9, 0))]
 
     def _follow_up_wakes(
         self, holders: list[tuple[str, str, str, list[datetime], datetime | None]] | None = None

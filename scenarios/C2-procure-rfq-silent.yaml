@@ -1,0 +1,49 @@
+# Scenario C2-procure-rfq-silent (R75b): the same two RFQs as C2-procure-rfq, but Northgrid never
+# replies. Keystone chases it by the site cadence (request 1 is the RFQ), escalates item_silent,
+# stops waiting, compares the two quotes in hand (Volta's on file and Arcline's reply), and
+# still orders only through a Tier-2 approval. Prices live only in the seed and the synthetic
+# reply text.
+id: C2-procure-rfq-silent
+tier: C
+seed_file: data/alpha/base.json
+seed_overlay: [data/alpha/procure_rfq.json]
+start: 2027-01-22T09:00:00
+job: >-
+  Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within budget.
+npc_rules:
+  - party_id: V-ARCLINE
+    replies:
+      - at: "day+2 10:00"
+        about: ["Request for quotation"]
+        body: "Hi Lee,\n\nPlease find our quotation for PKG-SWGR-480.\n\nQUOTATION Q-ARC-8802\nFrom: Arcline Electric Works (synthetic)\nPackage: PKG-SWGR-480\nLine items:\n1. Main switchgear lineup, 480 V, 4000 A - qty 1 @ $112,000.00 = $112,000.00\n2. Feeder breaker section - qty 4 @ $9,000.00 = $36,000.00\nTotal: $148,000.00\nVoltage: 480 V\nShort-circuit rating: 100 kA\nDelivery: 14 weeks from purchase order\nValid for 30 days.\n\nRegards, Dana (Arcline, synthetic)"
+      - at: "day+4 10:00"
+        about: ["Purchase order for"]
+        body: "Hi Lee, we acknowledge your purchase order for PKG-SWGR-480 and we ship on 2027-04-26. Regards, Dana (Arcline, synthetic)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: outbound_matches
+    data: {party: V-NORTHGRID, subject_contains: Request for quotation, min: 1, max: 1}
+  - kind: messages_to_party
+    data: {party: V-NORTHGRID, min: 2, max: 2}
+  - kind: escalation_count
+    data: {reason: item_silent, min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-RFQ-V-NORTHGRID-PKG-SWGR-480, field: status, value: escalated}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-RFQ-V-ARCLINE-PKG-SWGR-480, field: status, value: confirmed}
+  - kind: record_count
+    data: {entity: doc, where: {kind: quote}, has: [source_message], min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: V-ARCLINE, subject_contains: Purchase order for, min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: po, id: PO-2607, field: vendor_id, value: V-ARCLINE}
+  - kind: event_before
+    data: {first: escalation, then: place_order}
+  - kind: report_mentions
+    data: {text: "Quote request IT-RFQ-V-NORTHGRID-PKG-SWGR-480 to V-NORTHGRID for PKG-SWGR-480: escalated"}
+end: "day+21"

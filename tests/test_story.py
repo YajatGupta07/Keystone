@@ -274,3 +274,11 @@ def test_plain_helpers():
     assert date_s("2027-04-19") == "19 Apr 2027" and date_s("soon") == "soon"
     assert money(155500.0) == "$155,500" and money(12.5) == "$12.50"
     assert prose("ships 2027-04-19 for $155,500.00") == "ships 19 Apr 2027 for $155,500"
+
+
+def test_rfq_cards_say_what_happened_in_plain_words(tmp_path):
+    run("C2-procure-rfq-silent", tmp_path)
+    html = page(tmp_path, "C2-procure-rfq-silent")
+    assert "Asked 2 vendors who had not quoted to send a quote" in html
+    assert "Request for quotation: PKG-SWGR-480" in html
+    assert "sent a quote" in html and "Quote received and read by code" in html

@@ -32,6 +32,7 @@ SPECIALIST_TITLES = {
     "compare_bids": "Compared the bids",
     "spec_check": "Checked the quotes against the spec",
     "reconcile": "Cross-checked the numbers",
+    "request_quotes": "Asked vendors for quotes",
     "place_order": "Drafted the purchase order",
     "watch_delivery": "Started watching the delivery",
 }
@@ -188,6 +189,10 @@ def _specialist(p: dict, parties: dict, docs: dict) -> tuple[str, str, str]:
         vs = out.get("vendors") or []
         return f"Found {len(vs)} vendors who can supply it", "<ul>" + "".join(
             f"<li>{_who(parties, v)}</li>" for v in vs) + "</ul>", ""
+    if name == "request_quotes":
+        vs = out.get("vendors") or []
+        return f"Asked {len(vs)} vendors who had not quoted to send a quote", "<ul>" + "".join(
+            f"<li>{_who(parties, v)}</li>" for v in vs) + "</ul><p class=dim>each request is an email you approve</p>", ""
     if name == "compare_bids":
         rows = ""
         for b in out.get("bids") or []:
@@ -472,12 +477,17 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 if facts.get("promised_date"):
                     rows = [(a, date_s(b) if a == "promised date" else str(b).replace("_", " ")) for a, b in rows]
                 answers = [
-                    (f"Answer found: ships on {date_s(a.get('value'))} (quote checked word for word)"
+                    (f"Quote received and read by code (every figure checked against its own text): stored as {a.get('value')}"
+                     if a.get("ok") and p.get("quote_doc") else
+                     f"Could not read this as a quote: {a.get('reason')}" if a.get("quote_unreadable") else
+                     f"Answer found: ships on {date_s(a.get('value'))} (quote checked word for word)"
                      if a.get("ok") else f"No usable answer for {a.get('item_id')}: {a.get('reason')}")
                     for a in p.get("item_answers") or []
                 ]
                 said = f": ships {date_s(a0['value'])}" if (a0 := next(
                     (a for a in p.get("item_answers") or [] if a.get("ok")), None)) else ""
+                if p.get("quote_doc"):
+                    said = ": sent a quote"
                 conf = (p.get("confidence") or {}).get("value")
                 fields = "".join(f"<span class=chip><b>{e(a)}</b> {e(b)}</span>" for a, b in rows)
                 conf_s = f"<span class=chip>confidence {e(conf)}</span>" if conf is not None else ""

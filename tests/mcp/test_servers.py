@@ -760,6 +760,8 @@ REASONS = {
     "extraction_abandoned": None,
     "vendor_silent": None,
     "item_silent": None,  # R68: a twice-chased item holder stayed silent
+    "too_few_quotes": None,  # R75b: fewer than 2 verified quotes after the RFQs
+    "quote_overdue": None,  # R75b: a requested quote missed quotes_due
     "unsupported_job": "scope_refusal",  # R68: the job compiler refused the goal
     "jobspec_invalid": "scope_refusal",
     "plan_rejected": "plan_rejected",  # R72d: the PM rejected a composed plan

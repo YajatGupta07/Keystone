@@ -6,7 +6,7 @@ every number comes from seed documents through the verified quote parser.
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from pydantic import BaseModel, Field
 
@@ -18,8 +18,11 @@ __all__ = [
     "Reconciled",
     "checked_bids",
     "order_action",
+    "quote_item_id",
+    "quotes_due",
     "reconcile",
     "resolve_package",
+    "rfq_action",
 ]
 
 ORDER_SUBJECT = "Purchase order for {package}"
@@ -30,6 +33,50 @@ ORDER_TEMPLATE = (
     "give your ship date.\n\n"
     "Regards,\nKeystone (synthetic)"
 )
+
+
+RFQ_SUBJECT = "Request for quotation: {package}"
+RFQ_TEMPLATE = (
+    "Hello {name},\n\n"
+    "We are requesting a quotation for {title} ({package}) against specification {spec}: "
+    "voltage {voltage} V, short-circuit rating of at least {min_ka} kA, delivery within "
+    "{max_weeks} weeks, needed by {need_by}. Please reply by {due} with a quote including "
+    "total, voltage, rating and delivery weeks.\n\n"
+    "Regards,\nKeystone (synthetic)\n\nReference: {item}"
+)
+
+
+def quotes_due(spec: dict) -> date:
+    """When the conductor compares with the quotes in hand: ``spec.quotes_due``, else three
+    weeks before the need-by date (R75b)."""
+    if spec.get("quotes_due"):
+        return date.fromisoformat(str(spec["quotes_due"]))
+    return date.fromisoformat(str(spec["need_by"])) - timedelta(days=21)
+
+
+def quote_item_id(vendor_id: str, package_id: str) -> str:
+    return f"IT-RFQ-{vendor_id}-{package_id}"
+
+
+def rfq_action(package: dict, spec: dict, party: dict) -> Action:
+    """The Tier-2 request-for-quotation email, filled only from records. It names the tracked
+    item it opens (written once the email is sent), so it counts as request 1 of its chase."""
+    item = quote_item_id(party["id"], package["id"])
+    body = RFQ_TEMPLATE.format(
+        name=party["name"], title=package["title"], package=package["id"], spec=spec["id"],
+        voltage=spec["voltage"], min_ka=spec["min_ka"], max_weeks=spec["max_weeks"],
+        need_by=spec["need_by"], due=quotes_due(spec), item=item,
+    )
+    return Action(
+        type="send_email",
+        step_id=f"rfq-{package['id']}-{party['id']}",
+        target={"party_id": party["id"]},
+        args={"subject": RFQ_SUBJECT.format(package=package["id"]), "body": body, "about": [item]},
+        evidence=[EvidenceRef(kind="record", id=spec["id"]), EvidenceRef(kind="record", id=package["id"]),
+                  EvidenceRef(kind="record", id=party["id"])],
+        confidence=1.0,
+        rationale=f"{party['id']} supplies {package['equipment_class']} and has no quote for {package['id']}",
+    )
 
 
 class Finding(BaseModel):

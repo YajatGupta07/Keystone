@@ -160,6 +160,12 @@ def _check(cp: Checkpoint, world: WorldStore, events: list[LedgerEvent]) -> bool
             and ("playbook_startswith" not in d or str(e.payload.get("playbook", "")).startswith(d["playbook_startswith"]))
             for e in events
         )
+    if cp.kind == "record_count":  # R75b: records of an entity matching `where`, with every `has` field set
+        n = sum(
+            1 for r in world.query(d["entity"], **d.get("where", {}))
+            if all(r.get(f) not in (None, "", []) for f in d.get("has", []))
+        )
+        return int(d.get("min", 0)) <= n <= int(d["max"])
     raise ValueError(f"unknown checkpoint kind {cp.kind!r}")
 
 

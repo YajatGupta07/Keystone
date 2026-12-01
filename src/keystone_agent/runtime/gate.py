@@ -39,7 +39,7 @@ from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 from keystone_agent.world.store import WorldStore
 
 # Step-id prefixes only the engine may use (the engine blocks them in planner actions).
-ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-", "item-", "order-", "plan-")
+ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-", "item-", "order-", "plan-", "rfq-")
 
 
 class Tier(IntEnum):

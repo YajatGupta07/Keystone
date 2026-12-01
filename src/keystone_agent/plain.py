@@ -15,6 +15,7 @@ __all__ = [
 
 STEP_PHRASES = {  # compose-step / specialist name -> what a person would say
     "find_vendors": "Find vendors who can supply the package",
+    "request_quotes": "Ask vendors who have not quoted to send a quote (needs your approval)",
     "compare_bids": "Compare their bids",
     "spec_check": "Check each quote against the spec",
     "reconcile": "Pick the best compliant bid",

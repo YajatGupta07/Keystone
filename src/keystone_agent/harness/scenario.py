@@ -83,6 +83,7 @@ class Checkpoint(BaseModel):
         "report_mentions",
         "learned_playbook_file",
         "plan_routed_by",
+        "record_count",
     ]
     data: dict = Field(default_factory=dict)
 

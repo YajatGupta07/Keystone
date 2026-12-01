@@ -296,6 +296,17 @@ Keystone sorts every goal into one of three kinds. The code that sorts it is `ro
   -> `watch_delivery`. Every step is logged as a `specialist_call`. Prices come only from the quote
   documents, and each total is computed from the quote lines. The order email goes through the
   same gate and outbox as every other email, so a human approves it and it is sent once.
+  **It also goes and gets the quotes (R75b).** If a capable vendor has no quote on file, the
+  conductor sends it one templated request for quotation (Tier 2, step `rfq-<package>-<vendor>`,
+  approved like any send) and tracks it as a `quote` item, so the chase runner chases silence by
+  the site cadence and escalates `item_silent`. A reply on that item is read by code only (no model
+  call): the text is stored verbatim as an engine-written `doc` (`DOC-Q-<vendor>-<message id>`,
+  with `source_message`), and `parse_quote` must read and verify it, else the item is escalated
+  as `quote_unreadable:<vendor>` with the vendor's text and nothing is guessed. The conductor
+  waits until every request is confirmed or escalated, or `spec.quotes_due` (default need-by minus
+  21 days), then compares the quotes in hand. Fewer than two verified quotes: `too_few_quotes`
+  and no order. With every quote already on file nothing changes. Scenarios: `C2-procure-rfq`,
+  `C2-procure-rfq-silent`.
 
 **Disagreement checks** (`reconcile`, in `runtime/procure.py`). Each is an escalation that cites
 both sides. The order is never drafted from a bid that fails.
