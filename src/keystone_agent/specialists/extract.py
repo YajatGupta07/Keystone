@@ -369,6 +369,15 @@ def verify_quotes(facts: ReplyFacts, body: str, known_submittal_ids: list[str]) 
     promised = facts.promised_date
     confidence = facts.confidence
     known = set(known_submittal_ids)
+    if (
+        promised is not None
+        and facts.commitments
+        and all(c.date == promised for c in facts.commitments)
+        and len(quote_dates(norm_body)) == 1  # the email states one date only
+    ):
+        # R66 (live A3b run): one shared date is the scalar promise; per-submittal
+        # commitments add nothing, and a missing one must not halve the confidence
+        facts = facts.model_copy(update={"commitments": []})
     commitments, dropped = _verify_commitments(facts, norm_body, body, known)
     if promised is not None:
         evidence = [q.text for q in quotes if q.field == "promised_date"]

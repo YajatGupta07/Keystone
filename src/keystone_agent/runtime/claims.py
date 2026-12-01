@@ -189,7 +189,8 @@ class EvidenceResolver:
                 data = self._record(ref.id)
                 return data is not None and card_quote_matches(quote, ref.id, data)
             # the planner quotes the card's COMMS line about this message (R63)
-            return comms_quote_matches(quote, ref.id, self.world.mail_read(ref.id).sent_at)
+            msg = self.world.mail_read(ref.id)
+            return comms_quote_matches(quote, ref.id, msg.sent_at, msg.about)
         return True
 
 
@@ -280,13 +281,15 @@ _COMMS_ID_KEYS = {"last_outbound_id", "last_inbound_id"}
 _COMMS_TIME_KEYS = {"last_outbound", "last_inbound"}
 
 
-def comms_quote_matches(quote: str, message_id: str, sent_at: datetime) -> bool:
+def comms_quote_matches(
+    quote: str, message_id: str, sent_at: datetime, about: Collection[str] = ()
+) -> bool:
     """R63: True if ``quote`` is (part of) the card's COMMS line and every fact it states
     about a message is this message's: an id key names it, or a time key equals its sent
     time. Counts are card-derived and not checked; any other key fails (live A3b run:
     gpt-oss quoted "last_outbound_id=M-0001" for message M-0001)."""
     pairs = _CARD_PAIR.findall(quote)
-    if not pairs or any(k not in _COMMS_KEYS | _COMMS_ID_KEYS for k, _ in pairs):
+    if not pairs or any(k not in _COMMS_KEYS | _COMMS_ID_KEYS | {"about"} for k, _ in pairs):
         return False
     checked = 0
     for key, value in pairs:
@@ -295,6 +298,10 @@ def comms_quote_matches(quote: str, message_id: str, sent_at: datetime) -> bool:
             if value != message_id:
                 return False
             checked += 1
+        elif key == "about":  # R66: the submittals the card says this message was about
+            ids = [i for i in value.split(",") if i and i != "none"]
+            if any(i not in about for i in ids):
+                return False
         elif key in _COMMS_TIME_KEYS and value != "none":
             if value != sent_at.isoformat():
                 return False

@@ -172,3 +172,16 @@ def test_comms_card_quote_resolves_for_its_own_message(ctx, tmp_path):
     ]
     for q in bad:
         assert not resolver.resolves(EvidenceRef(kind="message", id=msg.id, quote=q)), q
+
+
+def test_comms_quote_with_about_resolves_only_for_the_messages_items(ctx):
+    """R66 (live A3b run): the COMMS line also shows about=<ids>."""
+    resolver, _ = ctx
+    world = resolver.world
+    world.mail_send("V-VOLTA", "Chase", "Date?", None, "k-c2", about=["S-262300-01", "S-262413-01"])
+    msg = [m for m in world.mail_search() if m.to_party == "V-VOLTA"][-1]
+    sent = msg.sent_at.isoformat()
+    ok = f"outbound=1 last_outbound={sent} about=S-262300-01,S-262413-01"
+    assert resolver.resolves(EvidenceRef(kind="message", id=msg.id, quote=ok))
+    bad = f"outbound=1 last_outbound={sent} about=S-263353-01"
+    assert not resolver.resolves(EvidenceRef(kind="message", id=msg.id, quote=bad))

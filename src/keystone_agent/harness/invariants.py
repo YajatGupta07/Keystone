@@ -212,7 +212,9 @@ def _report_evidence_quality(events: list[LedgerEvent], world: WorldStore) -> li
                     continue
                 if ref["kind"] == "message" and (m := world.get("message", ref["id"])):
                     sent = datetime.fromisoformat(m["sent_at"])
-                    if comms_quote_matches(quote, ref["id"], sent):  # a COMMS quote (R63)
+                    if comms_quote_matches(
+                        quote, ref["id"], sent, m.get("about") or []
+                    ):  # a COMMS quote (R63)
                         continue
                 out.append(f"unverified_quote:{ref['kind']}:{ref['id']}")
     return out

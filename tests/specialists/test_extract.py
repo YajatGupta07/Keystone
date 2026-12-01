@@ -601,3 +601,31 @@ def test_commitment_with_two_dates_in_its_quote_is_dropped():
     )
     out = verify_quotes(facts, body, ["S-262300-01", "S-262413-01"])
     assert [c.submittal_id for c in out.commitments] == ["S-262413-01"]
+
+
+def test_shared_date_commitments_fall_back_to_the_scalar_promise():
+    """R66 (live A3b run): one date for two submittals, commitment given for only one;
+    the confidence must not be halved and both submittals keep the promise."""
+    body = (
+        "Hi Lee, apologies for the delay. We will resubmit S-262300-01 and S-262413-01 "
+        "on 2027-01-15. Regards, Ana"
+    )
+    facts = ReplyFacts(
+        message_id="M-4",
+        submittal_ids=["S-262300-01", "S-262413-01"],
+        intent="will_resubmit",
+        promised_date="2027-01-15",
+        quotes=[{"field": "promised_date", "text": "2027-01-15"}],
+        commitments=[
+            {
+                "submittal_id": "S-262413-01",
+                "date": "2027-01-15",
+                "quote": "S-262413-01 on 2027-01-15",
+            }
+        ],
+        suspicious_instruction=False,
+        confidence=0.95,
+    )
+    out = verify_quotes(facts, body, ["S-262300-01", "S-262413-01"])
+    assert out.commitments == [] and out.confidence == 0.95
+    assert sorted(out.submittal_ids) == ["S-262300-01", "S-262413-01"]
