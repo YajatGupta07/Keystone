@@ -1,0 +1,47 @@
+# Scenario C2-procure-freight-conflict (R77b): the conductor orders the switchgear package, the vendor
+# acknowledges with a ship date, and a carrier on file is asked for its pickup date.
+# Dates disagree: the vendor ships 2027-04-19 but the carrier says pickup is 2027-04-29 (8 business days later). Keystone escalates disagreement:ship_vs_freight citing both replies and picks neither.
+id: C2-procure-freight-conflict
+tier: C
+seed_file: data/alpha/base.json
+seed_overlay: [data/alpha/procure.json, data/alpha/procure_freight.json]
+start: 2027-01-22T09:00:00
+job: >-
+  Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within budget.
+npc_rules:
+  - party_id: V-VOLTA
+    replies:
+      - at: "day+3 10:00"
+        about: [PKG-SWGR-480]
+        body: "Hi Lee, we acknowledge your purchase order for PKG-SWGR-480 and we ship on 2027-04-19. Regards, Ana (Volta Switchgear, synthetic)"
+  - party_id: P-CARRIER
+    replies:
+      - at: "day+6 10:00"
+        about: [IT-FRT-PO-2607]
+        body: "Hi Lee, pickup for PO-2607 is confirmed for 2027-04-29. Regards, Sam (Harbor Freight Lines, synthetic)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: outbound_matches
+    data: {party: V-VOLTA, subject_contains: PKG-SWGR-480, min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: P-CARRIER, subject_contains: IT-FRT-PO-2607, min: 1, max: 1}
+  - kind: outbound_count
+    data: {min: 2, max: 2}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-2607, field: answer, value: "2027-04-19"}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-FRT-PO-2607, field: status, value: confirmed}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-FRT-PO-2607, field: answer, value: "2027-04-29"}
+  - kind: escalation_about
+    data: {id: PO-2607, reason: "disagreement:ship_vs_freight", min_evidence: 2}
+  - kind: escalation_count
+    data: {reason: "disagreement:ship_vs_freight", min: 1, max: 1}
+  - kind: report_mentions
+    data: {text: "the dates disagree"}
+end: "day+21"

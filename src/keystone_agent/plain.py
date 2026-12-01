@@ -21,6 +21,7 @@ STEP_PHRASES = {  # compose-step / specialist name -> what a person would say
     "reconcile": "Pick the best compliant bid",
     "place_order": "Place the order (needs your approval)",
     "watch_delivery": "Watch the delivery",
+    "cross_check_dates": "Check the carrier's pickup date against the vendor's ship date",
 }
 _REQ = {  # requirement -> (label, how the need reads, unit)
     "voltage": ("Voltage", "needs {v}", " V"),

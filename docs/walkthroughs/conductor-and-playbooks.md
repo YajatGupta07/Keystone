@@ -181,6 +181,19 @@ bid `reconcile` chose is flag-free, compliant and in budget. A failed check is
 `specialist_unavailable:<step>`. Neither falls back to in-process, and neither orders anything.
 The result is the same in process and over MCP (the events differ only in `transport`).
 
+### 4.2 Vendor ship date vs freight date (R77b)
+
+In `C2-procure-freight-conflict` the vendor acknowledges the order "we ship on 2027-04-19". That
+confirms `IT-PO-2607`, so the conductor opens `IT-FRT-PO-2607` for the carrier on file and the
+chase runner sends one email asking for the pickup date. The carrier answers "pickup for PO-2607 is
+confirmed for 2027-04-29". Both answers are verified like any item answer (the quote must be in
+the email). The conductor then calls `cross_check_dates`: pickup is 8 business days after the
+ship date, more than the 2 allowed, so it logs the step and escalates
+`disagreement:ship_vs_freight`, citing both replies, with the options "ask the vendor", "ask the
+carrier", "accept the later date". It picks neither. The report says both dates and that they
+disagree. In `C2-procure-freight-ok` the carrier says 2027-04-20, one business day later: the
+report says the dates agree and nothing is escalated.
+
 ## 5. Checking routing: `keystone eval-routing`
 
 `bench/goals.yaml` has 29 goals: seen playbooks in new wording, unseen but composable jobs,
@@ -201,6 +214,8 @@ model yet, so there is no real-model number to quote.
 - **Quote format.** `parse_quote` reads one format. Another layout is `unverified` and excluded.
 - **Learned slots.** Only slots the goal named become params (package, holder, ref, by id); a
   reworded goal matches on one verb plus one noun; a name instead of an id does not resolve.
+- **Freight check.** One carrier (the first on file), no transit time, and the on-site date check
+  is dormant until a spec carries `on_site`.
 - **MCP scope.** Only the procurement steps and the freight check use the specialists interface;
   `cpm_risk` is on the server but A3 calls it in process. The engine's re-check shares the quote
   parser with the specialist.

@@ -283,6 +283,7 @@ EXCLUDED_REASONS: dict[str, str] = {
     # R77: specialists behind MCP, and the vendor/carrier date cross-check
     "specialist_unavailable": "a specialist could not answer (server down or no tool fits); nothing was ordered on it",
     "disagreement:specialist_output": "a specialist's answer failed the engine's own check; nothing was ordered on it",
+    "disagreement:ship_vs_freight": "the vendor's ship date and the carrier's pickup date disagree; both cited, none picked",
 }
 # Not escalations at all: listed by list_refusals from their own events. The B6 close-out
 # outcome blocked_on_resubmit is not listed: its gate block is already an escalation.

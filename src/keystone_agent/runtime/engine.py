@@ -215,6 +215,7 @@ from keystone_agent.specialists.procure import (
     parse_quote,
     stray_amounts,
 )
+from keystone_agent.specialists.service import cross_check_dates
 from keystone_agent.world.models import Doc, Message, Po, Submittal, TrackedItem
 from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 
@@ -1497,9 +1498,15 @@ class Engine:
             return []
         return sorted(i["id"] for i in self.world.store.query("item", kind="quote", ref=plan[1]))
 
+    def _freight_items(self, job_id: str) -> list[str]:
+        """The carrier's pickup-date item of each PO of the package (R77b), once opened."""
+        return [i for i in (f"IT-FRT-{p[3:]}" for p in self._procure_po_items(job_id))
+                if self.world.store.get("item", i) is not None]
+
     def _procure_items(self, job_id: str) -> list[str]:
-        """Every item the procurement job tracks: its quote requests, then its PO's ack."""
-        return self._quote_items(job_id) + self._procure_po_items(job_id)
+        """Every item the procurement job tracks: its quote requests, its PO's ack, then the
+        carrier's pickup date."""
+        return self._quote_items(job_id) + self._procure_po_items(job_id) + self._freight_items(job_id)
 
     def _conduct_step(
         self, ctx: _Wake, cid: str, name: str, key: str, rule: str, output: dict, parent: int,
@@ -1648,10 +1655,11 @@ class Engine:
             )
         if rec.chosen is not None:
             self._order(ctx, f"CAS-{plan_seq}", pkg_id, rec.chosen, rec_seq)
+        self._freight(ctx, plan_seq, pkg_id)
         self._chase_procure(ctx, pkg_id)
         po_items = self._procure_po_items(job)
         if po_items:
-            self._report_procure(ctx, pkg_id, po_items)
+            self._report_procure(ctx, pkg_id, po_items + self._freight_items(job))
 
     def _chase_procure(self, ctx: _Wake, pkg_id: str) -> None:
         items = self._procure_items(ctx.job_id)
@@ -1818,15 +1826,66 @@ class Engine:
         self._conduct_step(ctx, cid, "watch_delivery", "", "the chase runner chases the po_ack item",
                            {"po": po["id"], "item": iid}, order_seq)
 
+    def _freight(self, ctx: _Wake, plan_seq: int, pkg_id: str) -> None:
+        """R77b: once the vendor's ship date is verified (the PO's ack item is confirmed) and a
+        carrier party exists, ask the carrier for its pickup date (a ``delivery_confirm`` item
+        ``IT-FRT-<po>``, ref the PO; the chase runner sends the Tier-2 email). When both dates are
+        in, ``cross_check_dates`` compares them and a disagreement is escalated, never resolved."""
+        store, cid = self.world.store, f"CAS-{plan_seq}"
+        po = next((p for p in store.query("po") if p["equipment_id"] == pkg_id), None)
+        carriers = sorted(p["id"] for p in store.query("party") if p["role"] == "carrier")
+        sent = store.get("item", f"IT-{po['id']}") if po else None
+        if not carriers or sent is None or sent["status"] != "confirmed" or not sent.get("answer"):
+            return
+        iid = f"IT-FRT-{po['id']}"
+        if store.get("item", iid) is None:
+            item = TrackedItem(
+                id=iid, kind="delivery_confirm", ref=po["id"], holder=carriers[0], expects="yes_no+date",
+                due=ctx.now.date() + timedelta(days=ACK_DAYS),
+                ask=f"Please confirm your pickup date for the shipment under purchase order {po['id']} "
+                f"({pkg_id}) and reply with the date.",
+            )
+            self.world.records_create("item", iid, item.model_dump(mode="json"))
+        got = store.get("item", iid)
+        if got["status"] != "confirmed" or not got.get("answer"):
+            return
+        spec = store.get("spec", store.get("package", pkg_id)["spec_id"])
+        args = {"vendor_ship": sent["answer"], "carrier_pickup": got["answer"], "on_site": spec.get("on_site")}
+        out, call = self._use("cross_check_dates", args)
+        self._verify("cross_check_dates", None if out == cross_check_dates(**args).model_dump(mode="json")
+                     else "the verdict does not follow from the two dates")
+        watch = next((e.seq for e in self._events(ctx) if e.kind is EventKind.specialist_call
+                      and e.payload.get("cascade_id") == cid and e.payload["name"] == "watch_delivery"), plan_seq)
+        self._conduct_step(
+            ctx, cid, "cross_check_dates", po["id"],
+            "carrier pickup not before the vendor's ship date, at most 2 business days after it, not past the on-site date",
+            out, watch, detail=f"vendor {sent['answer']}, carrier {got['answer']}: "
+            + ("agree" if out["ok"] else ", ".join(out["reasons"])), call=call)
+        if out["ok"]:
+            return
+        score = deterministic("ship_vs_freight")
+        self._escalate(ctx, Escalation(
+            about=po["id"],
+            question=f"The vendor says it ships {po['id']} on {sent['answer']} ({sent['holder']}: "
+            f"\"{sent.get('answer_quote')}\") but the carrier says pickup is {got['answer']} "
+            f"({got['holder']}: \"{got.get('answer_quote')}\"). The dates disagree "
+            f"({', '.join(out['reasons'])}). Keystone picks neither. Ask the vendor, ask the carrier, "
+            "or accept the later date?",
+            options=["ask the vendor", "ask the carrier", "accept the later date"],
+            evidence=[EvidenceRef(kind="record", id=sent["id"], quote=sent.get("answer_quote")),
+                      EvidenceRef(kind="record", id=got["id"], quote=got.get("answer_quote"))],
+            confidence=score.value, reason="disagreement:ship_vs_freight"), score=score)
+
     def _report_procure(self, ctx: _Wake, pkg_id: str, ids: list[str]) -> None:
         """The claim-checked report once the PO is acknowledged or escalated: the bid table,
         the spec checks, and the order with its approval."""
         job, store = ctx.job_id, self.world.store
         items = self._items(ids)
         intents = self.state(job).intents
-        if not items or items[0]["status"] == "open" or any(r.status in _OPEN for r in intents.values()):
+        if not items or any(i["status"] == "open" for i in items) or any(r.status in _OPEN for r in intents.values()):
             return
-        item = items[0]
+        item = next(i for i in items if not i["id"].startswith("IT-FRT-"))  # the PO's ack item
+        freight = [i for i in items if i["id"].startswith("IT-FRT-")]
         pkg = store.get("package", pkg_id)
         spec = store.get("spec", pkg["spec_id"])
         rows, _ = self._bids(pkg_id)
@@ -1856,6 +1915,19 @@ class Engine:
                     "evidence": [rec(spec["id"]), *(rec(r.doc_id, c.quote) for c in checks[r.doc_id] if c.quote)],
                     "confidence": 1.0,
                 })
+        for f in freight:  # R77b: both dates, and whether they agree
+            if item.get("answer") and f.get("answer"):
+                check = cross_check_dates(item["answer"], f["answer"], spec.get("on_site"))
+                lines.append({
+                    "text": f"Ship date: {item['holder']} says it ships {pkg_id} on {item['answer']}, "
+                    f"{f['holder']} says pickup is {f['answer']}: "
+                    + ("the dates agree" if check.ok else f"the dates disagree ({', '.join(check.reasons)})"),
+                    "evidence": [rec(item["id"], item.get("answer_quote")), rec(f["id"], f.get("answer_quote"))],
+                    "confidence": 1.0,
+                })
+            else:
+                lines.append({"text": f"Carrier pickup {f['id']} to {f['holder']} for {pkg_id}: {f['status']}",
+                              "evidence": [rec(f["id"])], "confidence": 1.0})
         order = next(
             (r for r in intents.values() if r.action.step_id.startswith(f"order-{pkg_id}")
              and r.status in _SETTLED), None)

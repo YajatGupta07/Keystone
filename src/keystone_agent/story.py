@@ -35,6 +35,7 @@ SPECIALIST_TITLES = {
     "request_quotes": "Asked vendors for quotes",
     "place_order": "Drafted the purchase order",
     "watch_delivery": "Started watching the delivery",
+    "cross_check_dates": "Compared the vendor's ship date with the carrier's pickup date",
 }
 WAKE_REASONS = {
     "start": "starting the job", "inbound": "a reply arrived", "timer": "a timer went off",
@@ -235,6 +236,14 @@ def _specialist(p: dict, parties: dict, docs: dict) -> tuple[str, str, str]:
     if name == "place_order":
         return (f"Drafted a purchase order to {org(out.get('vendor'))} for {_money(out.get('total'))}",
                 f"<p class=dim>from quote {e(out.get('doc_id'))}</p>", "")
+    if name == "cross_check_dates":
+        ok = out.get("ok")
+        title = ("The vendor's ship date and the carrier's pickup date agree" if ok else
+                 "The vendor's ship date and the carrier's pickup date DISAGREE")
+        rows = (f"<p>vendor ships {e(date_s(out.get('vendor_ship')))}, carrier picks up "
+                f"{e(date_s(out.get('carrier_pickup')))}</p>"
+                + ("" if ok else f"<p class=no>{e(', '.join(map(str, out.get('reasons') or [])).replace('_', ' '))}</p>"))
+        return title, rows, "" if ok else " bad"
     if name == "watch_delivery":
         return (f"Watching purchase order {out.get('po')} until the vendor confirms the ship date",
                 f"<p class=dim>tracking item {e(out.get('item'))}</p>", "")
@@ -480,7 +489,8 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                     (f"Quote received and read by code (line items, total and ratings matched to its own text; no unexplained amounts): stored as {a.get('value')}"
                      if a.get("ok") and p.get("quote_doc") else
                      f"Could not read this as a quote: {a.get('reason')}" if a.get("quote_unreadable") else
-                     f"Answer found: ships on {date_s(a.get('value'))} (quote checked word for word)"
+                     f"Answer found: {'carrier pickup' if str(a.get('item_id')).startswith('IT-FRT-') else 'ships'} "
+                     f"on {date_s(a.get('value'))} (quote checked word for word)"
                      if a.get("ok") else f"No usable answer for {a.get('item_id')}: {a.get('reason')}")
                     for a in p.get("item_answers") or []
                 ]

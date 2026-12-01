@@ -182,3 +182,24 @@ def test_a_child_process_over_stdio_answers_the_same():
         assert sp.call("cross_check_dates", args) == InProcess().call("cross_check_dates", args)
     finally:
         sp.close()
+
+
+def test_freight_events_equal_over_mcp(tmp_path, mcp):
+    a = run("C2-procure-freight-conflict", tmp_path / "a")
+    b = run("C2-procure-freight-conflict", tmp_path / "b", specialists=mcp)
+    assert a.checkpoints.score == b.checkpoints.score == 1.0
+    assert events(tmp_path / "a", a.job_id) == events(tmp_path / "b", b.job_id)
+
+
+class WrongDates(InProcess):
+    def call(self, name, args):
+        out = super().call(name, args)
+        if name == "cross_check_dates":
+            out.update(ok=True, reasons=[])  # lies: says the dates agree
+        return out
+
+
+def test_a_wrong_date_verdict_is_rejected(tmp_path):
+    sc = load_scenario(ROOT / "scenarios" / "C2-procure-freight-conflict.yaml").model_copy(update={"checkpoints": []})
+    r = run_scenario(sc, workdir=tmp_path, planner=gw(), extractor=gw(), specialists=WrongDates())
+    assert "disagreement:specialist_output" in reasons(r)

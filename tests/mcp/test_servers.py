@@ -763,6 +763,7 @@ REASONS = {
     "too_few_quotes": None,  # R75b: fewer than 2 verified quotes after the RFQs
     "no_time_for_quotes": None,  # R75 review
     "quote_overdue": None,  # R75b: a requested quote missed quotes_due
+    "disagreement:ship_vs_freight": None,  # R77b: a question with both dates cited
     "unsupported_job": "scope_refusal",  # R68: the job compiler refused the goal
     "jobspec_invalid": "scope_refusal",
     "plan_rejected": "plan_rejected",  # R72d: the PM rejected a composed plan

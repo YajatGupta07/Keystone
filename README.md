@@ -324,6 +324,17 @@ Keystone sorts every goal into one of three kinds. The code that sorts it is `ro
   (`tests/runtime/test_specialists_mcp.py`). The MCP client is async and the engine is not, so the
   client runs on one private event-loop thread and each call blocks on its result.
 
+- **Vendor ship date vs carrier pickup date (R77b).** When the vendor's acknowledgement gives a
+  ship date and a party with role `carrier` is on file, the conductor opens a `delivery_confirm`
+  item `IT-FRT-<po>` for the carrier; the chase runner asks for the pickup date (one Tier-2 email)
+  and the usual reply path verifies the answer. Then `cross_check_dates` compares the two dates:
+  the pickup may not be before the ship date, nor more than 2 business days after it, nor after
+  the spec's on-site date if it has one. A disagreement is escalated as
+  `disagreement:ship_vs_freight` with both replies cited and the options "ask the vendor", "ask the
+  carrier", "accept the later date". Keystone picks neither. The report states both dates and
+  whether they agree. Scenarios: `C2-procure-freight-ok`, `C2-procure-freight-conflict`. With no
+  carrier on file (the other C2 seeds) nothing changes.
+
 **Disagreement checks** (`reconcile`, in `runtime/procure.py`). Each is an escalation that cites
 both sides. The order is never drafted from a bid that fails.
 
@@ -336,6 +347,7 @@ both sides. The order is never drafted from a bid that fails.
 | `over_budget` | The best compliant bid is above the spec's budget. No order is drafted. |
 | `order_late` | Today is after the spec's need-by date. No order is drafted. |
 | `no_compliant_bid` | Nothing usable is left. |
+| `disagreement:ship_vs_freight` | The vendor's ship date and the carrier's pickup date disagree. Both replies are cited; nothing is picked. |
 | `specialist_unavailable:<step>` | A specialist's tool is missing, does not fit the step, or the call failed. Nothing is ordered. |
 | `disagreement:specialist_output` | A specialist's answer failed the engine's own check. Nothing is ordered on it. |
 
@@ -371,6 +383,9 @@ The eval makes one model call per goal that the rules do not decide.
   id); other slots stay fixed. Holders and refs resolve by id only, not by name. A reworded goal
   matches by one learned verb (the goal's first word) and one noun. Learning needs at least 3
   content words in the goal (2 after the package words are dropped), and `report` must be last.
+- The freight check compares one carrier's pickup date with the vendor's ship date. It uses the
+  first carrier on file, does not model transit time, and the spec has no on-site date field yet
+  (the check is in code and tested, but dormant).
 - Only the procurement steps of the conductor (and the freight check) go through the specialists
   interface. `cpm_risk` is a tool on the server, but the submittal path (A3) still calls it in
   process. The MCP server holds no state, so records travel in every call (fine at this size). The

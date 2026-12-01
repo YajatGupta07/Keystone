@@ -1,0 +1,7 @@
+{
+  "synthetic": true,
+  "_note": "R77b overlay (stack after procure.json): a synthetic carrier who serves the switchgear package. With a carrier on file the conductor asks for a pickup date once the vendor's ship date is verified. All synthetic.",
+  "party": [
+    {"id": "P-CARRIER", "org": "Harbor Freight Lines (synthetic)", "name": "Sam Okoro", "role": "carrier", "email": "sam.okoro@example.test", "timezone": "UTC", "language": "en"}
+  ]
+}
