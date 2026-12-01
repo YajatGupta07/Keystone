@@ -280,6 +280,9 @@ EXCLUDED_REASONS: dict[str, str] = {
     "late_quote": "a vendor quoted after its request was given up on; not stored or compared",
     "quote_overdue": "a requested quote had not come by quotes_due; compared without it",
     "quote_unreadable": "a vendor's reply to a quote request could not be read as a quote; its text is shown",
+    # R77: specialists behind MCP, and the vendor/carrier date cross-check
+    "specialist_unavailable": "a specialist could not answer (server down or no tool fits); nothing was ordered on it",
+    "disagreement:specialist_output": "a specialist's answer failed the engine's own check; nothing was ordered on it",
 }
 # Not escalations at all: listed by list_refusals from their own events. The B6 close-out
 # outcome blocked_on_resubmit is not listed: its gate block is already an escalation.

@@ -6,6 +6,8 @@
     keystone story A3                                  # a finished run as a step-through HTML page
     keystone serve                                     # the "keystone" MCP server (stdio)
     keystone serve-world                               # the read-only "alpha-world" MCP server
+    keystone serve-specialists                         # the read-only "specialists" MCP server
+    keystone run C2-procure-switchgear --specialists mcp  # the conductor reaches them over MCP
     keystone bench-models --models qwen3:14b,qwen3:8b  # which local model to use
     keystone eval-routing --profile groq --k 2         # routing + compile eval -> docs/routing-eval.md
 
@@ -32,6 +34,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -48,7 +51,9 @@ from keystone_agent.llm import bench, routing_eval
 from keystone_agent.llm.cassette import CassetteCorrupt
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
 from keystone_agent.mcp.keystone_server import build_keystone_server
+from keystone_agent.mcp.specialists_server import build_specialists_server
 from keystone_agent.mcp.world_server import build_world_server
+from keystone_agent.runtime.specialists_client import McpSpecialists
 from keystone_agent.story import HINT, RunMissing, load_run, render_story
 
 app = typer.Typer(
@@ -80,6 +85,25 @@ ProfileOpt = Annotated[
         "Replay with a profile needs a cassette recorded with that profile."
     ),
 ]
+
+
+SpecialistsOpt = Annotated[
+    str,
+    typer.Option(
+        help="Where the conductor's specialists run: inproc (default) or mcp (a child "
+        "`serve-specialists` process over stdio)."
+    ),
+]
+
+
+def _specialists(kind: str) -> McpSpecialists | None:
+    """None = in process. ``mcp`` starts ``serve-specialists`` as a child on first use; the
+    caller closes it."""
+    if kind not in ("inproc", "mcp"):
+        raise typer.BadParameter("use inproc or mcp", param_hint="--specialists")
+    if kind == "inproc":
+        return None
+    return McpSpecialists.stdio(sys.executable, ["-c", "from keystone_agent.cli import app; app()", "serve-specialists"])
 
 
 def _load(config: Path | None, profile: str | None, mode: str = "live") -> Config:
@@ -145,6 +169,7 @@ def run(
     ] = None,
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
+    specialists: SpecialistsOpt = "inproc",
 ) -> None:
     """Run a scenario to its end on the virtual clock and grade it."""
     try:
@@ -157,6 +182,7 @@ def run(
     run_dir.mkdir(parents=True, exist_ok=True)
     _remove_run_files(run_dir)
     planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
+    sp = _specialists(specialists)
     try:
         result = run_scenario(
             scenario,
@@ -165,6 +191,7 @@ def run(
             extractor=extractor,
             crash_at=crash_at,
             repo_root=REPO_ROOT,
+            specialists=sp,
         )
     except ReplayMiss as e:  # R67 F2b: not a missing key
         typer.echo(
@@ -183,6 +210,9 @@ def run(
     except CassetteCorrupt as e:
         typer.echo(f"the cassette is damaged: {e}", err=True)
         raise typer.Exit(2) from None
+    finally:
+        if sp is not None:
+            sp.close()
     for line in _summary(scenario.id, mode, result):
         typer.echo(line)
     ok = not result.checkpoints.failed and result.invariants.ok
@@ -273,12 +303,15 @@ def ui(
     config: ConfigOpt = None,
     profile: ProfileOpt = "groq",
     no_open: Annotated[bool, typer.Option("--no-open", help="Do not open the browser.")] = False,
+    specialists: SpecialistsOpt = "inproc",
 ) -> None:
     """The live demo page: pick a job, step the agent, approve or reject every external action."""
     from keystone_agent.ui import UiApp, make_server
 
+    sp = _specialists(specialists)
     host = Host(
-        _load(config, profile, mode), REPO_ROOT / "runs" / "ui" / f"port-{port}", mode, repo_root=REPO_ROOT
+        _load(config, profile, mode), REPO_ROOT / "runs" / "ui" / f"port-{port}", mode, repo_root=REPO_ROOT,
+        specialists=sp,
     )
     ui_app = UiApp(host)
     server = make_server(ui_app, port)
@@ -293,6 +326,8 @@ def ui(
     finally:
         server.server_close()
         ui_app.close()
+        if sp is not None:
+            sp.close()
 
 
 @app.command("serve-world")
@@ -319,6 +354,12 @@ def serve_world(
             server.run("stdio")
     finally:
         host.close()
+
+
+@app.command("serve-specialists")
+def serve_specialists() -> None:
+    """Serve the "specialists" MCP server over stdio: read-only procurement and schedule tools."""
+    build_specialists_server().run("stdio")
 
 
 @app.command("bench-models")

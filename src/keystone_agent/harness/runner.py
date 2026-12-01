@@ -40,6 +40,7 @@ def run_scenario(
     crash_at: str | None = None,
     branch_id: str = "main",
     repo_root: Path | None = None,
+    specialists=None,
 ) -> RunResult:
     """Run ``scenario`` to its end in ``workdir`` (world.db + ledger.db) and grade it.
 
@@ -53,6 +54,7 @@ def run_scenario(
         crash_at=crash_at,
         repo_root=repo_root,
         branch_id=branch_id,
+        specialists=specialists,
     )
     try:
         sim.start_job()

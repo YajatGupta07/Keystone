@@ -119,8 +119,9 @@ Keystone is two MCP servers:
 |---|---|---|
 | `keystone` | `uv run keystone serve` | The job API Amber would call: `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`, `explain` (why: `D-<seq>`, `E-<seq>`, approval id or intent key), `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`, `reject_policy` (human-only: draft, then confirm or reject), plus simulation control: `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` |
 | `alpha-world` | `uv run keystone serve-world` | The simulated project's systems of record (mail, submittals, schedule, contacts). Read-only unless `--world-writes` |
+| `specialists` | `uv run keystone serve-specialists` | The deterministic specialists as read-only tools over plain JSON (R77a): `find_vendors`, `compare_bids`, `spec_check`, `reconcile`, `cpm_risk`, `cross_check_dates`. No world access, no emails: they advise, the engine acts |
 
-Both speak stdio by default, or streamable HTTP on localhost with `--http`. For Claude
+`keystone`/`alpha-world` speak stdio by default, or streamable HTTP on localhost with `--http`. For Claude
 Desktop, add this to `claude_desktop_config.json` (use your absolute path):
 
 ```json
@@ -308,6 +309,21 @@ Keystone sorts every goal into one of three kinds. The code that sorts it is `ro
   and no order. With every quote already on file nothing changes. Scenarios: `C2-procure-rfq`,
   `C2-procure-rfq-silent`.
 
+- **The specialists sit behind an MCP server (R77a).** The conductor calls its specialists only
+  through a `Specialists` interface. The default is in process. `--specialists mcp` (on `run` and
+  `ui`) starts `keystone serve-specialists` as a child process and talks to it over stdio. At the
+  first call the conductor lists the server's tools and, for each step, picks the tool whose
+  declared input and output properties cover what the step needs (the one named like the step if
+  several do). No tool fits, or the call fails: the job escalates
+  `specialist_unavailable:<step>` and orders nothing (there is no silent fallback to in-process).
+  **The engine never trusts an answer.** It re-checks every output it relies on against the quote
+  lines it parses itself (totals, ranking, spec verdicts, the chosen bid being flag-free, compliant
+  and in budget); a wrong answer is `disagreement:specialist_output`. Each logged `specialist_call`
+  carries `transport` (`inproc` or `mcp`), `tool`, `input_sha256` and `tool_output_sha256`. Results
+  and events are equal in process and over MCP apart from `transport`
+  (`tests/runtime/test_specialists_mcp.py`). The MCP client is async and the engine is not, so the
+  client runs on one private event-loop thread and each call blocks on its result.
+
 **Disagreement checks** (`reconcile`, in `runtime/procure.py`). Each is an escalation that cites
 both sides. The order is never drafted from a bid that fails.
 
@@ -320,6 +336,8 @@ both sides. The order is never drafted from a bid that fails.
 | `over_budget` | The best compliant bid is above the spec's budget. No order is drafted. |
 | `order_late` | Today is after the spec's need-by date. No order is drafted. |
 | `no_compliant_bid` | Nothing usable is left. |
+| `specialist_unavailable:<step>` | A specialist's tool is missing, does not fit the step, or the call failed. Nothing is ordered. |
+| `disagreement:specialist_output` | A specialist's answer failed the engine's own check. Nothing is ordered on it. |
 
 A separate invariant, `duplicate_order:<package>`, fails a run that sends more than one order for a
 package.
@@ -353,6 +371,11 @@ The eval makes one model call per goal that the rules do not decide.
   id); other slots stay fixed. Holders and refs resolve by id only, not by name. A reworded goal
   matches by one learned verb (the goal's first word) and one noun. Learning needs at least 3
   content words in the goal (2 after the package words are dropped), and `report` must be last.
+- Only the procurement steps of the conductor (and the freight check) go through the specialists
+  interface. `cpm_risk` is a tool on the server, but the submittal path (A3) still calls it in
+  process. The MCP server holds no state, so records travel in every call (fine at this size). The
+  engine's re-check shares its quote parser with the in-process specialist, so a bug in the parser
+  itself would not be caught by it.
 - The model is a free-tier model (Groq) and the fake model is for tests only. The routing eval
   has not been run live yet, so there is no real-model accuracy number.
 

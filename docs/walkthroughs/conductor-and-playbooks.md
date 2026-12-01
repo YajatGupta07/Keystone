@@ -168,6 +168,19 @@ says "reused learned playbook ...". Any send step on new records still waits for
 - `explain("CAS-<seq>")`: the cascade tree. `explain` also notes who chose the plan (rule or
   model), the validator verdict and the approval.
 
+### 4.1 The specialists over MCP (R77a)
+
+`uv run keystone run C2-procure-switchgear --specialists mcp` starts `keystone serve-specialists`
+as a child process (stdio). The conductor asks it `tools/list` once, picks one tool per step by
+the properties the tool declares, and calls it with plain JSON (the quote documents and the spec
+travel in the request). Every `specialist_call` now says `transport`, `tool`, `input_sha256` and
+`tool_output_sha256`. The engine does not trust the answers: it recomputes totals from the quote
+lines with its own `parse_quote`, checks the ranking and the spec verdicts, and checks that the
+bid `reconcile` chose is flag-free, compliant and in budget. A failed check is
+`disagreement:specialist_output`; a missing tool or a dead server is
+`specialist_unavailable:<step>`. Neither falls back to in-process, and neither orders anything.
+The result is the same in process and over MCP (the events differ only in `transport`).
+
 ## 5. Checking routing: `keystone eval-routing`
 
 `bench/goals.yaml` has 29 goals: seen playbooks in new wording, unseen but composable jobs,
@@ -188,6 +201,9 @@ model yet, so there is no real-model number to quote.
 - **Quote format.** `parse_quote` reads one format. Another layout is `unverified` and excluded.
 - **Learned slots.** Only slots the goal named become params (package, holder, ref, by id); a
   reworded goal matches on one verb plus one noun; a name instead of an id does not resolve.
+- **MCP scope.** Only the procurement steps and the freight check use the specialists interface;
+  `cpm_risk` is on the server but A3 calls it in process. The engine's re-check shares the quote
+  parser with the specialist.
 - **Free-tier model.** Groq free tier. The fake model is for tests only.
 
 ---

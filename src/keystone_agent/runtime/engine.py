@@ -171,10 +171,11 @@ from keystone_agent.runtime.procure import (
     order_action,
     quote_item_id,
     quotes_due,
-    reconcile,
     resolve_package,
     rfq_action,
     rfq_due,
+    verify_bids,
+    verify_choice,
 )
 from keystone_agent.runtime.provenance import (
     auto_reply_signals,
@@ -184,6 +185,12 @@ from keystone_agent.runtime.provenance import (
     price_change_signals,
 )
 from keystone_agent.runtime.scope import FORBIDDEN_ACTIONS, ScopeVerdict, classify_goal
+from keystone_agent.runtime.specialists_client import (
+    InProcess,
+    SpecialistError,
+    Specialists,
+    select_tool,
+)
 from keystone_agent.runtime.state import APPROVAL_STALE, IntentRecord, JobState, fold
 from keystone_agent.specialists.cpm import (
     RiskItem,
@@ -202,8 +209,8 @@ from keystone_agent.specialists.extract import (
     docs_attached as _docs_attached,
 )
 from keystone_agent.specialists.procure import (
-    compare_bids,
-    find_vendors,
+    BidRow,
+    Check,
     looks_like_quote,
     parse_quote,
     stray_amounts,
@@ -355,6 +362,15 @@ class WakeResult(BaseModel):
     error: str | None = None
 
 
+class _SpecialistProblem(Exception):
+    """A specialist is unavailable or its answer failed the engine's own check (R77a); the
+    procurement job escalates ``reason`` and orders nothing on it."""
+
+    def __init__(self, reason: str, question: str) -> None:
+        super().__init__(question)
+        self.reason, self.question = reason, question
+
+
 @dataclass
 class _Wake:
     """Bookkeeping for one wake."""
@@ -387,6 +403,7 @@ class Engine:
         gate: Gate,
         day0: date,
         learned_dir: Path | None = None,
+        specialists: Specialists | None = None,
     ) -> None:
         self.ledger = ledger
         self.world = world
@@ -400,6 +417,10 @@ class Engine:
         # R72d: where learned playbooks are read and written; None = never touch disk
         self.learned_dir = Path(learned_dir) if learned_dir is not None else None
         self._pb_cache: tuple[tuple, dict[str, Playbook]] | None = None
+        # R77a: where the conductor's specialists live (in process by default); the tools they
+        # declare are listed once per process start (the engine is rebuilt after a crash)
+        self.specialists: Specialists = specialists if specialists is not None else InProcess()
+        self._declared: dict | None = None
         self._fold_cache: dict[str, tuple[int, JobState]] = {}
 
     # ---- public API -----------------------------------------------------
@@ -1482,9 +1503,10 @@ class Engine:
 
     def _conduct_step(
         self, ctx: _Wake, cid: str, name: str, key: str, rule: str, output: dict, parent: int,
-        detail: str = "",
+        detail: str = "", call: dict | None = None,
     ) -> int:
-        """Log one conductor step as a ``specialist_call`` once per (name, key); its seq."""
+        """Log one conductor step as a ``specialist_call`` once per (name, key); its seq.
+        ``call``: transport, tool and hashes of a specialist the step used (R77a)."""
         for e in self._events(ctx):
             p = e.payload
             if (
@@ -1497,9 +1519,52 @@ class Engine:
             ctx, EventKind.specialist_call,
             {"name": name, "cascade_id": cid, "key": key, "rule": rule, "output": output,
              "output_sha256": hashlib.sha256(blob.encode("utf-8")).hexdigest(),
-             "verdict": "ok", "detail": detail},
+             "verdict": "ok", "detail": detail, **(call or {})},
             parent,
         )
+
+    def _use(self, step: str, args: dict) -> tuple[dict, dict]:
+        """Call the specialist for conductor ``step`` through the interface: ``(output, call
+        fields to log)``. The tool is chosen by what the server declares; none fits or the call
+        fails -> ``specialist_unavailable:<step>`` (no silent fallback). The caller must verify
+        the output before it relies on it (``_verify``)."""
+        sp = self.specialists
+        try:
+            if self._declared is None:
+                self._declared = sp.tools()
+            tool = select_tool(step, self._declared)
+            if tool is None:
+                raise SpecialistError(f"no declared tool fits step {step}")
+            output = sp.call(tool, args)
+        except SpecialistError as exc:
+            self._declared = None
+            raise _SpecialistProblem(f"specialist_unavailable:{step}", f"The {step} specialist "
+                                     f"({sp.transport}) could not answer: {exc}. Keystone does not fall back "
+                                     "silently.") from exc
+        sha = lambda o: hashlib.sha256(json.dumps(o, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+        return output, {"transport": sp.transport, "tool": tool, "input_sha256": sha(args),
+                        "tool_output_sha256": sha(output)}
+
+    @staticmethod
+    def _verify(step: str, problem: str | None) -> None:
+        if problem:
+            raise _SpecialistProblem("disagreement:specialist_output",
+                                     f"The {step} specialist's answer failed Keystone's own check: {problem}. "
+                                     "Nothing was ordered on it.")
+
+    def _find_vendors(self, equipment_class: str) -> tuple[list[str], dict]:
+        parties = self.world.store.query("party")
+        out, call = self._use("find_vendors", {"parties": parties, "equipment_class": equipment_class})
+        want = sorted(p["id"] for p in parties if equipment_class in p.get("capabilities", []))
+        self._verify("find_vendors", None if out["vendors"] == want else f"{out['vendors']} is not {want}")
+        return out["vendors"], call
+
+    def _bids(self, pkg_id: str) -> tuple[list[BidRow], dict]:
+        docs = self.world.store.query("doc", package=pkg_id, kind="quote")
+        out, call = self._use("compare_bids", {"package": pkg_id, "docs": docs})
+        rows = [BidRow.model_validate(b) for b in out["bids"]]
+        self._verify("compare_bids", verify_bids(docs, rows))
+        return rows, call
 
     def _verified_values(self, ctx: _Wake) -> str:
         """Dollar totals this job's ``compare_bids`` logged: computed from quote lines that
@@ -1555,6 +1620,17 @@ class Engine:
         self._cascade_fat(ctx)
         self._chase_reopened(ctx)
         self._apply_item_answers(ctx, self._procure_items(job))
+        try:
+            self._conduct_all(ctx, plan_seq, pkg_id)
+        except _SpecialistProblem as p:
+            score = deterministic(p.reason)
+            self._escalate(ctx, Escalation(
+                about=pkg_id, question=p.question + " Fix the specialists, or handle it by hand?",
+                options=["take over", "ignore"], evidence=[EvidenceRef(kind="record", id=pkg_id)],
+                confidence=score.value, reason=p.reason), score=score)
+
+    def _conduct_all(self, ctx: _Wake, plan_seq: int, pkg_id: str) -> None:
+        job = ctx.job_id
         if not self._gather(ctx, plan_seq, pkg_id):
             self._chase_procure(ctx, pkg_id)  # silence may close the last open request
             if not self._gather(ctx, plan_seq, pkg_id):
@@ -1597,9 +1673,9 @@ class Engine:
             return True
         pkg = store.get("package", pkg_id)
         spec = store.get("spec", pkg["spec_id"])
-        vendors = [v.vendor_id for v in find_vendors(store, pkg["equipment_class"])]
+        vendors, call = self._find_vendors(pkg["equipment_class"])
         s1 = self._conduct_step(ctx, cid, "find_vendors", "", "vendors whose capabilities list the equipment class",
-                                {"vendors": vendors}, plan_seq)
+                                {"vendors": vendors}, plan_seq, call=call)
         asked = next((e for e in events if e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
                       and e.payload["name"] == "request_quotes"), None)
         if asked is not None:
@@ -1672,19 +1748,28 @@ class Engine:
         pkg = store.get("package", pkg_id)
         spec = store.get("spec", pkg["spec_id"])
         step = lambda *a, **k: self._conduct_step(ctx, cid, *a, **k)
-        vendors = find_vendors(store, pkg["equipment_class"])
+        vendors, call = self._find_vendors(pkg["equipment_class"])
         s1 = step("find_vendors", "", "vendors whose capabilities list the equipment class",
-                  {"vendors": [v.vendor_id for v in vendors]}, plan_seq)
-        rows = compare_bids(store, pkg_id)
+                  {"vendors": vendors}, plan_seq, call=call)
+        rows, call = self._bids(pkg_id)
         s2 = step("compare_bids", "", "quotes parsed and verified, ranked by computed total",
-                  {"bids": [r.model_dump(exclude={"citations"}) for r in rows]}, s1)
-        parses, checks = checked_bids(store, rows, spec)
-        last = s2
-        for doc_id, cs in checks.items():
+                  {"bids": [r.model_dump(exclude={"citations"}) for r in rows]}, s1, call=call)
+        parses, local = checked_bids(store, rows, spec)  # the engine's own verified reading of each quote
+        last, checks = s2, {}
+        for doc_id in local:
+            out, call = self._use("spec_check", {"doc": store.get("doc", doc_id), "spec": spec})
+            cs = [Check.model_validate(c) for c in out["checks"]]
+            self._verify("spec_check", None if cs == local[doc_id] and out["doc_id"] == doc_id
+                         else f"{doc_id}: the verdicts do not follow from the quote's own lines")
+            checks[doc_id] = cs
             last = step("spec_check", doc_id, "pass/fail/unknown per requirement; unknown is no pass",
                         {"doc_id": doc_id, "checks": [c.model_dump() for c in cs]}, s2,
-                        detail=f"{doc_id}: " + ", ".join(f"{c.requirement} {c.verdict}" for c in cs))
-        rec = reconcile(rows, parses, checks, spec, ctx.now.date())
+                        detail=f"{doc_id}: " + ", ".join(f"{c.requirement} {c.verdict}" for c in cs), call=call)
+        out, rcall = self._use("reconcile", {
+            "package": pkg_id, "docs": store.query("doc", package=pkg_id, kind="quote"), "spec": spec,
+            "today": ctx.now.date().isoformat()})
+        rec = Reconciled.model_validate(out)
+        self._verify("reconcile", verify_choice(rec, rows, checks, spec, ctx.now.date()))
         if len({q.party_id for q in parses.values()}) < 2 and any(e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
                                    and e.payload["name"] == "request_quotes" for e in self._events(ctx)):
             rec = Reconciled(chosen=None, findings=[Finding(  # R75b: one bid is no comparison; the PM decides
@@ -1695,7 +1780,7 @@ class Engine:
             )])
         seq = step("reconcile", "", "cheapest verified, flag-free, compliant, in budget and date",
                    rec.model_dump(mode="json"), last,
-                   detail=f"chosen {rec.chosen}" if rec.chosen else "no order")
+                   detail=f"chosen {rec.chosen}" if rec.chosen else "no order", call=rcall)
         return rec, seq
 
     def _order(self, ctx: _Wake, cid: str, pkg_id: str, doc_id: str, rec_seq: int) -> None:
@@ -1744,7 +1829,7 @@ class Engine:
         item = items[0]
         pkg = store.get("package", pkg_id)
         spec = store.get("spec", pkg["spec_id"])
-        rows = compare_bids(store, pkg_id)
+        rows, _ = self._bids(pkg_id)
         parses, checks = checked_bids(store, rows, spec)
         rec = lambda id_, quote=None: {"kind": "record", "id": id_, "quote": quote}
         lines = []

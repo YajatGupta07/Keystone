@@ -130,7 +130,9 @@ class Simulation:
         repo_root: Path | None = None,
         branch_id: str = "main",
         learned_dir: Path | None = None,
+        specialists: Any = None,
     ) -> None:
+        self.specialists = specialists  # R77a: shared by every engine a restart builds; the caller closes it
         # R72d: learned playbooks live in the run directory unless told otherwise, never the repo
         self.learned_dir = Path(learned_dir) if learned_dir is not None else Path(workdir) / "playbooks" / "learned"
         if learned_dir is None:  # a run starts clean like its databases; a restart (``_open``) keeps it
@@ -271,6 +273,7 @@ class Simulation:
             Gate(),
             self.start.date(),
             learned_dir=self.learned_dir,
+            specialists=self.specialists,
         )
 
     def _on_outbound(self, msg: Any) -> None:

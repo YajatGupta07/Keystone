@@ -25,6 +25,8 @@ __all__ = [
     "resolve_package",
     "rfq_action",
     "rfq_due",
+    "verify_bids",
+    "verify_choice",
 ]
 
 ORDER_SUBJECT = "Purchase order for {package}"
@@ -280,3 +282,44 @@ def order_action(package: dict, spec: dict, doc: dict, parse: QuoteParse, party:
         confidence=1.0,
         rationale=f"{doc['id']} is the cheapest bid that meets {spec['id']} within budget and date",
     )
+
+
+def verify_bids(docs: list[dict], rows: list[BidRow]) -> str | None:
+    """The engine's own check of a ``compare_bids`` answer (R77a): the same quotes, each total
+    equal to the one ``parse_quote`` verifies from the quote's own lines, ranked cheapest first,
+    unverifiable quotes last. A problem in words, or None."""
+    if sorted(r.doc_id for r in rows) != sorted(d["id"] for d in docs):
+        return "the table does not hold exactly the package's quotes"
+    by_id = {d["id"]: d for d in docs}
+    for r in rows:
+        try:
+            q = parse_quote(by_id[r.doc_id])
+        except ValueError:
+            if "unverified" not in r.flags or r.computed_total is not None:
+                return f"{r.doc_id} cannot be verified from its lines but was ranked with a total"
+            continue
+        if r.computed_total != q.computed_total or r.party_id != q.party_id:
+            return f"{r.doc_id}: total {r.computed_total} is not the {q.computed_total} its lines add up to"
+        if r.stated_total != (q.stated_total.value if q.stated_total else None):
+            return f"{r.doc_id}: stated total differs from the quote's own Total line"
+    key = [(r.computed_total is None, r.computed_total or 0.0) for r in rows]
+    if key != sorted(key) or [r.rank for r in rows] != list(range(1, len(rows) + 1)):
+        return "the table is not ranked cheapest first"
+    return None
+
+
+def verify_choice(
+    rec: Reconciled, rows: list[BidRow], checks: dict[str, list[Check]], spec: dict, today: date
+) -> str | None:
+    """The chosen bid must be in the verified table, flag-free, pass every spec check, be within
+    budget and ordered by ``need_by`` (R77a). None: no order is also acceptable here."""
+    if rec.chosen is None:
+        return None
+    row = next((r for r in rows if r.doc_id == rec.chosen), None)
+    if row is None or row.flags or row.computed_total is None:
+        return f"{rec.chosen} is not a verified, flag-free bid in the table"
+    if not all(c.verdict == "pass" for c in checks.get(rec.chosen, [])):
+        return f"{rec.chosen} does not pass every spec check"
+    if row.computed_total > spec["budget"] or today > date.fromisoformat(str(spec["need_by"])):
+        return f"{rec.chosen} is over budget or past the order-by date"
+    return None
