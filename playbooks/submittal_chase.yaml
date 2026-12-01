@@ -1,6 +1,7 @@
 id: submittal_chase
 title: Chase late submittals
-matches: [submittal, resubmit]
+verbs: [chase, resubmit]
+nouns: [submittal]
 route: submittal
 steps:
   - {specialist: planner, "on": submittals}

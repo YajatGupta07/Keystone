@@ -30,7 +30,7 @@ def store(tmp_path):
 
 
 def write(d: Path, name: str, **kw):
-    body = {"id": name, "title": "t", "matches": ["x"], "route": "items", "primitive": "report_only",
+    body = {"id": name, "title": "t", "verbs": ["x"], "route": "items", "primitive": "report_only",
             "status": "builtin", **kw}
     (d / f"{name}.yaml").write_text(json.dumps(body), encoding="utf-8")
 
@@ -55,7 +55,7 @@ def test_unknown_primitive_is_rejected(tmp_path):
 
 
 def test_uppercase_match_is_rejected(tmp_path):
-    write(tmp_path, "a", matches=["PO"])
+    write(tmp_path, "a", nouns=["PO"])
     with pytest.raises(ValueError, match="lowercase"):
         load_playbooks(tmp_path)
 
@@ -87,7 +87,10 @@ def test_report_goal_for_one_kind_inherits_its_item_kind(store):
 
 @pytest.mark.parametrize("goal", [
     "Sort out the purchase orders",  # one keyword: not confident
-    "Report the status of the closeout documents",  # tie between two playbooks
+    "Cancel purchase order PO-2601",
+    "What did we pay on purchase order PO-2601?",  # nouns alone: no action word
+    "Don't chase PO acknowledgments",
+    "Confirm and report the purchase order status",  # chase_confirm_po and report_items both fit
     "Find deliveries that clash with crane slots",
 ])
 def test_ambiguous_goal_goes_to_compile(store, goal):
@@ -132,3 +135,16 @@ def test_compile_card_lists_the_item_playbooks_first(store):
     assert card.startswith("## PLAYBOOKS\n")
     assert "chase_confirm_po: Confirm PO acknowledgments (chase_confirm)" in card
     assert "fat_watch" not in card and "submittal_chase" not in card
+
+
+def test_report_of_a_kind_without_an_action_playbook_verb_is_a_rule(store):
+    r = route_job("Report the status of PO-2601", store, PBS)
+    assert (r.route, r.playbook, r.spec.item_kind) == ("rule", "report_items", "po_ack")
+
+
+def test_g_goals_are_still_rule_routed(store):
+    for sid, pb in (("G-po-ack", "chase_confirm_po"), ("G-closeout-docs", "collect_closeout_docs")):
+        r = route_job(load_scenario(ROOT / "scenarios" / f"{sid}.yaml").job, store, PBS)
+        assert (r.route, r.playbook) == ("rule", pb), sid
+    goal = load_scenario(ROOT / "scenarios" / "C-unsupported-crane.yaml").job
+    assert route_job(goal, store, PBS).route == "compile"

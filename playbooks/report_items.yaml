@@ -1,6 +1,6 @@
 id: report_items
 title: Report tracked item status
-matches: [report, status, list, show]
+verbs: [report, list, show, status of]
 route: items
 primitive: report_only
 steps:

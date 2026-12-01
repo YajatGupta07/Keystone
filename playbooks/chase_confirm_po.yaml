@@ -1,6 +1,7 @@
 id: chase_confirm_po
 title: Confirm PO acknowledgments
-matches: [acknowledg, purchase order, po]
+verbs: [acknowledg, confirm]
+nouns: [purchase order, po]
 route: items
 primitive: chase_confirm
 item_kind: po_ack

@@ -1,6 +1,7 @@
 id: fat_watch
 title: Watch a factory acceptance test
-matches: [fat, factory acceptance, factory test]
+verbs: [watch, track]
+nouns: [fat, factory acceptance, factory test]
 route: fat
 steps:
   - {specialist: fat_read, "on": vendor_mail}

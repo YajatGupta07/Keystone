@@ -27,7 +27,8 @@ class Step(BaseModel):
 class Playbook(BaseModel):
     id: str
     title: str
-    matches: list[str]
+    verbs: list[str] = Field(default_factory=list)  # action words the router looks for
+    nouns: list[str] = Field(default_factory=list)  # object words; both are needed for a rule match
     route: Literal["submittal", "fat", "items"]
     primitive: str | None = None
     item_kind: str | None = None
@@ -39,8 +40,8 @@ class Playbook(BaseModel):
     def _check(self) -> Playbook:
         from keystone_agent.runtime.jobspec import PRIMITIVES  # jobspec imports this module
 
-        if any(m != m.lower() or not m for m in self.matches):
-            raise ValueError("matches must be non-empty lowercase keywords")
+        if any(m != m.lower() or not m for m in [*self.verbs, *self.nouns]):
+            raise ValueError("verbs and nouns must be non-empty lowercase keywords")
         if self.route == "items":
             if self.primitive not in PRIMITIVES:
                 raise ValueError(f"primitive {self.primitive!r} is not one of {', '.join(PRIMITIVES)}")

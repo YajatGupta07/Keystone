@@ -60,12 +60,17 @@ def route_goal(goal: str) -> str:
     return "fat" if _FAT.search(goal) else "compile"
 
 
-def _score(goal: str, pb: Playbook) -> int:
-    """Distinct keywords of the playbook found in the goal (word start, plain inflections)."""
+def _hits(goal: str, words: list[str]) -> int:
+    """Distinct keywords found in the goal (word start, plain inflections)."""
     return sum(
         bool(re.search(rf"\b{re.escape(k)}(?:es|ed|ing|s|e)?\b", goal, re.IGNORECASE))
-        for k in pb.matches
+        for k in words
     )
+
+
+# shortcut: a bare "not" is left out ("chase the vendors who have not answered" is a normal job)
+# so "not" in other phrasings is not caught; the model call handles those when no verb/noun fits.
+_NEGATION = re.compile(r"\b(?:don't|do not|never|cancel|stop|without|unless)\b", re.IGNORECASE)
 
 
 def _hints(goal: str, store: WorldStore) -> dict[str, str] | None:
@@ -86,23 +91,33 @@ def _hints(goal: str, store: WorldStore) -> dict[str, str] | None:
 
 
 def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> RouteResult:
-    """The submittal and FAT regexes first (``route_goal``, unchanged); then one item playbook
-    that scores >= 2 alone is a confident match and yields a validated spec; else ``compile``."""
+    """The submittal and FAT regexes first (``route_goal``, unchanged); then a confident rule
+    match needs an action word AND an object word of exactly one item playbook (a negation
+    compiles); a playbook with no nouns (report_items) needs its verb plus the nouns of exactly
+    one other playbook, which gives the item kind. Anything else is ``compile``."""
     route = route_goal(goal)
     if route != "compile":
         return RouteResult(route)
-    scores = {
-        pb.id: _score(goal, pb) for pb in playbooks.values() if pb.route == "items"
-    }
+    if _NEGATION.search(goal):
+        return RouteResult("compile")
+    item_pbs = [p for p in playbooks.values() if p.route == "items"]
+    scores: dict[str, int] = {}  # verb hits + noun hits, only when both are >= 1
+    noun_hit = [p for p in item_pbs if p.nouns and _hits(goal, p.nouns)]
+    for pb in item_pbs:
+        v = _hits(goal, pb.verbs)
+        if pb.nouns and v and (n := _hits(goal, pb.nouns)):
+            scores[pb.id] = v + n
+    kind = None
+    bare = [p for p in item_pbs if not p.nouns and _hits(goal, p.verbs)]
+    if len(bare) == 1 and len(noun_hit) == 1:
+        scores[bare[0].id] = _hits(goal, bare[0].verbs)
+        kind = noun_hit[0].item_kind
     top = max(scores.values(), default=0)
     winners = [i for i, n in scores.items() if n == top]
-    if top < 2 or len(winners) != 1:
+    if len(winners) != 1 or (bare and bare[0].id in scores and len(scores) > 1):
         return RouteResult("compile")
     pb = playbooks[winners[0]]
-    kind = pb.item_kind
-    if kind is None:  # report_items: report on the one kind the goal also names, if any
-        kinds = {p.item_kind for p in playbooks.values() if p.item_kind and scores[p.id] >= 1}
-        kind = kinds.pop() if len(kinds) == 1 else None
+    kind = pb.item_kind or kind
     selector = _hints(goal, store)
     if selector is None:
         return RouteResult("compile")

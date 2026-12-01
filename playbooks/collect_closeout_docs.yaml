@@ -1,6 +1,7 @@
 id: collect_closeout_docs
 title: Collect closeout documents
-matches: [closeout, close-out, o&m, warranty, document]
+verbs: [collect, get, send, obtain, chase]
+nouns: [closeout, close-out, o&m, warranty, manual]
 route: items
 primitive: collect_doc
 item_kind: closeout_doc
