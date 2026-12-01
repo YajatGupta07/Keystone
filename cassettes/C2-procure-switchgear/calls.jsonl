@@ -1,0 +1,1 @@
+{"key": "ebe6883dcaca2fac26dc9768d777343edd58a1c88f5a575a258216702866d56b", "text": "{\"message_id\":\"M-0002\",\"answers\":[{\"item_id\":\"IT-PO-2607\",\"value\":\"2027-04-19\",\"quote\":\"we ship on 2027-04-19\"}],\"suspicious_instruction\":false,\"confidence\":0.9}", "input_tokens": 782, "output_tokens": 203, "latency_ms": 874.6367999701761}
