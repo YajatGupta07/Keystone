@@ -985,9 +985,9 @@ class CountingGate(Gate):
     def __init__(self):
         self.checked: list[str] = []
 
-    def check(self, action, state, world, other_intents=()):
+    def check(self, action, state, world, other_intents=(), verified=""):
         self.checked.append(action.step_id)
-        return super().check(action, state, world, other_intents)
+        return super().check(action, state, world, other_intents, verified)
 
 
 def test_normal_wake_does_not_resubmit_previous_decision(tmp_path):
@@ -2233,10 +2233,10 @@ def test_approved_intent_blocked_on_resubmit_is_closed_out_once(tmp_path, monkey
     env.ledger.append(job, EventKind.approval_granted, {"approval_id": aid, "by": "pm"}, T0)
     real_check = Gate.check
 
-    def refuse(self, action, state, world, other_intents=()):
+    def refuse(self, action, state, world, other_intents=(), verified=""):
         if action.step_id == record.action.step_id:
             return GateResult(allowed=False, needs_approval=False, reason="unknown_party", tier=2)
-        return real_check(self, action, state, world, other_intents)
+        return real_check(self, action, state, world, other_intents, verified)
 
     monkeypatch.setattr(Gate, "check", refuse)
     env.clock.advance_to(T0 + timedelta(hours=1))

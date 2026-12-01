@@ -97,6 +97,15 @@ def reconcile(
     cheapest bid is escalated, and the next compliant one is chosen for the PM to approve."""
     package, findings, excluded = spec["package"], [], set()
     for r in rows:
+        if "unverified" in r.flags:
+            excluded.add(r.doc_id)
+            findings.append(Finding(
+                reason=f"quote_unverified:{r.doc_id}", about=r.doc_id,
+                question=f"Quote {r.doc_id} from {r.party_id} could not be parsed and verified "
+                "against its own text. Keystone excluded it; ask the vendor to re-quote?",
+                evidence=[_doc(r.doc_id)],
+            ))
+    for r in rows:
         mismatch = [f for f in r.flags if f.endswith("_total_mismatch")]
         if not mismatch:
             continue

@@ -1176,6 +1176,18 @@ class Engine:
             parent,
         )
 
+    def _verified_values(self, ctx: _Wake) -> str:
+        """Dollar totals this job's ``compare_bids`` logged: computed from quote lines that
+        ``parse_quote`` verified verbatim. Only these (not the raw quote text) vouch for an
+        amount in a Tier-2 email."""
+        return " ".join(
+            f"${b['computed_total']:,.2f}"
+            for e in self._events(ctx)
+            if e.kind is EventKind.specialist_call and e.payload.get("name") == "compare_bids"
+            for b in e.payload["output"]["bids"]
+            if b["computed_total"] is not None and not b["flags"]
+        )
+
     def _run_procure(self, ctx: _Wake) -> None:
         job, store = ctx.job_id, self.world.store
         ctx.events = None
@@ -3340,7 +3352,9 @@ class Engine:
     def _submit(self, ctx: _Wake, action: Action) -> bool:
         """Gate and submit; False if the gate blocked it (and escalated), else True."""
         state = self.state(ctx.job_id)
-        result = self.gate.check(action, state, self.world, self._other_intents_cached(ctx))
+        result = self.gate.check(
+            action, state, self.world, self._other_intents_cached(ctx), self._verified_values(ctx)
+        )
         if result.policy:  # R44: every real policy evaluation is logged, pass or block
             self._append(
                 ctx,

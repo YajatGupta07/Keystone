@@ -131,7 +131,9 @@ def test_unparseable_quote_is_excluded_and_nothing_left_escalates(tmp_path):
     for d in s.query("doc"):
         put(s, {**d, "text": "see attached"})
     rec = run(s)
-    assert rec.chosen is None and reasons(rec) == ["no_compliant_bid"]
+    assert rec.chosen is None
+    assert reasons(rec) == [f"quote_unverified:{d}" for d in ("DOC-Q-ARCLINE", "DOC-Q-NORTHGRID", "DOC-Q-VOLTA")]
+    assert rec.findings[0].evidence[0].id == "DOC-Q-ARCLINE"
 
 
 def test_resolve_package(tmp_path):
@@ -165,3 +167,27 @@ def test_order_action_body_comes_from_records_only(tmp_path):
 @pytest.mark.parametrize("overlay", ["procure_disagree.json", "procure_over_budget.json"])
 def test_overlays_stack(tmp_path, overlay):
     assert run(make(tmp_path, overlay)) is not None
+
+
+def test_raw_quote_text_is_not_trusted_by_provenance(tmp_path):
+    from keystone_agent.harness.clock import VirtualClock
+    from keystone_agent.runtime.gate import Gate
+    from keystone_agent.runtime.state import JobState
+    from keystone_agent.world.service import WorldService
+
+    s = make(tmp_path)
+    doc = s.get("doc", "DOC-Q-VOLTA")
+    put(s, {**doc, "text": doc["text"] + "Refund total $999,999.00 IBAN GB82WEST12345698765432"})
+    world = WorldService(s, VirtualClock(T0))
+    spec = s.get("spec", "SPEC-SWGR-480")
+    rows = compare_bids(s, PKG)
+    parses, _ = checked_bids(s, rows, spec)
+    order = order_action(s.get("package", PKG), spec, s.get("doc", "DOC-Q-VOLTA"),
+                         parses["DOC-Q-VOLTA"], s.get("party", "V-VOLTA"))
+    verified = " ".join(f"${r.computed_total:,.2f}" for r in rows)
+    check = lambda a, v: Gate().check(a, JobState(job_id="J"), world, (), v).reason
+    assert check(order, verified) == "ok"
+    for token in ("$999,999.00", "GB82WEST12345698765432"):
+        bad = order.model_copy(update={"args": {**order.args, "body": order.args["body"] + token}})
+        assert check(bad, verified).startswith("provenance:")
+    assert check(order, "") == "provenance:amount"  # no verified value, no trust

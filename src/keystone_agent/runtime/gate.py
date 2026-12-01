@@ -135,6 +135,7 @@ class Gate:
         state: JobState,
         world: WorldService,
         other_intents: Iterable[IntentRecord] = (),
+        verified: str = "",
     ) -> GateResult:
         """``other_intents``: every other job's intents, counted by policy rules (R44)."""
         tier = TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)
@@ -173,7 +174,7 @@ class Gate:
                 return result(False, "missing_target")
 
         if tier == Tier.EXTERNAL:
-            reason = check_tier2_provenance(action, world)
+            reason = check_tier2_provenance(action, world, verified)
             if reason is not None:
                 return result(False, reason)
         if tier >= Tier.INTERNAL and not action.evidence:

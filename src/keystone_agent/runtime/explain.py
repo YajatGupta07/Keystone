@@ -271,6 +271,7 @@ EXCLUDED_REASONS: dict[str, str] = {
     "disagreement:vendor_quotes_conflict": "one vendor's quotes disagree; the vendor is excluded",
     "over_budget": "the best compliant bid exceeds the budget; no order drafted",
     "order_late": "today is past the order-by date; no order drafted",
+    "quote_unverified": "a quote that failed parsing or verification; excluded (R72c)",
     "no_compliant_bid": "no usable bid for the package; no order drafted",
 }
 # Not escalations at all: listed by list_refusals from their own events. The B6 close-out

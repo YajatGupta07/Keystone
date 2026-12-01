@@ -64,7 +64,7 @@ _CONTACT_KEY_PARTS = (  # any key containing one of these, e.g. account_number, 
     "amount",
 )
 _UNTRUSTED_KEYS = frozenset({"notes", "history"})
-_CORPUS_ENTITIES = ("party", "equipment", "submittal", "activity", "policy", "doc", "spec", "package")
+_CORPUS_ENTITIES = ("party", "equipment", "submittal", "activity", "policy", "spec", "package")
 _MIN_SUBSTRING = 6  # a token shorter than this is trusted only as an exact corpus token
 _MASK = "\ufffd"  # not a word char, digit or separator, so masked spans never join runs
 
@@ -253,12 +253,16 @@ def _trusted(
     )
 
 
-def check_tier2_provenance(action: Action, world: WorldService) -> str | None:
-    """None if every sensitive token in the action is trusted; else the block reason."""
+def check_tier2_provenance(
+    action: Action, world: WorldService, verified: str = ""
+) -> str | None:
+    """None if every sensitive token in the action is trusted; else the block reason.
+    ``verified``: values the job's own specialists computed from verified quote text (R72c);
+    raw vendor documents are never part of the corpus."""
     if any(_contact_key(k) for k in (*_keys(action.target), *_keys(action.args))):
         return "provenance:new_contact"
     ids = _entity_ids(world)
-    corpus = prepare(trusted_corpus(world))
+    corpus = prepare(f"{trusted_corpus(world)} {verified.lower()}")
     for i in sorted(ids, key=len, reverse=True):  # ids never vouch for digits
         corpus = re.sub(rf"(?<![\w-]){re.escape(i.lower())}(?![\w-])", _MASK, corpus)
     trusted = sensitive_tokens(corpus)
