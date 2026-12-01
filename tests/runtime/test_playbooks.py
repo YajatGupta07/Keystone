@@ -158,3 +158,16 @@ def test_procure_goal_routes_by_rule_and_cancel_compiles(store):
     assert route_job("Cancel the switchgear order", store, PBS).route == "compile"
     assert route_job("Order a new chiller", store, PBS).route == "compile"  # no noun
     assert route_job("Get every purchase order acknowledged", store, PBS).route == "rule"
+
+
+def test_negated_submittal_or_fat_goal_compiles(store):
+    from keystone_agent.runtime.jobspec import route_goal
+    assert route_goal("Don't chase the late submittals this week.") == "compile"
+    assert route_goal("Never watch the FAT of SWGR-2A") == "compile"
+    assert route_job("Don't chase the late submittals this week.", store, PBS).route == "compile"
+    assert route_goal("Chase every late submittal") == "submittal"
+
+
+def test_chase_and_report_fits_two_playbooks_and_compiles(store):
+    goal = "Chase V-VOLTA about PO-2601 and report where it stands."
+    assert route_job(goal, store, PBS).route == "compile"

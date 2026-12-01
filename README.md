@@ -285,10 +285,11 @@ Over MCP: `list_playbooks`, `approve_plan` and `reject_plan` (the plan text show
 The eval makes one model call per goal that the rules do not decide.
 
 **Honest limits**
-- Rule routing is keywords. Some goals still route wrongly: the eval's trap goals show that
-  "Don't chase the late submittals" still goes to the submittal path (that regex runs first), and
-  "Chase V-VOLTA about PO-2601 and report where it stands" matches the report playbook and does
-  not chase. Rephrase such goals.
+- Rule routing is keywords. A goal with a negation word (don't, do not, never, cancel, stop,
+  without, unless) always goes to the model, even if it names submittals or the FAT, so the model
+  can refuse it. A goal that fits two playbooks ("Chase V-VOLTA about PO-2601 and report where it
+  stands") also goes to the model, which composes chase + report. A negation written another way
+  (for example "hold off on chasing") is not caught.
 - Quotes must follow one format (`<n>. <item> - qty N @ $X = $Y`, `Total:`, `Voltage:`,
   `Short-circuit rating:`, `Delivery: N weeks`). A quote in another format is `unverified` and
   excluded. An order is only drafted for a bid that states a total.
@@ -350,8 +351,8 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
   acknowledgements, closeout documents; R68), the failed-factory-test cascade (R69, one
   fixed chain over one piece of equipment), the procurement conductor and composed jobs (R72, see
   above). The other OFCI phases are not built yet.
-- **Goal routing is keywords.** `route_goal` is deterministic and cannot read negation or mixed
-  goals: "do not chase submittals" still routes to the submittal path, and a goal that mixes
+- **Goal routing is keywords.** `route_goal` is deterministic and only reads the listed
+  negation words (a negated goal is compiled, R72e), and a goal that mixes
   submittals with purchase orders is a submittal job. A goal containing the word "fat" (any
   case) is routed to the FAT watch. Rephrase such goals, or use the compiler path by naming
   neither.

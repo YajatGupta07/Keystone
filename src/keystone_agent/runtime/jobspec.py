@@ -72,9 +72,17 @@ _FAT = re.compile(
 )
 
 
+# shortcut: a bare "not" is left out ("chase the vendors who have not answered" is a normal job)
+# so "not" in other phrasings is not caught; the model call handles those when no verb/noun fits.
+_NEGATION = re.compile(r"\b(?:don't|do not|never|cancel|stop|without|unless)\b", re.IGNORECASE)
+
+
 def route_goal(goal: str) -> str:
     """``"submittal"`` (the built-in path, unchanged), ``"fat"`` (a factory acceptance test
-    watch, R69) or ``"compile"``. Keywords only."""
+    watch, R69) or ``"compile"``. Keywords only. A negated goal always compiles (R72e), so the
+    model decides and can refuse it; the engine entry points all call this."""
+    if _NEGATION.search(goal):
+        return "compile"
     if _SUBMITTAL.search(goal):
         return "submittal"
     return "fat" if _FAT.search(goal) else "compile"
@@ -88,9 +96,6 @@ def _hits(goal: str, words: list[str]) -> int:
     )
 
 
-# shortcut: a bare "not" is left out ("chase the vendors who have not answered" is a normal job)
-# so "not" in other phrasings is not caught; the model call handles those when no verb/noun fits.
-_NEGATION = re.compile(r"\b(?:don't|do not|never|cancel|stop|without|unless)\b", re.IGNORECASE)
 
 
 def _hints(goal: str, store: WorldStore) -> dict[str, str] | None:
@@ -118,7 +123,7 @@ def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> R
     route = route_goal(goal)
     if route != "compile":
         return RouteResult(route)
-    if _NEGATION.search(goal):
+    if _NEGATION.search(goal):  # kept: route_goal already compiles negated goals
         return RouteResult("compile")
     item_pbs = [p for p in playbooks.values() if p.route == "items"]
     proc = [p for p in playbooks.values() if p.route == "procure" and _hits(goal, p.verbs) and _hits(goal, p.nouns)]

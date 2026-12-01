@@ -156,9 +156,10 @@ model yet, so there is no real-model number to quote.
 
 ## 6. What it cannot do (be honest)
 
-- **Keyword routing.** "Don't chase the late submittals" still goes to the submittal path,
-  because that regex runs before the negation check. "Chase V-VOLTA about PO-2601 and report where
-  it stands" matches `report_items` and does not chase. Both are in the eval as traps.
+- **Keyword routing.** The negation guard runs first, so "Don't chase the late submittals" goes
+  to the model. "Chase V-VOLTA about PO-2601 and report where it stands" fits two playbooks, so
+  it also goes to the model. Both are traps in the eval. A negation in other words ("hold off on
+  chasing") is not caught.
 - **Quote format.** `parse_quote` reads one format. Another layout is `unverified` and excluded.
 - **Learned slots are fixed.** A learned playbook keeps the records it was approved with.
 - **Free-tier model.** Groq free tier. The fake model is for tests only.
@@ -200,7 +201,7 @@ that sends two orders for one package. A crash test runs for every C2 scenario.
 
 **8. "How do you know the routing is good?"**
 `keystone eval-routing`. The code-decided half is tested at 100%. The model half is scored by
-category and pass^k when we run it on Groq. We list the two known misroutes ourselves.
+category and pass^k when we run it on Groq. We keep trap goals in the list, such as negations.
 
 **9. "What if the model returns junk?"**
 The gateway validates JSON and repairs up to twice. An invalid spec gets one repair, then the job
