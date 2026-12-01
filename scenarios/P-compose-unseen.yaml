@@ -1,0 +1,31 @@
+# Scenario P-compose-unseen (R72d P3): a goal no playbook matches. The (fake) compiler composes
+# compare_bids -> spec_check -> report for PKG-SWGR-480; code validates it; a human approves the
+# PLAN once (a Tier-2 approve_plan intent); the steps run, nothing is emailed; on done the plan is
+# saved as a learned playbook in the run directory. A scripted crash_point restarts the process.
+id: P-compose-unseen
+tier: C
+seed_file: data/alpha/base.json
+seed_overlay: [data/alpha/procure.json]
+start: 2027-01-22T09:00:00
+job: >-
+  Check the 480 V switchgear quotes against the spec and report which comply.
+npc_rules: []
+events:
+  - at: "day+0 10:00"
+    kind: crash_point
+    data: {}
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: event_before
+    data: {first: plan_approval_requested, then: compare_bids}
+  - kind: outbound_count
+    data: {min: 0, max: 0}
+  - kind: report_mentions
+    data: {text: "Bids that comply with SPEC-SWGR-480: DOC-Q-VOLTA, DOC-Q-ARCLINE, DOC-Q-NORTHGRID"}
+  - kind: learned_playbook_file
+    data: {}
+end: "day+7"

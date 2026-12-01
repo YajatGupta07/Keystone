@@ -39,7 +39,7 @@ from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 from keystone_agent.world.store import WorldStore
 
 # Step-id prefixes only the engine may use (the engine blocks them in planner actions).
-ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-", "item-", "order-")
+ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-", "item-", "order-", "plan-")
 
 
 class Tier(IntEnum):
@@ -48,6 +48,9 @@ class Tier(IntEnum):
     EXTERNAL = 2
 
 
+# Not listed on purpose (the planner card prints this table, A3 hashes): ``approve_plan`` (R72d),
+# the human's approval of a composed plan. An unknown type is Tier 2, so it rides the intent ->
+# approval -> execute path, and the outbox executor does nothing for it.
 TIER_BY_ACTION: dict[str, int] = {"read": 0, "update_record": 1, "note": 1, "send_email": 2}
 
 

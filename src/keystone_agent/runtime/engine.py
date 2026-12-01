@@ -103,7 +103,9 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 
+import yaml
 from pydantic import BaseModel, Field
 
 from keystone_agent.harness.clock import VirtualClock, add_business_days
@@ -117,6 +119,7 @@ from keystone_agent.runtime.claims import (
     cited_content_sha256,
     grounding_tokens,
 )
+from keystone_agent.runtime.compose import plan_records, plan_text, read_step, report_lines
 from keystone_agent.runtime.confidence import (
     ConfidenceScore,
     below_threshold,
@@ -134,12 +137,26 @@ from keystone_agent.runtime.decisions import (
 )
 from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
 from keystone_agent.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
-from keystone_agent.runtime.jobspec import CAPABILITIES, JobSpec, resolve_job, route_goal, route_job
+from keystone_agent.runtime.jobspec import (
+    CAPABILITIES,
+    JobSpec,
+    resolve_job,
+    route_goal,
+    route_job,
+    step_item_ids,
+    step_tier,
+)
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.orchestrator import REGISTRY, CascadeCtx, cascade
 from keystone_agent.runtime.outbox import Outbox, Outcome
 from keystone_agent.runtime.planner import build_state_card, decide, plan_job
-from keystone_agent.runtime.playbooks import default_playbooks
+from keystone_agent.runtime.playbooks import (
+    PLAYBOOK_DIR,
+    Playbook,
+    default_playbooks,
+    learned_playbook,
+    load_playbooks,
+)
 from keystone_agent.runtime.policy import RateLimit, active_rules
 from keystone_agent.runtime.procure import (
     Reconciled,
@@ -352,6 +369,7 @@ class Engine:
         outbox: Outbox,
         gate: Gate,
         day0: date,
+        learned_dir: Path | None = None,
     ) -> None:
         self.ledger = ledger
         self.world = world
@@ -362,9 +380,22 @@ class Engine:
         self.gate = gate
         self.day0 = day0
         default_playbooks()  # validate the playbook files at start
+        # R72d: where learned playbooks are read and written; None = never touch disk
+        self.learned_dir = Path(learned_dir) if learned_dir is not None else None
+        self._pb_cache: tuple[tuple, dict[str, Playbook]] | None = None
         self._fold_cache: dict[str, tuple[int, JobState]] = {}
 
     # ---- public API -----------------------------------------------------
+
+    def playbooks(self) -> dict[str, Playbook]:
+        """Builtin playbooks plus the learned ones in ``learned_dir`` (re-read when a file changes)."""
+        if self.learned_dir is None:
+            return default_playbooks()
+        files = sorted(self.learned_dir.glob("*.yaml")) if self.learned_dir.is_dir() else []
+        key = tuple((f.name, f.stat().st_mtime_ns) for f in files)
+        if self._pb_cache is None or self._pb_cache[0] != key:
+            self._pb_cache = (key, load_playbooks(PLAYBOOK_DIR, self.learned_dir))
+        return self._pb_cache[1]
 
     def start_job(self, goal: str) -> str:
         job_ids = {e.job_id for e in self.ledger.events()}
@@ -581,7 +612,10 @@ class Engine:
             if compiled is None:  # unsupported or invalid: escalated, nothing else runs
                 return
         if compiled is not None:
-            self._run_items(ctx, *compiled)
+            if compiled[0].steps is not None:  # R72d: a composed plan
+                self._run_compose(ctx, *compiled)
+            else:
+                self._run_items(ctx, *compiled)
             return
 
         # 2. reconcile; finish intents a dead process left recorded or approved; retry
@@ -740,7 +774,9 @@ class Engine:
     def _compile(self, ctx: _Wake) -> tuple[JobSpec, list[str]] | None:
         """Compile the goal once; None when the job was refused or the spec is invalid (the
         escalation is raised here, the job then stays blocked on a human)."""
-        result = resolve_job(self.gateway_planner, self.world.store, self.state(ctx.job_id).goal)
+        result = resolve_job(
+            self.gateway_planner, self.world.store, self.state(ctx.job_id).goal, self.playbooks()
+        )
         spec = result.spec
         if result.error or spec is None:
             verdict = "invalid"
@@ -764,7 +800,13 @@ class Engine:
                 PlanStep(id=f"item-{i}", description=f"Get {i} confirmed", status="todo")
                 for i in result.matched
             ]
-            steps.append(PlanStep(id="report", description="Report each item's status", status="todo"))
+            if spec.steps is not None:
+                steps = [
+                    PlanStep(id=f"step-{n}", description=f"{s.specialist} {s.slots}", status="todo")
+                    for n, s in enumerate(spec.steps, 1)
+                ]
+            else:
+                steps.append(PlanStep(id="report", description="Report each item's status", status="todo"))
             self._append(
                 ctx,
                 EventKind.plan_proposed,
@@ -1125,6 +1167,136 @@ class Engine:
             },
         )
 
+    # ---- composed plans for unseen jobs (R72d) ----------------------------------------------
+    #
+    # A compile result with ``playbook: compose`` is a list of whitelisted steps. Code validated
+    # it (``validate_composition``); a human approves it ONCE as a Tier-2 ``approve_plan`` intent
+    # (executes nothing, so the gate, outbox, approval ids, freshness, invariants and the MCP
+    # approve tool all apply unchanged). Then the steps run in order, each one ``specialist_call``
+    # under ``CAS-<plan seq>``, every send Tier 2 through ``_submit``. On ``done`` the plan is
+    # saved as a learned playbook; a goal a learned playbook matches by rule skips the approval.
+
+    def _run_compose(self, ctx: _Wake, spec: JobSpec, matched: list[str]) -> None:
+        job, store = ctx.job_id, self.world.store
+        ctx.events = None
+        self.outbox.reconcile(job, ctx.now)
+        self._close_out_stale(ctx)
+        self._resubmit_open_intents(ctx)
+        self._retry_outage_failures(ctx)
+        plan = next(
+            e for e in self._events(ctx) if e.kind is EventKind.plan_proposed and "jobspec" in e.payload
+        )
+        if plan.payload.get("routed_by") == "model" and not self._plan_approved(ctx, spec, plan.seq):
+            return  # nothing runs before a human approves the plan
+        self._observe_inbound(ctx)
+        self._apply_facts(ctx)
+        self._cascade_fat(ctx)
+        self._chase_reopened(ctx)
+        self._apply_item_answers(ctx, matched)
+        cid, parent = f"CAS-{plan.seq}", plan.seq
+        for n, step in enumerate(spec.steps or []):
+            name = step.specialist
+            if name == "report":
+                self._compose_report(ctx, spec, plan)
+                return
+            if name in ("chase", "collect_doc"):
+                ids = step_item_ids(step, store)
+                parent = self._conduct_step(
+                    ctx, cid, name, str(n), "Tier 2: templated chases through the gate", {"items": ids}, parent
+                )
+                self._silence_items(ctx, ids)
+                self._settle_items(ctx, ids)
+                self._chase_items(ctx, ids)
+                if any(i["status"] == "open" for i in self._items(ids)) or any(
+                    r.status in _OPEN for r in self.state(job).intents.values()
+                ):
+                    return  # the next step waits for this one
+            else:
+                rule, out = read_step(name, step.slots, store)
+                parent = self._conduct_step(ctx, cid, name, str(n), rule, out, parent)
+
+    def _plan_approved(self, ctx: _Wake, spec: JobSpec, plan_seq: int) -> bool:
+        """Ask for (once) and read back the human's approval of the plan; a rejection ends the job."""
+        job = ctx.job_id
+        action = self._rekey_stale(job, Action(
+            type="approve_plan", step_id="plan-approval", target={"job_id": job},
+            args={"plan_seq": plan_seq, "steps": [s.model_dump() for s in spec.steps or []]},
+            evidence=[EvidenceRef(kind="record", id=r) for r in plan_records(spec, self.world.store)],
+            confidence=1.0, rationale="a composed plan runs only after a human approves it",
+        ))
+        key = self._key(job, action)
+        rec = self.state(job).intents.get(key)
+        if rec is not None and rec.status == "rejected":
+            note = next(
+                (e.payload.get("note", "") for e in self.ledger.events(job)
+                 if e.kind is EventKind.approval_denied and e.payload.get("approval_id") == rec.approval_id), "",
+            )
+            score = deterministic("plan_rejected")
+            self._escalate(
+                ctx,
+                Escalation(
+                    about="job_scope",
+                    question=f"The PM rejected the composed plan ({note or 'no note'}). Nothing was run. "
+                    "Rephrase the job, or take it over?",
+                    options=["rephrase the job", "take over"], confidence=score.value, reason="plan_rejected",
+                ),
+                score=score,
+            )
+            return False
+        if rec is None or rec.status not in _SETTLED:
+            if not any(
+                e.kind is EventKind.plan_approval_requested and e.payload["key"] == key
+                for e in self._events(ctx)
+            ):
+                text, steps = plan_text(job, spec, self.world.store, "composed by the model, validated by code")
+                self._append(ctx, EventKind.plan_approval_requested,
+                             {"key": key, "plan_seq": plan_seq, "plan": text, "steps": steps})
+            self._submit(ctx, action)
+            rec = self.state(job).intents.get(key)
+        return rec is not None and rec.status in _SETTLED
+
+    def _compose_report(self, ctx: _Wake, spec: JobSpec, plan: LedgerEvent) -> None:
+        """The last step: save the plan if it was just approved, then the claim-checked report."""
+        job = ctx.job_id
+        items = [i["id"] for s in spec.steps or [] for i in self._items(step_item_ids(s, self.world.store))]
+        if any(i["status"] == "open" for i in self._items(items)):
+            return
+        if plan.payload.get("routed_by") == "model":
+            self._learn(ctx, spec)
+        entity_ids = {
+            r["id"] for entity in ("submittal", "party", "equipment", "po", "item", "package", "spec", "doc")
+            for r in self.world.records_query(entity)
+        }
+        resolver = EvidenceResolver(self.world, self.ledger, job, set())
+        checked = check_report(
+            Report.model_validate({"lines": report_lines(spec, self.world.store)}), resolver, [],
+            entity_ids, self._withheld(job),
+        )
+        self._append(ctx, EventKind.report, {
+            "report": checked.report.model_dump(mode="json"),
+            "claims_dropped": [d.model_dump() for d in checked.dropped],
+        })
+
+    def _learn(self, ctx: _Wake, spec: JobSpec) -> None:
+        """Save an approved, finished composition as ``<learned_dir>/<id>.yaml`` and log it. The
+        file is written before the event and both are idempotent, so a crash repeats harmlessly."""
+        if any(e.kind is EventKind.playbook_learned for e in self._events(ctx)):
+            return
+        data = learned_playbook(
+            self.state(ctx.job_id).goal,
+            [(s.specialist, s.slots, step_tier(s.specialist)) for s in spec.steps or []],
+        )
+        if data is None:
+            self._append(ctx, EventKind.engine_note, {"learn_skipped": "goal has fewer than 3 content words"})
+            return
+        text = yaml.safe_dump(data, sort_keys=False)
+        path = None
+        if self.learned_dir is not None:
+            self.learned_dir.mkdir(parents=True, exist_ok=True)
+            path = self.learned_dir / f"{data['id']}.yaml"
+            path.write_text(text, encoding="utf-8")
+        self._append(ctx, EventKind.playbook_learned, {"id": data["id"], "path": str(path) if path else None, "yaml": text})
+
     # ---- the procurement job (R72c) -------------------------------------------------------
     #
     # A goal the procure playbook matches (``route_job`` == "procure") is conducted in code with
@@ -1138,7 +1310,7 @@ class Engine:
         state = self.state(job_id)
         return (
             not state.scope_overridden
-            and route_job(state.goal, self.world.store, default_playbooks()).route == "procure"
+            and route_job(state.goal, self.world.store, self.playbooks()).route == "procure"
         )
 
     def _procure_plan(self, job_id: str) -> tuple[int, str] | None:

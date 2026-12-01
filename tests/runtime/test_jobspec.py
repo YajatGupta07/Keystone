@@ -38,7 +38,7 @@ def gw(responder=a3_fake_responder) -> Gateway:
 def test_every_existing_scenario_goal_takes_the_submittal_path_or_is_refused_first():
     for path in sorted((ROOT / "scenarios").glob("*.yaml")):
         sc = load_scenario(path)
-        if sc.tier == "G" or sc.id.startswith("C2-"):  # C2: the procure route (R72c)
+        if sc.tier == "G" or sc.id.startswith(("C2-", "P-")):  # C2: procure (R72c); P: compose (R72d)
             continue
         if route_goal(sc.job) == "compile":  # only the Tier C refusals, caught by the scope check
             assert sc.id.startswith("C-"), sc.id

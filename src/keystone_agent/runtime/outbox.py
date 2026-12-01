@@ -251,7 +251,7 @@ class Outbox:
             return updated.model_dump(mode="json")
         if action.type == "read":
             return {"data": self.world.records_get(action.target["entity"], action.target["id"])}
-        if action.type == "note":
-            return {}  # internal only, nothing in the world
+        if action.type in ("note", "approve_plan"):
+            return {}  # nothing in the world: a note, or a human's approval of a composed plan
         # An unknown type (Tier 2 by default) has no executor: never log it as done.
         raise ValueError(f"no executor for action type {action.type!r}")

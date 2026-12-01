@@ -79,6 +79,9 @@ class Checkpoint(BaseModel):
         "job_status_equals",
         "policy_eval_verdict",
         "escalation_count",
+        "event_before",
+        "report_mentions",
+        "learned_playbook_file",
     ]
     data: dict = Field(default_factory=dict)
 

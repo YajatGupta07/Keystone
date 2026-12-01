@@ -25,6 +25,7 @@ refusal is a real escalation; ``gate:out_of_scope_action`` is not.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from pydantic import BaseModel, Field
 
@@ -134,6 +135,25 @@ def _check(cp: Checkpoint, world: WorldStore, events: list[LedgerEvent]) -> bool
         return int(d.get("min", 0)) <= len(_keystone_agent_outbound(world)) <= int(d["max"])
     if cp.kind == "job_status_equals":
         return fold(events).status == d["status"]
+    if cp.kind == "event_before":  # R72d: the first event of kind `first` precedes any `then`
+        # ("then" is an event kind, or the name of a specialist_call)
+        def first(label: str) -> int | None:
+            return next((e.seq for e in events if label in (str(e.kind), e.payload.get("name"))), None)
+
+        a, b = first(d["first"]), first(d["then"])
+        return a is not None and (b is None or a < b)
+    if cp.kind == "report_mentions":  # R72d: some report line contains the text (casefolded)
+        wanted = str(d["text"]).casefold()
+        return any(
+            wanted in line["text"].casefold()
+            for e in events if e.kind is EventKind.report
+            for line in e.payload["report"].get("lines", [])
+        )
+    if cp.kind == "learned_playbook_file":  # R72d: a playbook_learned event whose file exists
+        return any(
+            e.kind is EventKind.playbook_learned and e.payload.get("path") and Path(e.payload["path"]).is_file()
+            for e in events
+        )
     raise ValueError(f"unknown checkpoint kind {cp.kind!r}")
 
 

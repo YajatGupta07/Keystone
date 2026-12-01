@@ -114,7 +114,32 @@ def _last_card(messages: list[dict]) -> str:
     return next(m["content"] for m in messages if m["role"] == "user")
 
 
+_WANT_COMPARE = re.compile(r"\bspec\b|complian|comply|\bcompare\b|\bquotes?\b|\bbids?\b")
+
+
+def _compose(card: str) -> dict | None:
+    """R72d: a goal about quotes and a spec, for a package the card lists, becomes a composition
+    (compare_bids, spec_check, report) read only from the card's GOAL and PACKAGES sections."""
+    sec = _sections(card)
+    goal = " ".join(sec.get("GOAL", [])).lower()
+    if not _WANT_COMPARE.search(goal):
+        return None
+    for line in sec.get("PACKAGES", []):  # "<id>: <title> (<equipment class>)"
+        pkg, _, rest = line.partition(": ")
+        cls = rest.rsplit("(", 1)[-1].rstrip(")").lower()
+        if pkg.lower() in goal or (cls and cls in goal):
+            slots = {"package": pkg}
+            return {"primitive": "compose", "playbook": "compose", "item_kind": None, "selector": {},
+                    "steps": [{"specialist": s, "slots": {} if s == "report" else slots}
+                              for s in ("compare_bids", "spec_check", "report")],
+                    "reason": "the job asks which quotes of a package meet its spec"}
+    return None
+
+
 def _compile(card: str) -> dict:
+    composed = _compose(card)
+    if composed is not None:
+        return composed
     out = _compile_spec(card)
     # the PLAYBOOKS menu lines read "<id>: <title> (<primitive>)"
     out["playbook"] = next(

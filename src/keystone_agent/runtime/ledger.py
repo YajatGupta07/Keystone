@@ -43,6 +43,8 @@ class EventKind(StrEnum):
     plan_proposed = "plan_proposed"
     plan_approved = "plan_approved"
     plan_diff = "plan_diff"
+    plan_approval_requested = "plan_approval_requested"  # R72d: a composed plan awaits a human
+    playbook_learned = "playbook_learned"  # R72d: an approved, finished composition was saved
     wake = "wake"
     observation = "observation"
     decision = "decision"

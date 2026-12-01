@@ -128,7 +128,10 @@ class Simulation:
         auto_approve: bool | None = None,
         repo_root: Path | None = None,
         branch_id: str = "main",
+        learned_dir: Path | None = None,
     ) -> None:
+        # R72d: learned playbooks live in the run directory unless told otherwise, never the repo
+        self.learned_dir = Path(learned_dir) if learned_dir is not None else Path(workdir) / "playbooks" / "learned"
         self.scenario = scenario
         self.workdir = Path(workdir)
         self.planner = planner
@@ -261,6 +264,7 @@ class Simulation:
             Outbox(self._ledger, self._service, self.crash_hook),
             Gate(),
             self.start.date(),
+            learned_dir=self.learned_dir,
         )
 
     def _on_outbound(self, msg: Any) -> None:

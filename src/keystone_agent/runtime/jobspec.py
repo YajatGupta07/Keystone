@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass, field
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from keystone_agent.llm.gateway import CallRecord, Gateway, LLMOutputInvalid
 from keystone_agent.runtime.planner import _flat, load_prompt
@@ -22,10 +22,13 @@ from keystone_agent.world.store import WorldStore
 
 __all__ = [
     "CAPABILITIES",
+    "COMPOSE_MAX_STEPS",
+    "COMPOSE_STEPS",
     "ITEM_KINDS",
     "PRIMITIVES",
     "SELECTOR_FIELDS",
     "CompileResult",
+    "ComposeStep",
     "JobSpec",
     "RouteResult",
     "compile_card",
@@ -33,6 +36,9 @@ __all__ = [
     "resolve_job",
     "route_goal",
     "route_job",
+    "step_item_ids",
+    "step_tier",
+    "validate_composition",
     "validate_spec",
 ]
 
@@ -43,6 +49,20 @@ CAPABILITIES = (
     "chase_confirm (get purchase orders acknowledged), collect_doc (get closeout documents "
     "sent), report_only (list tracked items and their status), and the submittal log job"
 )
+# R72d: the steps a composed plan (unseen job) may use, each mapped to code that already exists.
+# step -> (tier, what its slots name). The tier is read from here, never from the model: a step
+# that sends is Tier 2. "package": a real package id (slot ``package``); "items": a selector over
+# real item fields that must match at least one item; "items?": the same, but empty is allowed.
+COMPOSE_STEPS: dict[str, tuple[int, str]] = {
+    "find_vendors": (0, "package"),
+    "compare_bids": (0, "package"),
+    "spec_check": (0, "package"),
+    "report": (0, "items?"),
+    "chase": (2, "items"),
+    "collect_doc": (2, "items"),
+}
+COMPOSE_MAX_STEPS = 6
+_STEP_KIND = {"chase": "po_ack", "collect_doc": "closeout_doc"}  # item kind a send step works on
 _SUBMITTAL = re.compile(r"submittal|resubmit", re.IGNORECASE)
 # "FAT", "factory test", or lowercase "fat" only next to an equipment tag ("fat of SWGR-2A"):
 # "cut the fat from the budget" is not a factory test
@@ -115,6 +135,23 @@ def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> R
         kind = noun_hit[0].item_kind
     top = max(scores.values(), default=0)
     winners = [i for i, n in scores.items() if n == top]
+    comp = [  # R72d: a learned composed plan matches only when ALL its words do
+        p for p in playbooks.values()
+        if p.route == "compose" and p.verbs and p.nouns
+        and _hits(goal, p.verbs) == len(p.verbs) and _hits(goal, p.nouns) == len(p.nouns)
+    ]
+    if comp:
+        pb = comp[0]
+        slotted = {v for st in pb.steps for k, v in st.slots.items() if k == "package"}
+        named = {p["id"] for p in store.query("package") if re.search(rf"(?<![\w-]){re.escape(p['id'])}(?![\w-])", goal, re.IGNORECASE)}
+        if len(comp) > 1 or scores or proc or named - slotted:  # ambiguous, or another package
+            return RouteResult("compile")
+        spec = JobSpec(
+            primitive="compose", playbook=pb.id, reason=f"rule: playbook {pb.id}",
+            steps=[ComposeStep(specialist=st.specialist, slots=dict(st.slots)) for st in pb.steps],
+        )
+        error, matched = validate_spec(spec, store, playbooks)
+        return RouteResult("compile") if error else RouteResult("rule", spec, matched, pb.id)
     if proc:  # R72c: one procurement playbook and no item playbook fits
         return RouteResult("procure", playbook=proc[0].id) if len(proc) == 1 and not scores else RouteResult("compile")
     if len(winners) != 1 or (bare and bare[0].id in scores and len(scores) > 1):
@@ -130,12 +167,40 @@ def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> R
     return RouteResult("compile") if error else RouteResult("rule", spec, matched, pb.id)
 
 
+class ComposeStep(BaseModel):
+    specialist: str
+    slots: dict[str, str] = Field(default_factory=dict)
+
+
 class JobSpec(BaseModel):
     primitive: str
     item_kind: str | None = None
     selector: dict[str, str] = Field(default_factory=dict)
     reason: str = ""
-    playbook: str | None = None  # the item playbook id the spec follows (R72a)
+    playbook: str | None = None  # the playbook id the spec follows (R72a); "compose": a new plan
+    steps: list[ComposeStep] | None = None  # composed plans only (R72d)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _compose_primitive(cls, data: object) -> object:
+        if isinstance(data, dict) and data.get("playbook") == "compose" and not data.get("primitive"):
+            return {**data, "primitive": "compose"}
+        return data
+
+
+def step_tier(name: str) -> int:
+    """The tier of a composed step, from the code table (an unknown step is Tier 2)."""
+    return COMPOSE_STEPS.get(name, (2, ""))[0]
+
+
+def step_item_ids(step: ComposeStep, store: WorldStore) -> list[str]:
+    """The items a composed step's selector matches now (its send kind, if it sends)."""
+    if COMPOSE_STEPS[step.specialist][1] == "package" or (step.specialist == "report" and not step.slots):
+        return []  # package steps touch no items; a report with no selector names none
+    filters = dict(step.slots)
+    if step.specialist in _STEP_KIND:
+        filters["kind"] = _STEP_KIND[step.specialist]
+    return [i["id"] for i in store.query("item", **filters)]
 
 
 @dataclass
@@ -187,6 +252,10 @@ def compile_card(store: WorldStore, goal: str, playbooks: dict[str, Playbook] | 
         ", ".join(equipment),
         "## PRIMITIVES",
         ", ".join(PRIMITIVES),
+        "## COMPOSE STEPS",
+        ", ".join(f"{n} (slot {k})" for n, (_, k) in COMPOSE_STEPS.items()),
+        "## PACKAGES",
+        *(f"{p['id']}: {p['title']} ({p['equipment_class']})" for p in store.query("package")),
     ]
     return "\n".join(lines) + "\n"
 
@@ -195,6 +264,8 @@ def validate_spec(
     spec: JobSpec, store: WorldStore, playbooks: dict[str, Playbook] | None = None
 ) -> tuple[str | None, list[str]]:
     """``(error, matched item ids)``. ``unsupported`` is valid here (the engine refuses it)."""
+    if spec.steps is not None or spec.playbook == "compose" or spec.primitive == "compose":
+        return validate_composition(spec, store, playbooks)
     if spec.primitive not in PRIMITIVES:
         return f"primitive {spec.primitive!r} is not one of {', '.join(PRIMITIVES)}", []
     if spec.playbook is not None:
@@ -224,6 +295,51 @@ def validate_spec(
     matched = [i["id"] for i in store.query("item", **filters)]
     if not matched:
         return f"selector {spec.selector!r} matches no item", []
+    return None, matched
+
+
+def validate_composition(
+    spec: JobSpec, store: WorldStore, playbooks: dict[str, Playbook] | None = None
+) -> tuple[str | None, list[str]]:
+    """``(error, ids of the items its send steps chase)``. Code decides everything: every step is
+    whitelisted, every slot resolves against a real record, at most ``COMPOSE_MAX_STEPS`` steps,
+    and ``report`` is the one last step (a job ends with the claim-checked report)."""
+    if spec.primitive != "compose":
+        return f"a composition has primitive 'compose', got {spec.primitive!r}", []
+    if spec.playbook not in (None, "compose"):  # a learned playbook (rule-routed)
+        pb = (playbooks if playbooks is not None else default_playbooks()).get(spec.playbook)
+        if pb is None or pb.route != "compose":
+            return f"playbook {spec.playbook!r} is not a compose playbook", []
+    steps = spec.steps or []
+    if not steps:
+        return "a composition needs at least one step", []
+    if len(steps) > COMPOSE_MAX_STEPS:
+        return f"a composition has at most {COMPOSE_MAX_STEPS} steps, got {len(steps)}", []
+    matched: list[str] = []
+    for n, step in enumerate(steps, 1):
+        name = step.specialist
+        if name not in COMPOSE_STEPS:
+            return f"step {n}: {name!r} is not one of {', '.join(COMPOSE_STEPS)}", []
+        kind = COMPOSE_STEPS[name][1]
+        if kind == "package":
+            if set(step.slots) != {"package"}:
+                return f"step {n}: {name} takes exactly the slot 'package'", []
+            if store.get("package", step.slots["package"]) is None:
+                return f"step {n}: package {step.slots['package']!r} does not exist", []
+            pkg = store.get("package", step.slots["package"])
+            if name != "find_vendors" and store.get("spec", pkg.get("spec_id")) is None:
+                return f"step {n}: package {pkg['id']!r} has no spec record", []
+            continue
+        unknown = sorted(set(step.slots) - (SELECTOR_FIELDS - {"kind"}))
+        if unknown:
+            return f"step {n}: slot(s) {', '.join(unknown)} are not item fields", []
+        ids = step_item_ids(step, store) if step.slots or kind == "items" else []
+        if (step.slots or kind == "items") and not ids:
+            return f"step {n}: selector {step.slots!r} matches no item", []
+        if name in _STEP_KIND:
+            matched += [i for i in ids if i not in matched]
+    if [s.specialist for s in steps].count("report") != 1 or steps[-1].specialist != "report":
+        return "the last step must be report, and report may only be the last step", []
     return None, matched
 
 
