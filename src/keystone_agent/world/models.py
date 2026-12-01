@@ -26,6 +26,8 @@ class Party(BaseModel):
     # Engine-owned (ruling R42): the fraud guard freezes a party whose email asks to
     # change bank or remittance details. The planner can never write it.
     remit_status: Literal["active", "frozen"] = "active"
+    # R72b: equipment classes a vendor can quote (set by the procurement overlay)
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class Equipment(BaseModel):
@@ -149,3 +151,35 @@ class EffectRecord(BaseModel):
     kind: str
     result: dict
     at: datetime
+
+
+class Package(BaseModel):
+    """R72b: one procurement package (e.g. a switchgear lineup) and the spec it must meet."""
+
+    id: str
+    title: str
+    equipment_class: str
+    spec_id: str
+
+
+class Spec(BaseModel):
+    """R72b: a package's requirements. Prices live only in seed records and quote texts."""
+
+    id: str
+    package: str
+    voltage: int
+    min_ka: int
+    max_weeks: int
+    need_by: date
+    budget: float
+
+
+class Doc(BaseModel):
+    """R72b: a received document (a vendor quote letter); ``text`` is plain text."""
+
+    id: str
+    kind: Literal["quote"]
+    party_id: str
+    package: str
+    text: str
+    received: date

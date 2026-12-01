@@ -1,0 +1,15 @@
+{
+  "synthetic": true,
+  "_note": "R72b variant, stacked after procure.json: the budget is cut to 150000, below every bid.",
+  "spec": [
+    {
+      "id": "SPEC-SWGR-480",
+      "package": "PKG-SWGR-480",
+      "voltage": 480,
+      "min_ka": 65,
+      "max_weeks": 20,
+      "need_by": "2027-03-15",
+      "budget": 150000
+    }
+  ]
+}

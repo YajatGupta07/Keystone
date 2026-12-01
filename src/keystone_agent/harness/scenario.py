@@ -110,7 +110,7 @@ class Scenario(BaseModel):
     seed_file: str
     # R69: extra entities upserted over the seed (a scenario's own equipment, activities...),
     # so the shared base seed (and the A3 state card built from it) stays untouched
-    seed_overlay: str | None = None
+    seed_overlay: str | list[str] | None = None  # R72b: a list stacks overlays in order
     start: datetime
     job: str
     npc_rules: list[NpcRule] = Field(default_factory=list)

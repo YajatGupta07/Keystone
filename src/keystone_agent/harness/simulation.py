@@ -172,8 +172,9 @@ class Simulation:
         self.workdir.mkdir(parents=True, exist_ok=True)
         self._open()
         load_seed(self._store, self.repo_root / scenario.seed_file, self.start)
-        if scenario.seed_overlay:  # R69
-            load_seed(self._store, self.repo_root / scenario.seed_overlay, self.start)
+        overlays = scenario.seed_overlay or []  # R69, R72b: stacked in order
+        for overlay in [overlays] if isinstance(overlays, str) else overlays:
+            load_seed(self._store, self.repo_root / overlay, self.start)
         for policy in scenario.policies:  # R44: scenario rules, after the seed's
             self._store.append(
                 "entity_upsert",

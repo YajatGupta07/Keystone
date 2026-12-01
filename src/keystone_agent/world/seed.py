@@ -13,7 +13,17 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from keystone_agent.runtime.policy import PolicyRecord
-from keystone_agent.world.models import Activity, Equipment, Party, Po, Submittal, TrackedItem
+from keystone_agent.world.models import (
+    Activity,
+    Doc,
+    Equipment,
+    Package,
+    Party,
+    Po,
+    Spec,
+    Submittal,
+    TrackedItem,
+)
 from keystone_agent.world.store import WorldStore
 
 _MODELS: dict[str, type[BaseModel]] = {
@@ -24,6 +34,9 @@ _MODELS: dict[str, type[BaseModel]] = {
     "policy": PolicyRecord,
     "po": Po,
     "item": TrackedItem,
+    "package": Package,
+    "spec": Spec,
+    "doc": Doc,
 }
 
 

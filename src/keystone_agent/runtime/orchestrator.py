@@ -24,7 +24,9 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, create_model
 
 from keystone_agent.harness.faults import SimulatedCrash, ToolUnavailable
 from keystone_agent.llm.gateway import LLMUnavailable
@@ -43,6 +45,7 @@ __all__ = [
     "CascadeResult",
     "Entry",
     "cascade",
+    "registry_tools",
 ]
 
 _PASS_THROUGH = (SimulatedCrash, ToolUnavailable, LLMUnavailable)
@@ -84,6 +87,12 @@ class Entry:
     produces: frozenset[str]
     run: Callable[[CascadeCtx], dict[str, Any]]
     verifier: Callable[[CascadeCtx, dict[str, Any]], tuple[bool, str]]
+    # R72b: MCP-tool-shaped metadata (a tier is the gate's 0 read / 1 internal write / 2 external)
+    description: str = ""
+    input_schema: type[BaseModel] | None = None
+    output_schema: type[BaseModel] | None = None
+    tier: int = 1
+    read_only: bool = False
 
 
 @dataclass
@@ -336,19 +345,65 @@ def _pm_alert_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
     return (not bad, "ok" if not bad else f"unresolved evidence {', '.join(bad)}")
 
 
-def _entry(name, rule, consumes, produces, run, verifier) -> Entry:
-    return Entry(name, rule, frozenset(consumes), frozenset(produces), run, verifier)
+def _model(name: str, **fields: Any) -> type[BaseModel]:
+    return create_model(name, **{k: (t, ...) for k, t in fields.items()})
+
+
+def _entry(name, rule, consumes, produces, run, verifier, description, inp, out, tier, read_only=False):
+    return Entry(name, rule, frozenset(consumes), frozenset(produces), run, verifier,
+                 description, inp, out, tier, read_only)
+
+
+_FatReportIn = _model("FatReportIn", fat_report=dict)
+
+
+class _FatApplyOut(BaseModel):
+    fat_status: str
+    fat_date: str | None = None
+
+
+_FatDateIn = _model("FatDateIn", fat_date=str)
+_SlipOut = _model("SlipOut", slip_days=int)
+_FatStatusIn = _model("FatStatusIn", fat_status=str)
+_ShipOut = _model("ShipOut", ship_release=Literal["allow", "block"])
+_ShipIn = _model("ShipIn", ship_release=str)
+_DeliveryOut = _model("DeliveryOut", delivery=str)
+_SlipIn = _model("SlipIn", slip_days=int)
+_AlertOut = _model("AlertOut", alert=str)
 
 
 REGISTRY: list[Entry] = [
     _entry("fat_apply", "a verified vendor reply sets the equipment's FAT status (and re-test date)",
-           {"fat_report"}, {"fat_status", "fat_date"}, _fat_apply, _fat_apply_ok),
+           {"fat_report"}, {"fat_status", "fat_date"}, _fat_apply, _fat_apply_ok,
+           "Apply a verified factory-test result to the equipment record.",
+           _FatReportIn, _FatApplyOut, 1),
     _entry("slip_impact", "a new FAT date slips the FAT activity; CPM gives the finish delay",
-           {"fat_date"}, {"slip_days"}, _slip_impact, _slip_impact_ok),
+           {"fat_date"}, {"slip_days"}, _slip_impact, _slip_impact_ok,
+           "Compute the project finish delay from a moved factory-test date (CPM).",
+           _FatDateIn, _SlipOut, 0, True),
     _entry("ship_release_check", "policy require_before ship_release on fat_status == passed",
-           {"fat_status"}, {"ship_release"}, _ship_release_check, _ship_release_ok),
+           {"fat_status"}, {"ship_release"}, _ship_release_check, _ship_release_ok,
+           "Evaluate the shipping-release policy against the factory-test status.",
+           _FatStatusIn, _ShipOut, 0, True),
     _entry("delivery_reconfirm", "a blocked shipment reopens the delivery item for the carrier",
-           {"ship_release"}, {"delivery"}, _delivery_reconfirm, _delivery_ok),
+           {"ship_release"}, {"delivery"}, _delivery_reconfirm, _delivery_ok,
+           "Reopen the carrier's delivery item when shipping is blocked.",
+           _ShipIn, _DeliveryOut, 1),
     _entry("pm_alert", "a blocked shipment with a slip is raised to the PM with its evidence",
-           {"slip_days"}, {"alert"}, _pm_alert, _pm_alert_ok),
+           {"slip_days"}, {"alert"}, _pm_alert, _pm_alert_ok,
+           "Escalate a blocked shipment and its schedule slip to the PM, with evidence.",
+           _SlipIn, _AlertOut, 1),
 ]
+
+
+def registry_tools(registry: list[Entry] | None = None) -> list[dict[str, Any]]:
+    """The registry as MCP-tool-shaped dicts (for ``list_playbooks`` / ``explain``)."""
+    return [
+        {
+            "name": e.name, "description": e.description,
+            "inputSchema": e.input_schema.model_json_schema(),
+            "outputSchema": e.output_schema.model_json_schema(),
+            "annotations": {"readOnlyHint": e.read_only}, "tier": e.tier,
+        }
+        for e in (REGISTRY if registry is None else registry)
+    ]

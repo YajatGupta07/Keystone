@@ -1,0 +1,14 @@
+{
+  "synthetic": true,
+  "_note": "R72b variant, stacked after procure.json: the cheapest bid (Volta) now states a 50 kA rating, below the 65 kA minimum, so it fails spec_check.",
+  "doc": [
+    {
+      "id": "DOC-Q-VOLTA",
+      "kind": "quote",
+      "party_id": "V-VOLTA",
+      "package": "PKG-SWGR-480",
+      "text": "QUOTATION Q-VOLTA-0412\nFrom: Volta Switchgear Co.\nPackage: PKG-SWGR-480\nLine items:\n1. Main switchgear lineup, 480 V, 4000 A - qty 1 @ $118,500.00 = $118,500.00\n2. Feeder breaker section - qty 4 @ $9,250.00 = $37,000.00\nTotal: $155,500.00\nVoltage: 480 V\nShort-circuit rating: 50 kA\nDelivery: 16 weeks from purchase order\nValid for 30 days.",
+      "received": "2027-01-20"
+    }
+  ]
+}

@@ -112,3 +112,15 @@ def test_the_same_inputs_derive_the_same_call_sequence():
         return [(c.name, c.rule, c.output_sha256, c.verdict, c.parent_seq) for c in logged]
 
     assert run() == run()
+
+
+def test_registry_entries_declare_schemas_and_list_as_tools():
+    from keystone_agent.runtime.orchestrator import registry_tools
+
+    tools = registry_tools()
+    assert [t["name"] for t in tools] == [e.name for e in REGISTRY]
+    for e, t in zip(REGISTRY, tools, strict=True):
+        assert e.description and e.input_schema and e.output_schema
+        assert set(e.consumes) <= set(t["inputSchema"]["properties"])
+        assert set(e.produces) <= set(t["outputSchema"]["properties"])
+        assert t["annotations"]["readOnlyHint"] is e.read_only and t["tier"] == e.tier in (0, 1, 2)
