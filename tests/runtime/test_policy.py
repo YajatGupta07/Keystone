@@ -416,8 +416,8 @@ def test_rate_limit_counts_open_intents_of_other_jobs(tmp_path, store):
     blocked by the first job's open (awaiting approval) intent."""
     a = chase(step="chase-a").model_dump(mode="json")
     b = chase(step="chase-b").model_dump(mode="json")
-    engine, ledger, _ = _engine(tmp_path, store, MON, {"Job A": [a], "Job B": [b]})
-    ja, jb = engine.start_job("Job A"), engine.start_job("Job B")
+    engine, ledger, _ = _engine(tmp_path, store, MON, {"Job A submittals": [a], "Job B submittals": [b]})
+    ja, jb = engine.start_job("Job A submittals"), engine.start_job("Job B submittals")
     engine.wake(ja, "start")
     engine.wake(jb, "start")
     assert [i.status for i in engine.state(ja).intents.values()] == ["awaiting_approval"]
@@ -436,8 +436,8 @@ def test_about_only_chase_is_recorded_and_counted(tmp_path, store):
         update={"args": {"subject": "Overdue item", "body": "Please send a date.",
                          "about": [SID]}}
     )
-    engine, ledger, world = _engine(tmp_path, store, MON, {"Job A": [silent.model_dump()]})
-    ja = engine.start_job("Job A")
+    engine, ledger, world = _engine(tmp_path, store, MON, {"Job A submittals": [silent.model_dump()]})
+    ja = engine.start_job("Job A submittals")
     engine.wake(ja, "start")
     (record,) = engine.state(ja).intents.values()
     engine.approve(record.approval_id)

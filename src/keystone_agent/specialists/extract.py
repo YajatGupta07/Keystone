@@ -40,6 +40,7 @@ __all__ = [
     "build_extract_messages",
     "commitment_hedges",
     "date_sentences",
+    "docs_attached",
     "extract_reply",
     "normalize_text",
     "quote_contains_date",
@@ -440,3 +441,45 @@ def extract_reply(
     facts, record = gateway.complete_json("extractor", messages, ReplyFacts)
     facts = facts.model_copy(update={"message_id": msg.id})
     return verify_quotes(facts, msg.body, known_submittal_ids), record
+
+
+# R46 review: a required doc counts as received only in a clause that says it was sent.
+_ATTACH_CUE = re.compile(
+    r"\b(?:attach\w*|enclos\w*|submitted|submitting|herewith|included|including|uploaded"
+    r"|adjunt\w*|anex\w*|enviamos|incluimos)\b"
+)
+_DOC_DEFERRED = re.compile(
+    r"\b(?:to\s+follow|will\s+follow|follows?\s+later|pending|not\s+yet|still\s+need\w*"
+    r"|missing|outstanding|next\s+week|later|tomorrow|soon|not\s+(?:attached|included)"
+    r"|without|except|a\s+seguir|pendientes?|falta\w*|todav[ií]a\s+no)\b"
+)
+_DOC_SENTENCE = re.compile(r"[^.!?;\n]+")
+_DOC_CLAUSE = re.compile(r",|\bbut\b|\bwhile\b|\bpero\b")
+
+
+def docs_attached(body: str, required: list[str], own_texts: list[str] | None = None) -> set[str]:
+    """The required docs ``body`` says were sent (R46, hardened in review).
+
+    Quoted lines (``>``) and any sentence that also appears in Keystone's own mail to the
+    vendor (``own_texts``, e.g. our "we still need: ..." request) are ignored. A doc counts
+    only in a sentence with an attach / enclose / submit cue, and only if its own clause
+    (split at commas, "but", "while") has no negation or deferral ("to follow", "pending",
+    "not yet", "still need", "missing", "next week", "a seguir", ...)."""
+
+    def norm(text: str) -> str:
+        return " ".join(normalize_text(text).casefold().split())
+
+    ours = {norm(sent) for text in (own_texts or []) for sent in _DOC_SENTENCE.findall(text)}
+    ours.discard("")
+    lines = [ln for ln in body.splitlines() if not ln.lstrip().startswith(">")]
+    names = {d: norm(d) for d in required}
+    found: set[str] = set()
+    for sentence in _DOC_SENTENCE.findall("\n".join(lines)):
+        sent = norm(sentence)
+        if not sent or sent in ours or not _ATTACH_CUE.search(sent):
+            continue
+        for clause in _DOC_CLAUSE.split(sent):
+            if _DOC_DEFERRED.search(clause):
+                continue
+            found |= {d for d, n in names.items() if n and n in clause}
+    return found

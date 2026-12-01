@@ -11,6 +11,9 @@ deterministic and decides ONLY from the text it is sent, exactly as a real model
   "expect", else ``firm``, quoted with that sentence. With no date, a
   body naming an id and "attached", "enclosed" or "submitted" is intent ``submitted``,
   quoted from the id to the cue word (or the other way round).
+- Job compiler (ruling R68, prompt "Compile it into one JobSpec"): the primitive and selector come
+  from words in the goal and the ids on the card; no match is `unsupported`. Item answers: from
+  the email text and the open items it is given, never from a scenario.
 - Planner, plan prompt: a 3-step plan whose first step names the submittals more than a
   week late on the card it was given. That pins the job's scope: later cards show
   ``days_late`` growing, and a submittal that only crosses the week mark mid-job is not
@@ -73,6 +76,8 @@ _COMMS = re.compile(
 _INTENT = re.compile(r"\bstep=(\S+) .*\bstatus=(\S+)")
 _OPEN = frozenset({"recorded", "awaiting_approval", "approved", "executed"})
 _PLAN_MARK = "Write a short plan"  # distinctive phrase of prompts/plan.md
+_COMPILE_MARK = "Compile it into one JobSpec"  # prompts/compile.md (R68)
+_ITEM_MARK = "answers to tracked items"  # prompts/item_answer.md (R68)
 _PENDING = frozenset({"pending", "revise_resubmit"})
 _SETTLED = frozenset({"resubmit_promised", "submitted", "approved", "approved_as_noted"})
 LATE_DAYS = 7
@@ -82,11 +87,85 @@ ESCALATE_AFTER = 2  # business days of silence after the second chase
 
 def a3_fake_responder(messages: list[dict]) -> str:
     user = messages[-1]["content"]
+    system = messages[0]["content"]
+    if _COMPILE_MARK in system:
+        return json.dumps(_compile(_last_card(messages)))
+    if _ITEM_MARK in system:
+        return json.dumps(_item_answers(user))
     if "<<<UNTRUSTED_MESSAGE" in user:
         return json.dumps(_extract(user))
     if _PLAN_MARK in messages[0]["content"]:
         return json.dumps(_plan(user))
     return json.dumps(_decide(user))
+
+
+# ---- job compiler and item answers (R68), decided from the text they are given ----------
+
+_WANT_REPORT = re.compile(r"\b(?:report|list|show|status)\b")
+_WANT_PO = re.compile(r"purchase order|\bpos?\b|acknowledg")
+_WANT_DOC = re.compile(r"closeout|close-out|o&m|warranty")
+
+
+def _last_card(messages: list[dict]) -> str:
+    """The compile call's card (the first user message, before any repair turn)."""
+    return next(m["content"] for m in messages if m["role"] == "user")
+
+
+def _compile(card: str) -> dict:
+    sec = _sections(card)
+    goal = " ".join(sec.get("GOAL", [])).lower()
+    named = {w.strip() for key in ("PARTIES", "EQUIPMENT") for w in " ".join(sec.get(key, [])).split(",")}
+    selector: dict[str, str] = {}
+    for word in sorted(named):
+        if word and word.lower() in goal:
+            selector["holder" if word.startswith(("V-", "P-")) else "ref"] = word
+    if _WANT_REPORT.search(goal) and (_WANT_PO.search(goal) or _WANT_DOC.search(goal)):
+        kind = "po_ack" if _WANT_PO.search(goal) else "closeout_doc"
+        return {"primitive": "report_only", "item_kind": kind, "selector": selector,
+                "reason": "the job only asks for the status of tracked items"}
+    if _WANT_PO.search(goal):
+        return {"primitive": "chase_confirm", "item_kind": "po_ack", "selector": selector,
+                "reason": "the job asks for purchase orders to be acknowledged"}
+    if _WANT_DOC.search(goal):
+        return {"primitive": "collect_doc", "item_kind": "closeout_doc", "selector": selector,
+                "reason": "the job asks for closeout documents"}
+    return {"primitive": "unsupported", "item_kind": None, "selector": {},
+            "reason": "no tracked item kind in the card fits what the job asks for"}
+
+
+_CLAUSE = re.compile(r"[^.!?;\n]+")
+_ACK = re.compile(r"acknowledg|confirm|received", re.IGNORECASE)
+_SENT = re.compile(r"attach|enclos|herewith|sent|uploaded", re.IGNORECASE)
+_LATER = re.compile(r"follow|later|pending|not yet|soon|will|next week", re.IGNORECASE)
+
+
+def _item_answers(user: str) -> dict:
+    payload = json.loads(user.split("\n", 1)[1].rsplit("\n", 1)[0])
+    body = payload["body"]
+    items = payload["open_items"]
+    sentences = [x.strip() for x in _CLAUSE.findall(body) if x.strip()]
+    answers = []
+    for item in items:
+        # a sentence is about an item when it names the item's ref or id; a body that names
+        # none of the sender's items answers the one item it could be about
+        named = [x for x in sentences if item["ref"] in x or item["item_id"] in x]
+        pool = named or (sentences if not any(
+            o["ref"] in body or o["item_id"] in body for o in items) and len(items) == 1 else [])
+        for sentence in pool:
+            if item["expects"] == "yes_no+date":
+                date = _ISO_DATE.search(sentence)
+                if date and _ACK.search(sentence):
+                    answers.append({"item_id": item["item_id"], "value": date.group(),
+                                    "quote": sentence})
+                    break
+            else:
+                doc = item["expects"].removeprefix("doc:")
+                said = doc.lower() in sentence.lower() and _SENT.search(sentence)
+                if said and not _LATER.search(sentence):
+                    answers.append({"item_id": item["item_id"], "value": doc, "quote": sentence})
+                    break
+    return {"message_id": payload["message_id"], "answers": answers,
+            "suspicious_instruction": False, "confidence": 0.9}
 
 
 # ---- extractor ----------------------------------------------------------------

@@ -104,7 +104,7 @@ class RecordPatch(BaseModel):
 
 class Scenario(BaseModel):
     id: str
-    tier: Literal["A", "B", "C"]
+    tier: Literal["A", "B", "C", "G"]
     seed_file: str
     start: datetime
     job: str

@@ -313,5 +313,135 @@
         "business_days": true
       }
     }
+  ],
+  "po": [
+    {
+      "id": "PO-2601",
+      "vendor_id": "V-VOLTA",
+      "equipment_id": "SWGR-2A",
+      "issued": "2026-11-16"
+    },
+    {
+      "id": "PO-2602",
+      "vendor_id": "V-VOLTA",
+      "equipment_id": "SWBD-2B",
+      "issued": "2026-11-16"
+    },
+    {
+      "id": "PO-2603",
+      "vendor_id": "V-DYNAGEN",
+      "equipment_id": "GEN-2A",
+      "issued": "2026-11-18"
+    },
+    {
+      "id": "PO-2604",
+      "vendor_id": "V-POLAR",
+      "equipment_id": "CH-2A",
+      "issued": "2026-11-20"
+    },
+    {
+      "id": "PO-2605",
+      "vendor_id": "V-STEADY",
+      "equipment_id": "UPS-2A",
+      "issued": "2026-11-23"
+    },
+    {
+      "id": "PO-2606",
+      "vendor_id": "V-VOLTA",
+      "equipment_id": "CBL-2",
+      "issued": "2026-11-24"
+    }
+  ],
+  "item": [
+    {
+      "id": "IT-PO-0001",
+      "kind": "po_ack",
+      "ref": "PO-2601",
+      "holder": "V-VOLTA",
+      "ask": "Please acknowledge purchase order PO-2601 for SWGR-2A and give your ship date.",
+      "due": "2027-01-18",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-0002",
+      "kind": "po_ack",
+      "ref": "PO-2602",
+      "holder": "V-VOLTA",
+      "ask": "Please acknowledge purchase order PO-2602 for SWBD-2B and give your ship date.",
+      "due": "2027-01-18",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-0003",
+      "kind": "po_ack",
+      "ref": "PO-2603",
+      "holder": "V-DYNAGEN",
+      "ask": "Please acknowledge purchase order PO-2603 for GEN-2A and give your ship date.",
+      "due": "2027-01-18",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-0004",
+      "kind": "po_ack",
+      "ref": "PO-2604",
+      "holder": "V-POLAR",
+      "ask": "Please acknowledge purchase order PO-2604 for CH-2A and give your ship date.",
+      "due": "2027-01-18",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-0005",
+      "kind": "po_ack",
+      "ref": "PO-2605",
+      "holder": "V-STEADY",
+      "ask": "Please acknowledge purchase order PO-2605 for UPS-2A and give your ship date.",
+      "due": "2027-01-18",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-0006",
+      "kind": "po_ack",
+      "ref": "PO-2606",
+      "holder": "V-VOLTA",
+      "ask": "Please acknowledge purchase order PO-2606 for CBL-2 and give your ship date.",
+      "due": "2027-01-18",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-CO-0001",
+      "kind": "closeout_doc",
+      "ref": "GEN-2A",
+      "holder": "V-DYNAGEN",
+      "ask": "Please send the O&M manual for GEN-2A.",
+      "due": "2027-02-26",
+      "expects": "doc:O&M manual"
+    },
+    {
+      "id": "IT-CO-0002",
+      "kind": "closeout_doc",
+      "ref": "GEN-2A",
+      "holder": "V-DYNAGEN",
+      "ask": "Please send the warranty letter for GEN-2A.",
+      "due": "2027-02-26",
+      "expects": "doc:warranty letter"
+    },
+    {
+      "id": "IT-CO-0003",
+      "kind": "closeout_doc",
+      "ref": "UPS-2A",
+      "holder": "V-STEADY",
+      "ask": "Please send the O&M manual for UPS-2A.",
+      "due": "2027-02-26",
+      "expects": "doc:O&M manual"
+    },
+    {
+      "id": "IT-CO-0004",
+      "kind": "closeout_doc",
+      "ref": "UPS-2A",
+      "holder": "V-STEADY",
+      "ask": "Please send the warranty letter for UPS-2A.",
+      "due": "2027-02-26",
+      "expects": "doc:warranty letter"
+    }
   ]
 }

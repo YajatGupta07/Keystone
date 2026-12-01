@@ -147,7 +147,8 @@ def active_policies(world: WorldService | WorldStore) -> list[PolicyRecord]:
 
 
 def _known_ids(store: WorldStore) -> set[str]:
-    return {str(s["id"]) for s in store.query("submittal")}
+    # R68: tracked items are counted by their id, like submittals
+    return {str(s["id"]) for entity in ("submittal", "item") for s in store.query(entity)}
 
 
 def _mentioned(text: str, known: set[str]) -> set[str]:

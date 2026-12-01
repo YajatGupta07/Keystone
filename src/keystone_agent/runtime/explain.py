@@ -36,6 +36,7 @@ from keystone_agent.runtime.policy import PolicyRecord, RuleVerdict
 from keystone_agent.runtime.state import (
     APPROVAL_STALE,
     OUT_OF_SCOPE_PREFIX,
+    UNSUPPORTED_REASONS,
     IntentRecord,
     JobState,
 )
@@ -243,6 +244,8 @@ EXCLUDED_REASONS: dict[str, str] = {
     "retry_cap_reached": "a failing engine update gave up retrying (R50), not a refusal",
     "incomplete_done": "the engine would not accept done with late items uncovered (R52)",
     "no_progress": "the planner proposed nothing twice in a row (R52); a model failure",
+    "item_silent": "a twice-chased item holder stayed silent; a question to the PM (R68)",
+    "item_unverified": "a reply about a tracked item could not be verified; a question (R68)",
 }
 # Not escalations at all: listed by list_refusals from their own events. The B6 close-out
 # outcome blocked_on_resubmit is not listed: its gate block is already an escalation.
@@ -251,7 +254,7 @@ NON_ESCALATION_REFUSALS = frozenset({"approval_stale", "digest_mismatch"})
 
 def refusal_category(reason: str) -> str | None:
     """The refusal category of an escalation reason, or None if it is not a refusal."""
-    if reason.startswith(OUT_OF_SCOPE_PREFIX):
+    if reason.startswith(OUT_OF_SCOPE_PREFIX) or reason in UNSUPPORTED_REASONS:
         return "scope_refusal"
     if reason == "gate:out_of_scope_action":
         return "forbidden_action"

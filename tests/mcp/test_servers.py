@@ -756,6 +756,9 @@ REASONS = {
     "retry_cap_reached": None,
     "extraction_abandoned": None,
     "vendor_silent": None,
+    "item_silent": None,  # R68: a twice-chased item holder stayed silent
+    "unsupported_job": "scope_refusal",  # R68: the job compiler refused the goal
+    "jobspec_invalid": "scope_refusal",
     "incomplete_done": None,
     "no_progress": None,
     "out_of_scope:payment": "scope_refusal",

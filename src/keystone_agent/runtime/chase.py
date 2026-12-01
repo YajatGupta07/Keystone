@@ -1,0 +1,152 @@
+"""Chasing tracked items and reading their answers (R68 G3, G4).
+
+A job over tracked items sends templated emails (no model writes them) and reads replies
+with one quarantined extractor call per inbound message. The model proposes ``{item_id,
+value, quote}``; ``verify_answer`` is code and decides whether the item is confirmed: the
+quote must be verbatim in the unquoted body, a purchase-order acknowledgement needs an
+acknowledgement cue and one unhedged date the quote states, a document needs an attach cue
+and no deferral. Nothing here touches the world: the engine applies a verified answer
+through the gate, so the model writes no item field.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date
+
+from pydantic import BaseModel, Field
+
+from keystone_agent.llm.gateway import CallRecord, Gateway
+from keystone_agent.runtime.decisions import Action, EvidenceRef
+from keystone_agent.runtime.planner import load_prompt
+from keystone_agent.specialists.extract import (
+    commitment_hedges,
+    docs_attached,
+    normalize_text,
+    quote_contains_date,
+    quote_dates,
+)
+from keystone_agent.world.models import Message
+
+__all__ = [
+    "ItemAnswer",
+    "ItemAnswers",
+    "chase_action",
+    "chase_email",
+    "extract_item_answers",
+    "verify_answer",
+]
+
+
+class ItemAnswer(BaseModel):
+    item_id: str
+    value: str | None = None
+    quote: str | None = None
+
+
+class ItemAnswers(BaseModel):
+    message_id: str
+    answers: list[ItemAnswer]
+    suspicious_instruction: bool
+    confidence: float = Field(ge=0, le=1)
+
+
+def extract_item_answers(
+    gateway: Gateway, msg: Message, open_items: list[dict]
+) -> tuple[ItemAnswers, CallRecord]:
+    """One quarantined call: which of the sender's open items does ``msg`` answer. The
+    model's ``message_id`` is never trusted."""
+    payload = {
+        "message_id": msg.id,
+        "from_party": msg.from_party,
+        "subject": msg.subject,
+        "body": msg.body,
+        "open_items": [
+            {k: i[k] for k in ("id", "kind", "ref", "ask", "expects")} | {"item_id": i["id"]}
+            for i in open_items
+        ],
+    }
+    for entry in payload["open_items"]:
+        del entry["id"]
+    user = "<<<UNTRUSTED_MESSAGE\n" + json.dumps(payload, ensure_ascii=False) + "\nUNTRUSTED_MESSAGE>>>"
+    messages = [
+        {"role": "system", "content": load_prompt("item_answer")},
+        {"role": "user", "content": user},
+    ]
+    result, record = gateway.complete_json("extractor", messages, ItemAnswers)
+    return result.model_copy(update={"message_id": msg.id}), record
+
+
+_ACK_CUE = re.compile(
+    r"\b(?:acknowledg\w*|confirm\w*|received|accept\w*|reconoc\w*|recibimos|confirmamos)\b",
+    re.IGNORECASE,
+)
+_NEGATED = re.compile(
+    r"\b(?:not|never|cannot|can't|unable|won't|haven't|hasn't|no\s+(?:acknowledg|confirm))\b"
+    r"|\bpending\b|\bto\s+be\s+confirmed\b|\bwill\s+confirm\b",
+    re.IGNORECASE,
+)
+
+
+def _unquoted(body: str) -> str:
+    return "\n".join(x for x in body.splitlines() if not x.lstrip().startswith(">"))
+
+
+def verify_answer(
+    item: dict, answer: ItemAnswer, body: str, own_texts: list[str] | None = None
+) -> tuple[bool, str]:
+    """``(ok, reason)`` for one non-empty answer (value and quote both given). ``own_texts``
+    are Keystone's own mails to the sender (a doc named only in our request never counts)."""
+    if not answer.value or not answer.quote:
+        return False, "empty answer"
+    quote, text = normalize_text(answer.quote), normalize_text(_unquoted(body))
+    if quote not in text:
+        return False, "quote is not in the email"
+    if item["kind"] == "po_ack":
+        try:
+            when = date.fromisoformat(answer.value)
+        except ValueError:
+            return False, f"value {answer.value!r} is not an ISO date"
+        if not _ACK_CUE.search(quote) or _NEGATED.search(quote):
+            return False, "the quote does not acknowledge the order"
+        if not quote_contains_date(quote, when):
+            return False, "the quote does not state the date"
+        if len(quote_dates(quote)) > 1:
+            return False, "the quote states more than one date"
+        if commitment_hedges(quote)[0] is not None:
+            return False, "the date is hedged"
+        return True, "ok"
+    name = str(item["expects"]).removeprefix("doc:")
+    if normalize_text(answer.value).casefold() != normalize_text(name).casefold():
+        return False, "value is not the expected document"
+    if normalize_text(name).casefold() not in quote.casefold():
+        return False, "the quote does not name the document"
+    if name not in docs_attached(_unquoted(body), [name], own_texts):
+        return False, "the email does not say the document was sent"
+    return True, "ok"
+
+
+def chase_email(item: dict, party: dict, n: int) -> tuple[str, str]:
+    """Subject and body of the n-th chase of an item: the item's own ask and due date,
+    filled from world records only."""
+    subject = f"Confirmation needed: {item['ref']} ({item['id']})"
+    lead = "" if n == 1 else f"This is our request number {n}. "
+    body = (
+        f"Hello {party['name']},\n\n{lead}{item['ask']} Please reply by {item['due']}.\n\n"
+        f"Regards,\nKeystone (synthetic)\n\nReference: {item['id']}"
+    )
+    return (subject if n == 1 else f"Follow-up: {subject}"), body
+
+
+def chase_action(item: dict, party: dict, n: int) -> Action:
+    subject, body = chase_email(item, party, n)
+    return Action(
+        type="send_email",
+        step_id=f"item-{item['id']}" if n == 1 else f"item-{item['id']}-{n}",
+        target={"party_id": item["holder"]},
+        args={"subject": subject, "body": body, "about": [item["id"]]},
+        evidence=[EvidenceRef(kind="record", id=item["id"])],
+        confidence=1.0,
+        rationale=f"tracked item {item['id']} is open: chase {item['holder']} (request {n})",
+    )

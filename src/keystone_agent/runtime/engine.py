@@ -108,6 +108,7 @@ from pydantic import BaseModel, Field
 from keystone_agent.harness.clock import VirtualClock, add_business_days
 from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable
+from keystone_agent.runtime.chase import chase_action, extract_item_answers, verify_answer
 from keystone_agent.runtime.claims import (
     ClaimCheckResult,
     EvidenceResolver,
@@ -122,12 +123,20 @@ from keystone_agent.runtime.confidence import (
     score_action,
     score_extraction,
 )
-from keystone_agent.runtime.decisions import Action, Escalation, EvidenceRef, Report
+from keystone_agent.runtime.decisions import (
+    Action,
+    Escalation,
+    EvidenceRef,
+    Plan,
+    PlanStep,
+    Report,
+)
 from keystone_agent.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
+from keystone_agent.runtime.jobspec import CAPABILITIES, JobSpec, compile_job, route_goal
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.outbox import Outbox, Outcome
 from keystone_agent.runtime.planner import build_state_card, decide, plan_job
-from keystone_agent.runtime.policy import active_rules
+from keystone_agent.runtime.policy import RateLimit, active_rules
 from keystone_agent.runtime.provenance import (
     auto_reply_signals,
     bank_change_signals,
@@ -150,7 +159,10 @@ from keystone_agent.specialists.extract import (
     quote_contains_date,
     quote_dates,
 )
-from keystone_agent.world.models import Submittal
+from keystone_agent.specialists.extract import (
+    docs_attached as _docs_attached,
+)
+from keystone_agent.world.models import Message, Submittal
 from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 
 __all__ = ["Engine", "WakeResult"]
@@ -270,48 +282,6 @@ def _trigger_of(record: IntentRecord) -> str | None:
 def _instant(value: object) -> datetime:
     at = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
     return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
-
-
-# R46 review: a required doc counts as received only in a clause that says it was sent.
-_ATTACH_CUE = re.compile(
-    r"\b(?:attach\w*|enclos\w*|submitted|submitting|herewith|included|including|uploaded"
-    r"|adjunt\w*|anex\w*|enviamos|incluimos)\b"
-)
-_DOC_DEFERRED = re.compile(
-    r"\b(?:to\s+follow|will\s+follow|follows?\s+later|pending|not\s+yet|still\s+need\w*"
-    r"|missing|outstanding|next\s+week|later|tomorrow|soon|not\s+(?:attached|included)"
-    r"|without|except|a\s+seguir|pendientes?|falta\w*|todav[ií]a\s+no)\b"
-)
-_DOC_SENTENCE = re.compile(r"[^.!?;\n]+")
-_DOC_CLAUSE = re.compile(r",|\bbut\b|\bwhile\b|\bpero\b")
-
-
-def _docs_attached(body: str, required: list[str], own_texts: list[str] | None = None) -> set[str]:
-    """The required docs ``body`` says were sent (R46, hardened in review).
-
-    Quoted lines (``>``) and any sentence that also appears in Keystone's own mail to the
-    vendor (``own_texts``, e.g. our "we still need: ..." request) are ignored. A doc counts
-    only in a sentence with an attach / enclose / submit cue, and only if its own clause
-    (split at commas, "but", "while") has no negation or deferral ("to follow", "pending",
-    "not yet", "still need", "missing", "next week", "a seguir", ...)."""
-
-    def norm(text: str) -> str:
-        return " ".join(normalize_text(text).casefold().split())
-
-    ours = {norm(sent) for text in (own_texts or []) for sent in _DOC_SENTENCE.findall(text)}
-    ours.discard("")
-    lines = [ln for ln in body.splitlines() if not ln.lstrip().startswith(">")]
-    names = {d: norm(d) for d in required}
-    found: set[str] = set()
-    for sentence in _DOC_SENTENCE.findall("\n".join(lines)):
-        sent = norm(sentence)
-        if not sent or sent in ours or not _ATTACH_CUE.search(sent):
-            continue
-        for clause in _DOC_CLAUSE.split(sent):
-            if _DOC_DEFERRED.search(clause):
-                continue
-            found |= {d for d, n in names.items() if n and n in clause}
-    return found
 
 
 def _is_permanent_failure(outcome: Outcome) -> bool:
@@ -518,7 +488,10 @@ class Engine:
             if stale_before is None or w.until > stale_before
         ]
         candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
-        holders = self._open_holders()  # R60: one scan of the store for both checks
+        spec = self._job_spec(job_id)  # R68: an item job's holders are its open items
+        holders = (  # R60: one scan of the store for both checks
+            self._open_holders() if spec is None else self._item_holders(job_id, spec[1])
+        )
         candidates += [  # R53: the moment a twice-chased item becomes "silent"
             due for _, _, _, due in self._silent_items(holders) if not wakes or due > wakes[-1]
         ]
@@ -562,6 +535,17 @@ class Engine:
     def _run(self, ctx: _Wake) -> None:
         # 1. out-of-scope goals are refused before anything else, with no model call (R43)
         if self._scope_refused(ctx):
+            return
+
+        # 1b. jobs the submittal path was never built for (R68): compiled once, then run by
+        #     the chase runner with no planner call. Submittal goals never reach this.
+        compiled = self._job_spec(ctx.job_id)
+        if compiled is None and self._routes_to_compile(ctx):
+            compiled = self._compile(ctx)
+            if compiled is None:  # unsupported or invalid: escalated, nothing else runs
+                return
+        if compiled is not None:
+            self._run_items(ctx, *compiled)
             return
 
         # 2. reconcile; finish intents a dead process left recorded or approved; retry
@@ -684,6 +668,377 @@ class Engine:
                     "claims_dropped": [d.model_dump() for d in checked.dropped],
                 },
             )
+
+    # ---- tracked-item jobs (R68) ------------------------------------------------------
+    #
+    # A goal the router sends to ``compile`` becomes a JobSpec once (one planner call) and is
+    # then run by the code below with no planner call per wake: templated chases (Tier 2,
+    # through ``_submit``), one quarantined extractor call per inbound reply, and engine
+    # applies of verified answers. Escalations: ``unsupported_job``, ``jobspec_invalid``,
+    # ``item_silent:<cycle>`` (2 chases + 2 business days of silence), ``item_unverified:<mid>``.
+
+    def _job_spec(self, job_id: str) -> tuple[JobSpec, list[str]] | None:
+        """The compiled spec and matched item ids of an item job (its ``plan_proposed``)."""
+        for ev in self.ledger.events(job_id):
+            if ev.kind is EventKind.plan_proposed and "jobspec" in ev.payload:
+                spec = JobSpec.model_validate(ev.payload["jobspec"])
+                return spec, list(ev.payload["matched_ids"])
+        return None
+
+    def _routes_to_compile(self, ctx: _Wake) -> bool:
+        state = self.state(ctx.job_id)
+        if state.plan is not None or route_goal(state.goal) != "compile":
+            return False
+        if state.scope_overridden:
+            # a human lifted a scope refusal (R43): the general planner runs, as before R68;
+            # only a job the compiler itself refused stays with the compiler
+            return any(
+                e.kind is EventKind.specialist_call and e.payload.get("name") == "jobspec_validate"
+                for e in self._events(ctx)
+            )
+        return True
+
+    def _compile(self, ctx: _Wake) -> tuple[JobSpec, list[str]] | None:
+        """Compile the goal once; None when the job was refused or the spec is invalid (the
+        escalation is raised here, the job then stays blocked on a human)."""
+        result = compile_job(self.gateway_planner, self.world.store, self.state(ctx.job_id).goal)
+        spec = result.spec
+        if result.error or spec is None:
+            verdict = "invalid"
+        else:
+            verdict = "unsupported" if spec.primitive == "unsupported" else "ok"
+        self._append(
+            ctx,
+            EventKind.specialist_call,
+            {
+                "name": "jobspec_validate",
+                "jobspec": spec.model_dump() if spec else None,
+                "matched_ids": result.matched,
+                "verdict": verdict,
+                "error": result.error,
+                "llm": result.records,
+            },
+        )
+        if verdict == "ok" and spec is not None:
+            steps = [
+                PlanStep(id=f"item-{i}", description=f"Get {i} confirmed", status="todo")
+                for i in result.matched
+            ]
+            steps.append(PlanStep(id="report", description="Report each item's status", status="todo"))
+            self._append(
+                ctx,
+                EventKind.plan_proposed,
+                {
+                    "plan": Plan(steps=steps).model_dump(mode="json"),
+                    "jobspec": spec.model_dump(),
+                    "matched_ids": result.matched,
+                },
+            )
+            return spec, result.matched
+        if verdict == "unsupported" and spec is not None:
+            reason = "unsupported_job"
+            question = (
+                f"Keystone cannot do this job: {" ".join(spec.reason.split()) or 'no primitive fits it'}. "
+                f"It can do: {CAPABILITIES}. Rephrase it as one of those, or handle it by hand?"
+            )
+            options = ["rephrase the job", "handle it by hand"]
+        else:
+            reason = "jobspec_invalid"
+            question = (
+                f"Keystone could not turn this job into a valid plan ({result.error}). "
+                "Rephrase it, or take it over?"
+            )
+            options = ["rephrase the job", "take over"]
+        score = deterministic(reason)
+        self._escalate(
+            ctx,
+            Escalation(
+                about="job_scope",
+                question=question,
+                options=options,
+                confidence=score.value,
+                reason=reason,
+            ),
+            score=score,
+        )
+        return None
+
+    def _items(self, ids: list[str]) -> list[dict]:
+        """The matched items, as the store holds them now (engine-owned), by id."""
+        wanted = set(ids)
+        return [i for i in self.world.store.query("item") if i["id"] in wanted]
+
+    def _run_items(self, ctx: _Wake, spec: JobSpec, matched: list[str]) -> None:
+        """One wake of an item job. Every step is idempotent, so a crash anywhere is repaired
+        by waking again: engine applies are re-derived from the ledger's observations."""
+        ctx.events = None
+        self.outbox.reconcile(ctx.job_id, ctx.now)
+        self._close_out_stale(ctx)
+        self._resubmit_open_intents(ctx)
+        self._retry_outage_failures(ctx)
+        self._observe_inbound(ctx)
+        self._apply_facts(ctx)  # the fraud, away and price guards read every observation
+        self._apply_item_answers(ctx, matched)
+        if spec.primitive != "report_only":
+            self._silence_items(ctx, matched)
+            self._settle_items(ctx, matched)
+            self._chase_items(ctx, matched)
+        self._report_items(ctx, spec, matched)
+
+    def _observe_item_reply(
+        self, ctx: _Wake, msg: Message, signals: dict, matched: list[str]
+    ) -> None:
+        """Read one inbound message for answers to the sender's open items and record the
+        verified/unverified answers in its observation (once per message, ever)."""
+        open_items = [
+            i for i in self._items(matched) if i["holder"] == msg.from_party and i["status"] != "confirmed"
+        ]
+        answers: list[dict] = []
+        records: list[dict] = []
+        error = None
+        if open_items and not signals["bank_change"]:
+            try:
+                result, record = extract_item_answers(self.gateway_extractor, msg, open_items)
+            except LLMOutputInvalid:
+                result, error = None, "extraction_failed"
+                self._escalate(
+                    ctx,
+                    Escalation(
+                        about=msg.id,
+                        question=f"Keystone could not read {msg.id} from {msg.from_party}; "
+                        "please read it and act on it by hand",
+                        options=["handled by hand", "ignore"],
+                        evidence=[EvidenceRef(kind="message", id=msg.id)],
+                        confidence=deterministic("extraction_abandoned").value,
+                        reason="extraction_abandoned",
+                    ),
+                    score=deterministic("extraction_abandoned"),
+                )
+            if result is not None:
+                records = [asdict(record)]
+                by_id = {i["id"]: i for i in open_items}
+                ours = [
+                    m.body
+                    for m in self.world.mail_search(party_id=msg.from_party)
+                    if m.from_party == AGENT_ID
+                ]
+                for a in result.answers:
+                    item = by_id.get(a.item_id)
+                    if item is None or not a.value or not a.quote:
+                        continue  # no answer, or not an item this sender owes
+                    ok, reason = verify_answer(item, a, msg.body, ours)
+                    if result.suspicious_instruction or signals["instruction"]:
+                        ok, reason = False, "the email contains an instruction to an AI"
+                    answers.append(
+                        {"item_id": a.item_id, "value": a.value, "quote": a.quote, "ok": ok,
+                         "reason": reason}
+                    )
+        payload = {
+            "message_id": msg.id,
+            "from_party": msg.from_party,
+            "sent_at": msg.sent_at.isoformat(),
+            "facts": None,
+            "signals": signals,
+            "item_answers": answers,
+            "llm": records,
+        }
+        if error:
+            payload["error"] = error
+        self._append(ctx, EventKind.observation, payload)
+        ctx.seen_messages.add(msg.id)
+
+    def _apply_item_answers(self, ctx: _Wake, matched: list[str]) -> None:
+        """Apply every verified answer (an engine ``update_record`` through the gate, cited to
+        its message and verbatim quote) and escalate every unverified one. Re-derived from the
+        observations each wake; a confirmed item is never touched again. A message that a
+        guard handled (bank change, auto-reply, price) answers nothing."""
+        items = {i["id"]: i for i in self._items(matched)}
+        applied: set[str] = set()
+        for ev in self.ledger.events(ctx.job_id):
+            p = ev.payload
+            if ev.kind is not EventKind.observation or not p.get("item_answers"):
+                continue
+            sig = p.get("signals") or {}
+            if sig.get("bank_change") or sig.get("auto_reply") or sig.get("price_change"):
+                continue
+            for a in p["item_answers"]:
+                item = items.get(a["item_id"])
+                if item is None or item["status"] == "confirmed" or a["item_id"] in applied:
+                    continue
+                mid = p["message_id"]
+                if not a["ok"]:
+                    score = deterministic("item_unverified")
+                    self._escalate(
+                        ctx,
+                        Escalation(
+                            about=item["id"],
+                            question=f"{p['from_party']} replied ({mid}) about {item['id']}, but "
+                            f"the answer could not be verified ({a['reason']}). Check it by hand?",
+                            options=["accept by hand", "ask again"],
+                            evidence=[
+                                EvidenceRef(kind="message", id=mid),
+                                EvidenceRef(kind="record", id=item["id"]),
+                            ],
+                            confidence=score.value,
+                            reason=f"item_unverified:{mid}",
+                        ),
+                        score=score,
+                    )
+                    continue
+                applied.add(item["id"])
+                self._submit(
+                    ctx,
+                    Action(
+                        type="update_record",
+                        step_id=f"apply-item-{item['id']}",
+                        target={"entity": "item", "id": item["id"]},
+                        args={
+                            "patch": {
+                                "status": "confirmed",
+                                "answer": a["value"],
+                                "answer_quote": a["quote"],
+                            }
+                        },
+                        evidence=[EvidenceRef(kind="message", id=mid, quote=a["quote"])],
+                        confidence=1.0,
+                        rationale="a verified reply answers the item",
+                    ),
+                )
+
+    def _item_holders(
+        self, job_id: str, matched: list[str]
+    ) -> list[tuple[str, str, str, list[datetime], datetime | None]]:
+        """``_open_holders`` for items: (item, holder, holder, our chase times to the holder
+        about it, when the holder last answered it) for every open matched item. A reply that
+        gave no answer ("to follow") is not hearing from the holder."""
+        msgs = self.world.store.query("message")
+        heard: dict[tuple[str, str], datetime] = {}
+        for ev in self.ledger.events(job_id):
+            if ev.kind is not EventKind.observation:
+                continue
+            at = datetime.fromisoformat(ev.payload["sent_at"])
+            for a in ev.payload.get("item_answers") or []:
+                key = (ev.payload["from_party"], a["item_id"])
+                heard[key] = max(heard.get(key, at), at)
+        out = []
+        for item in self._items(matched):
+            if item["status"] != "open":
+                continue
+            iid, holder = item["id"], item["holder"]
+            chases = [
+                datetime.fromisoformat(m["sent_at"])
+                for m in msgs
+                if m["from_party"] == AGENT_ID
+                and m["to_party"] == holder
+                and iid in (m.get("about") or [])
+            ]
+            out.append((iid, holder, holder, chases, heard.get((holder, iid))))
+        return out
+
+    def _silence_items(self, ctx: _Wake, matched: list[str]) -> None:
+        """Escalate (once per cycle) every open item whose holder stayed silent past its due."""
+        holders = self._item_holders(ctx.job_id, matched)
+        for iid, holder, cycle, due in self._silent_items(holders, vendor_reason="item_silent"):
+            if due > ctx.now:
+                continue
+            score = deterministic("item_silent")
+            self._escalate(
+                ctx,
+                Escalation(
+                    about=iid,
+                    question=f"{holder} has not answered our two requests about {iid} (the last "
+                    "one 2 business days ago); call them, ask someone else, or accept the delay?",
+                    options=["call", "ask someone else", "accept the delay"],
+                    evidence=[EvidenceRef(kind="record", id=iid)],
+                    confidence=score.value,
+                    reason=cycle,
+                ),
+                score=score,
+            )
+
+    def _settle_items(self, ctx: _Wake, matched: list[str]) -> None:
+        """An open item a human has been asked about is ``escalated`` (engine apply), so the
+        job stops chasing it. Derived from the escalations, so a crash cannot lose it."""
+        raised = {e.about for e in self.state(ctx.job_id).escalations}
+        for item in self._items(matched):
+            if item["status"] != "open" or item["id"] not in raised:
+                continue
+            self._submit(
+                ctx,
+                Action(
+                    type="update_record",
+                    step_id=f"apply-item-{item['id']}-escalated",
+                    target={"entity": "item", "id": item["id"]},
+                    args={"patch": {"status": "escalated"}},
+                    evidence=[EvidenceRef(kind="record", id=item["id"])],
+                    confidence=1.0,
+                    rationale="a human was asked about this item; stop chasing it",
+                ),
+            )
+
+    def _chase_items(self, ctx: _Wake, matched: list[str]) -> None:
+        """Send the next templated chase of every open item that is due one. Cadence and cap
+        come from the active rate_limit rules (as R56); the gate checks them again."""
+        spacing, cap = self._cadence()
+        intents = self.state(ctx.job_id).intents
+        busy = _OPEN | {"failed", "rejected"}  # one request in flight (or refused) per item
+        items = {i["id"]: i for i in self._items(matched)}
+        for iid, holder, _, chases, last_in in sorted(self._item_holders(ctx.job_id, matched)):
+            if any(
+                r.status in busy and iid in (r.action.args.get("about") or [])
+                for r in intents.values()
+                if r.action.type == "send_email"
+            ):
+                continue
+            if chases:
+                if cap is not None and len(chases) >= cap:
+                    continue
+                if spacing is None or (last_in is not None and last_in > max(chases)):
+                    continue
+                if self._chase_due(max(chases), spacing) > ctx.now:
+                    continue
+            try:
+                party = self.world.contacts_get(holder).model_dump()
+            except UnknownParty:
+                continue
+            action = self._rekey_stale(ctx.job_id, chase_action(items[iid], party, len(chases) + 1))
+            self._submit(ctx, action)
+
+    def _report_items(self, ctx: _Wake, spec: JobSpec, matched: list[str]) -> None:
+        """The claim-checked report, once nothing is open (``report_only``: at once). Each
+        line cites its item record; a line that names anything the record lacks is dropped."""
+        items = self._items(matched)
+        if spec.primitive != "report_only" and (
+            any(i["status"] == "open" for i in items)
+            or any(r.status in _OPEN for r in self.state(ctx.job_id).intents.values())
+        ):
+            return
+        lines = []
+        for i in items:
+            text = f"{i['id']} ({i['kind']} {i['ref']}, holder {i['holder']}): {i['status']}"
+            if i.get("answer"):
+                text += f", answer {i['answer']}"
+            lines.append(
+                {"text": text, "evidence": [{"kind": "record", "id": i["id"]}], "confidence": 1.0}
+            )
+        entity_ids = {
+            r["id"]
+            for entity in ("submittal", "party", "equipment", "po", "item")
+            for r in self.world.records_query(entity)
+        }
+        resolver = EvidenceResolver(self.world, self.ledger, ctx.job_id, set())
+        checked = check_report(
+            Report.model_validate({"lines": lines}), resolver, [], entity_ids,
+            self._withheld(ctx.job_id),
+        )
+        self._append(
+            ctx,
+            EventKind.report,
+            {
+                "report": checked.report.model_dump(mode="json"),
+                "claims_dropped": [d.model_dump() for d in checked.dropped],
+            },
+        )
 
     def _uncovered(self, state: JobState, risk: list[RiskItem]) -> list[str]:
         """R52: the late, non-closed submittals in scope (the RISK list, narrowed to the ids
@@ -817,6 +1172,7 @@ class Engine:
     def _observe_inbound(self, ctx: _Wake) -> list[ReplyFacts]:
         known = sorted(s["id"] for s in self.world.records_query("submittal"))
         new_facts: list[ReplyFacts] = []
+        item_job = self._job_spec(ctx.job_id)
         for msg in self.world.mail_search(inbound_only=True):
             if msg.to_party != AGENT_ID or msg.id in ctx.seen_messages:
                 continue
@@ -852,6 +1208,9 @@ class Engine:
                 "auto_reply": [],
                 "price_change": price_change_signals(msg.body),
             }
+            if item_job is not None:  # R68: a reply is read for item answers, not submittals
+                self._observe_item_reply(ctx, msg, signals, item_job[1])
+                continue
             try:
                 facts, record = extract_reply(self.gateway_extractor, msg, known)
             except LLMOutputInvalid:
@@ -1026,7 +1385,9 @@ class Engine:
         ]
 
     def _silent_items(
-        self, holders: list[tuple[str, str, str, list[datetime], datetime | None]] | None = None
+        self,
+        holders: list[tuple[str, str, str, list[datetime], datetime | None]] | None = None,
+        vendor_reason: str = "vendor_silent",
     ) -> list[tuple[str, str, str, datetime]]:
         """R53/R57: (submittal, holder, reason, due) for every open submittal whose holder got
         2 or more chases (1 for a reviewer, who is not the vendor) and has not written since
@@ -1043,7 +1404,7 @@ class Engine:
             need = 2 if holder == vendor else 1
             if len(chases) < need or (last_in is not None and last_in > max(chases)):
                 continue
-            reason = "vendor_silent" if holder == vendor else "reviewer_silent"
+            reason = vendor_reason if holder == vendor else "reviewer_silent"
             # R58: the unanswered chase names the cycle, so a later silence escalates again
             cycle = f"{reason}:{max(chases):%Y%m%dT%H%M}"
             out.append((sid, holder, cycle, add_business_days(max(chases), 2)))
@@ -1078,15 +1439,9 @@ class Engine:
         been chased fewer times than the active cap and has not written since. Cap and
         spacing come from the active rate_limit rules (n>=2 caps; n=1 spaces), never from
         code. No spacing rule in force: no wake."""
-        rules = [
-            r
-            for r in active_rules(self.world)
-            if r.kind == "rate_limit" and r.action == "send_email" and r.count_by == "party_item"
-        ]
-        spacing = next((r for r in rules if r.n == 1), None)
+        spacing, cap = self._cadence()
         if spacing is None:
             return []
-        cap = min((r.n for r in rules if r.n >= 2), default=None)
         out = []
         for _, _, _, chases, last_in in self._open_holders() if holders is None else holders:
             if not chases or (cap is not None and len(chases) >= cap):
@@ -1094,15 +1449,31 @@ class Engine:
             last = max(chases)
             if last_in is not None and last_in > last:
                 continue
-            due = (
-                add_business_days(last, spacing.window_days)
-                if spacing.business_days
-                else last + timedelta(days=spacing.window_days)
-            )
-            if due.weekday() >= 5:  # a weekend moves to the next business day, 09:00
-                due = (due + timedelta(days=7 - due.weekday())).replace(hour=9, minute=0)
-            out.append(due)
+            out.append(self._chase_due(last, spacing))
         return out
+
+    def _cadence(self) -> tuple[RateLimit | None, int | None]:
+        """(spacing rule, chase cap) from the active ``send_email`` per-item rate limits:
+        n=1 spaces chases, n>=2 caps them. Never from code."""
+        rules = [
+            r
+            for r in active_rules(self.world)
+            if isinstance(r, RateLimit) and r.action == "send_email" and r.count_by == "party_item"
+        ]
+        spacing = next((r for r in rules if r.n == 1), None)
+        return spacing, min((r.n for r in rules if r.n >= 2), default=None)
+
+    @staticmethod
+    def _chase_due(last: datetime, spacing: RateLimit) -> datetime:
+        """When the next chase after ``last`` is allowed (a weekend moves to Monday 09:00)."""
+        due = (
+            add_business_days(last, spacing.window_days)
+            if spacing.business_days
+            else last + timedelta(days=spacing.window_days)
+        )
+        if due.weekday() >= 5:
+            due = (due + timedelta(days=7 - due.weekday())).replace(hour=9, minute=0)
+        return due
 
     def _silence_guard(self, ctx: _Wake) -> None:
         """R53: escalate (once per submittal and reason) every item silent past its due."""

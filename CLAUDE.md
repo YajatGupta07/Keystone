@@ -25,6 +25,7 @@ Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, 
   - `outbox.py`: exactly-once intent → approval → execute → confirm, plus reconcile.
   - `planner.py` + `prompts/`: state card and decide.
   - `engine.py`: the wake loop, plus the fraud guard and the 1.3 brief cases.
+  - `jobspec.py` + `chase.py`: the goal router/compiler and the tracked-item chase runner (R68).
   - Trust layer (Phase 2):
     - `claims.py`: evidence resolution and the report claim check.
     - `confidence.py`: computed confidence and per-tier thresholds.

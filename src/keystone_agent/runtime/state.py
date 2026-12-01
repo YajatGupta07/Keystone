@@ -33,7 +33,8 @@ Payload conventions ``fold`` relies on (other kinds are ignored):
 - ``engine_note``        ``{scope_override: {by, note}}``: a human lifted the scope refusal
   (``Engine.override_scope``); it clears ``refused`` and sets ``scope_overridden``.
 
-An escalation whose reason starts with ``out_of_scope:`` sets ``refused`` (ruling R43): the
+An escalation whose reason starts with ``out_of_scope:`` (or is ``unsupported_job`` or
+``jobspec_invalid``, ruling R68) sets ``refused`` (ruling R43): the
 job was refused by the scope check and stays blocked on a human until a human overrides
 it. After an override, no later ``out_of_scope:`` escalation refuses the job again.
 
@@ -54,6 +55,8 @@ from keystone_agent.runtime.decisions import Action, Escalation, Plan, Report, W
 from keystone_agent.runtime.ledger import EventKind, LedgerEvent
 
 OUT_OF_SCOPE_PREFIX = "out_of_scope:"
+# R68: a goal the job compiler cannot turn into a plan is refused like an out-of-scope one
+UNSUPPORTED_REASONS = frozenset({"unsupported_job", "jobspec_invalid"})
 
 IntentStatus = Literal[
     "recorded",
@@ -170,7 +173,8 @@ def fold(events: list[LedgerEvent]) -> JobState:
             state.escalations.append(esc)
             if esc.reason == "llm_output_invalid":
                 last_invalid_esc = idx
-            if esc.reason.startswith(OUT_OF_SCOPE_PREFIX) and not state.scope_overridden:
+            refusal = esc.reason.startswith(OUT_OF_SCOPE_PREFIX) or esc.reason in UNSUPPORTED_REASONS
+            if refusal and not state.scope_overridden:
                 state.refused = True
         elif kind is EventKind.engine_note:
             if "scope_override" in p:  # a human lifted the scope refusal (R43 review)

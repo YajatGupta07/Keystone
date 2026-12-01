@@ -77,6 +77,44 @@ class Submittal(BaseModel):
         return self
 
 
+class Po(BaseModel):
+    """A purchase order issued to a vendor for one piece of equipment (R68)."""
+
+    id: str
+    vendor_id: str
+    equipment_id: str
+    issued: date
+
+
+class TrackedItem(BaseModel):
+    """R68 G1: one thing a job must get a party to confirm (a PO acknowledgement, a closeout
+    document). Engine-owned: only a verified reply, applied by the engine, sets ``status``,
+    ``answer`` and ``answer_quote``; the LLM writes none of it."""
+
+    id: str
+    kind: Literal["po_ack", "closeout_doc"]
+    ref: str  # the PO id or the equipment id the item is about
+    holder: str  # the party who owes the answer
+    ask: str
+    due: date
+    expects: str  # "yes_no+date" (po_ack) or "doc:<name>" (closeout_doc)
+    status: Literal["open", "confirmed", "escalated"] = "open"
+    answer: str | None = None
+    answer_quote: str | None = None
+    history: list[dict] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _expects_matches_kind(self) -> TrackedItem:
+        ok = (
+            self.expects == "yes_no+date"
+            if self.kind == "po_ack"
+            else self.expects.startswith("doc:") and len(self.expects) > 4
+        )
+        if not ok:
+            raise ValueError(f"item {self.id}: expects {self.expects!r} does not fit {self.kind}")
+        return self
+
+
 class Activity(BaseModel):
     id: str
     name: str
