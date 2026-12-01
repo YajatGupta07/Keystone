@@ -613,14 +613,36 @@ class Explainer:
                 f"{id_} changed since the decision cited it: its text shows the current "
                 "values, not what the model saw"
             )
-        for e in self.ledger.events(out.job_id) if out.job_id else []:
+        events = self.ledger.events(out.job_id) if out.job_id else []
+        for e in events:
             if e.kind is EventKind.plan_proposed and e.payload.get("routed_by"):
                 out.notes.append(
                     f"job routed by {e.payload['routed_by']} to playbook {e.payload.get('playbook')}"
                 )
+                if (e.payload.get("jobspec") or {}).get("steps") is not None:  # R72d: a composed plan
+                    out.notes.append(self._compose_note(e, events))
         if any(v.withheld for v in views):
             out.notes.append("content withheld (fraud guard): message text is not shown")
         return out
+
+    @staticmethod
+    def _compose_note(plan: LedgerEvent, events: list[LedgerEvent]) -> str:
+        """Which composition, who chose it, what the validator said and what the human decided."""
+        steps = ", ".join(s["specialist"] for s in plan.payload["jobspec"]["steps"])
+        by = "a learned playbook (matched by rule, approved earlier)" if plan.payload["routed_by"] == "rule"             else "the model, then checked by code"
+        check = next((e.payload for e in events if e.kind is EventKind.specialist_call
+                      and e.payload.get("name") == "jobspec_validate"), {})
+        verdict = check.get("verdict", "unknown") + (f" ({check['error']})" if check.get("error") else "")
+        if plan.payload["routed_by"] == "rule":
+            approval = "no new approval (the plan was approved when it was learned)"
+        else:
+            asked = next((e for e in events if e.kind is EventKind.plan_approval_requested), None)
+            granted = [e for e in events if e.kind is EventKind.approval_granted]
+            denied = [e for e in events if e.kind is EventKind.approval_denied]
+            approval = ("rejected: " + str(denied[-1].payload.get("note", "")) if denied
+                        else f"granted by {granted[0].payload.get('by')}" if granted and asked
+                        else "awaiting a human" if asked else "not asked yet")
+        return f"composed plan [{steps}] chosen by {by}; validator: {verdict}; plan approval: {approval}"
 
     def _explain(self, ref: str, job_id: str | None = None) -> Explanation:
         ref = ref.strip()

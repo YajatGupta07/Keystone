@@ -33,6 +33,8 @@ from keystone_agent.llm.cassette import Cassette
 from keystone_agent.llm.gateway import Gateway, make_provider
 from keystone_agent.runtime.explain import Explainer, policy_records
 from keystone_agent.runtime.gate import TIER_BY_ACTION
+from keystone_agent.runtime.ledger import EventKind
+from keystone_agent.runtime.playbooks import default_playbooks
 from keystone_agent.runtime.policy import PolicyRecord, RateLimit, RequireBefore
 from keystone_agent.runtime.state import IntentRecord
 from keystone_agent.world.service import WorldService
@@ -236,13 +238,45 @@ class Host:
         return view
 
     def approvals(self, job_id: str | None = None) -> list[dict]:
-        """The Tier-2 actions awaiting a human decision."""
-        state = self.sim.engine.state(self._job(job_id))
+        """The Tier-2 actions awaiting a human decision (a composed plan shows its text)."""
+        job = self._job(job_id)
+        state = self.sim.engine.state(job)
+        plans = {
+            e.payload["key"]: e.payload["plan"]
+            for e in self.sim.ledger.events(job)
+            if e.kind is EventKind.plan_approval_requested
+        }
         return [
-            self._approval_view(i)
+            {**self._approval_view(i), **({"plan": plans[i.key]} if i.key in plans else {})}
             for i in state.intents.values()
             if i.status == "awaiting_approval" and i.approval_id
         ]
+
+    # ---- playbooks and composed plans (R72d) ---------------------------------------------
+
+    def list_playbooks(self) -> list[dict]:
+        """Builtin and learned playbooks: id, title, route, status and steps."""
+        pbs = self.sim.engine.playbooks() if self._sim is not None else default_playbooks()
+        return [
+            {"id": p.id, "title": p.title, "route": p.route, "status": p.status,
+             "steps": [s.model_dump(exclude_defaults=True) for s in p.steps]}
+            for p in pbs.values()
+        ]
+
+    def _plan_approval(self, job_id: str | None) -> str:
+        job = self._job(job_id)
+        for i in self.sim.engine.state(job).intents.values():
+            if i.action.type == "approve_plan" and i.status == "awaiting_approval" and i.approval_id:
+                return i.approval_id
+        raise ValueError(f"job {job} has no composed plan awaiting approval")
+
+    def approve_plan(self, job_id: str | None = None) -> dict:
+        """Approve the job's composed plan (the approve_plan approval); its steps then run."""
+        return self.approve(self._plan_approval(job_id))
+
+    def reject_plan(self, job_id: str | None, note: str) -> dict:
+        """Reject the job's composed plan: no step runs and the job ends with the note."""
+        return self.reject(self._plan_approval(job_id), note)
 
     def _intent(self, approval_id: str) -> IntentRecord:
         state = self.sim.engine.state(self._job(None))

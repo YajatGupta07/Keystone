@@ -33,6 +33,9 @@ KEYSTONE_TOOLS = {
     "sim_inject",
     "explain",
     "list_refusals",
+    "list_playbooks",
+    "approve_plan",
+    "reject_plan",
     "list_policies",
     "set_policy",
     "confirm_policy",
@@ -759,6 +762,7 @@ REASONS = {
     "item_silent": None,  # R68: a twice-chased item holder stayed silent
     "unsupported_job": "scope_refusal",  # R68: the job compiler refused the goal
     "jobspec_invalid": "scope_refusal",
+    "plan_rejected": "scope_refusal",  # R72d: the PM rejected a composed plan
     "incomplete_done": None,
     "no_progress": None,
     "out_of_scope:payment": "scope_refusal",
@@ -832,3 +836,34 @@ def test_every_engine_reason_literal_is_classified():
         EXCLUDED_REASONS
     )
     assert all(refusal_category(r) is None for r in EXCLUDED_REASONS)
+
+
+@pytest.mark.anyio
+async def test_compose_plan_approve_flow_playbooks_and_explain(host):
+    async with Client(build_keystone_server(host)) as c:
+        before = {p["id"] for p in (await call(c, "list_playbooks"))["playbooks"]}
+        assert {"submittal_chase", "procure_package"} <= before
+        await call(c, "sim_load_scenario", {"scenario_id": "P-compose-unseen"})
+        job_id = (await call(c, "start_job"))["job_id"]
+        (a,) = (await call(c, "list_approvals"))["approvals"]
+        assert a["type"] == "approve_plan" and "1. compare_bids" in a["plan"]
+        await call(c, "approve_plan", {"job_id": job_id})
+        assert (await call(c, "sim_advance", {"until_quiet": True}))["done"]
+        learned = [p for p in (await call(c, "list_playbooks"))["playbooks"] if p["status"] == "learned"]
+        assert [p["route"] for p in learned] == ["compose"] and learned[0]["steps"][0]["specialist"] == "compare_bids"
+        note = (await call(c, "explain", {"ref": a["approval_id"]}))["notes"]
+        assert any("composed plan [compare_bids, spec_check, report]" in n and "granted by human" in n for n in note)
+
+
+@pytest.mark.anyio
+async def test_compose_plan_reject_flow(host):
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "P-compose-unseen"})
+        job_id = (await call(c, "start_job"))["job_id"]
+        await call(c, "reject_plan", {"job_id": job_id, "note": "not that package"})
+        await call(c, "sim_advance", {"until_quiet": True})
+        status = await call(c, "job_status")
+        assert status["status"] == "blocked_on_human" and not status["report_ready"]
+        assert status["escalations"][0]["reason"] == "plan_rejected"
+        bad = await c.call_tool("approve_plan", {"job_id": job_id})
+        assert bad.is_error

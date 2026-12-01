@@ -75,6 +75,19 @@ class Approval(BaseModel):
     subject: str | None = None
     body: str | None = None
     about: list[str] = Field(default_factory=list)
+    plan: str | None = None  # a composed plan's numbered steps, tiers and matched records (R72d)
+
+
+class Playbook(BaseModel):
+    id: str
+    title: str
+    route: str
+    status: str
+    steps: list[dict]
+
+
+class PlaybookList(BaseModel):
+    playbooks: list[Playbook]
 
 
 class ApprovalList(BaseModel):
@@ -213,6 +226,24 @@ def build_keystone_server(host: Host) -> MCPServer:
         """Reject one awaiting Tier-2 action with a note; it is never executed and
         Keystone reconsiders at the next sim_advance."""
         return ApprovalResult(**tool_call(lambda: host.reject(approval_id, note)))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def list_playbooks() -> PlaybookList:
+        """Every playbook Keystone knows: builtin ones and ones it learned from a composed
+        plan a human approved. Each has id, title, route, status (builtin or learned) and steps."""
+        return PlaybookList(playbooks=[Playbook(**p) for p in tool_call(host.list_playbooks)])
+
+    @mcp.tool()
+    async def approve_plan(job_id: str | None = None) -> ApprovalResult:
+        """Approve the composed plan of an unseen job (see list_approvals for its text).
+        Nothing runs before this; any email a step later proposes still needs its own
+        approval. On done the plan is saved as a learned playbook."""
+        return ApprovalResult(**tool_call(lambda: host.approve_plan(job_id)))
+
+    @mcp.tool()
+    async def reject_plan(job_id: str | None, note: str) -> ApprovalResult:
+        """Reject the composed plan with a note: no step runs and the job ends."""
+        return ApprovalResult(**tool_call(lambda: host.reject_plan(job_id, note)))
 
     @mcp.tool()
     async def override_scope(job_id: str, note: str) -> ScopeOverride:
