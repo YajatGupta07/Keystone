@@ -477,7 +477,7 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 if facts.get("promised_date"):
                     rows = [(a, date_s(b) if a == "promised date" else str(b).replace("_", " ")) for a, b in rows]
                 answers = [
-                    (f"Quote received and read by code (every figure checked against its own text): stored as {a.get('value')}"
+                    (f"Quote received and read by code (line items, total and ratings matched to its own text; no unexplained amounts): stored as {a.get('value')}"
                      if a.get("ok") and p.get("quote_doc") else
                      f"Could not read this as a quote: {a.get('reason')}" if a.get("quote_unreadable") else
                      f"Answer found: ships on {date_s(a.get('value'))} (quote checked word for word)"

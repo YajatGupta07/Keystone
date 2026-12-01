@@ -6,10 +6,11 @@ every number comes from seed documents through the verified quote parser.
 from __future__ import annotations
 
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from pydantic import BaseModel, Field
 
+from keystone_agent.harness.clock import add_business_days
 from keystone_agent.runtime.decisions import Action, EvidenceRef
 from keystone_agent.specialists.procure import BidRow, Check, QuoteParse, parse_quote, spec_check
 
@@ -23,6 +24,7 @@ __all__ = [
     "reconcile",
     "resolve_package",
     "rfq_action",
+    "rfq_due",
 ]
 
 ORDER_SUBJECT = "Purchase order for {package}"
@@ -54,18 +56,29 @@ def quotes_due(spec: dict) -> date:
     return date.fromisoformat(str(spec["need_by"])) - timedelta(days=21)
 
 
+def rfq_due(spec: dict, now: datetime) -> tuple[date | None, bool]:
+    """``(reply-by date, moved)`` for a request sent ``now``: the default (``quotes_due``) if it
+    is more than 2 business days away, else 5 business days from now. ``None``: even that is
+    past the need-by date, so there is no time to ask (R75 review)."""
+    base = quotes_due(spec)
+    if base > add_business_days(now, 2).date():
+        return base, False
+    due = add_business_days(now, 5).date()
+    return (None if due > date.fromisoformat(str(spec["need_by"])) else due), True
+
+
 def quote_item_id(vendor_id: str, package_id: str) -> str:
     return f"IT-RFQ-{vendor_id}-{package_id}"
 
 
-def rfq_action(package: dict, spec: dict, party: dict) -> Action:
+def rfq_action(package: dict, spec: dict, party: dict, due: date) -> Action:
     """The Tier-2 request-for-quotation email, filled only from records. It names the tracked
     item it opens (written once the email is sent), so it counts as request 1 of its chase."""
     item = quote_item_id(party["id"], package["id"])
     body = RFQ_TEMPLATE.format(
         name=party["name"], title=package["title"], package=package["id"], spec=spec["id"],
         voltage=spec["voltage"], min_ka=spec["min_ka"], max_weeks=spec["max_weeks"],
-        need_by=spec["need_by"], due=quotes_due(spec), item=item,
+        need_by=spec["need_by"], due=due, item=item,
     )
     return Action(
         type="send_email",
@@ -105,12 +118,15 @@ def resolve_package(goal: str, store) -> str | None:
         p["id"] for p in packages
         if re.search(rf"(?<![\w-]){re.escape(p['id'])}(?![\w-])", goal, re.IGNORECASE)
     ]
-    if named:
-        return named[0] if len(named) == 1 else None
+    said = _words(goal)
+    others = {p["id"] for p in packages if _words(p["equipment_class"]) <= said}
+    if named:  # R75 review: a second package named by its class makes the goal ambiguous
+        return named[0] if len(named) == 1 and not others - set(named) else None
     if re.search(r"(?<![\w-])PKG-\w", goal, re.IGNORECASE):
         return None  # names a package that does not exist
-    said = _words(goal)
     hits = [p for p in packages if _words(p["equipment_class"]) <= said]
+    if len({p["equipment_class"] for p in hits}) > 1:
+        return None  # two kinds of equipment in one goal: the PM must say which
     if len(hits) > 1:
         top = max(len(_words(p["title"]) & said) for p in hits)
         hits = [p for p in hits if len(_words(p["title"]) & said) == top]

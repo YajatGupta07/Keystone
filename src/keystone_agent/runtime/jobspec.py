@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from keystone_agent.llm.gateway import CallRecord, Gateway, LLMOutputInvalid
 from keystone_agent.runtime.planner import _flat, load_prompt
-from keystone_agent.runtime.playbooks import Playbook, default_playbooks
+from keystone_agent.runtime.playbooks import Playbook, _describing, content_words, default_playbooks
 from keystone_agent.world.store import WorldStore
 
 __all__ = [
@@ -115,6 +115,18 @@ def _hints(goal: str, store: WorldStore) -> dict[str, str] | None:
     return {k: next(iter(v)) for k, v in found.items() if v}
 
 
+def _extra_words(goal: str, pb: Playbook, params: dict[str, str], store: WorldStore) -> list[str]:
+    """Content words of the goal that the learned playbook does not account for: its own verbs
+    and nouns and the words describing the records its params resolved to (plain inflections
+    allowed). Any such word is extra work the playbook never approved ("... and buy the cheapest
+    one"), so the goal compiles instead (R75 review)."""
+    known = {*pb.verbs, *pb.nouns}
+    for key, value in params.items():
+        known |= _describing(store, key, value)
+    return [w for w in content_words(goal)
+            if not any(re.fullmatch(rf"{re.escape(k)}(?:es|ed|ing|s|e)?", w) for k in known)]
+
+
 def fill_params(pb: Playbook, goal: str, store: WorldStore) -> dict[str, str] | None:
     """The values a new goal gives a learned playbook's params, from code: a package by
     ``resolve_package``, a holder or ref by the one id of that field the goal names. None when
@@ -167,7 +179,8 @@ def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> R
         params = fill_params(pb, goal, store)
         slotted = {v for st in pb.steps for k, v in st.slots.items() if k == "package"}
         named = {p["id"] for p in store.query("package") if re.search(rf"(?<![\w-]){re.escape(p['id'])}(?![\w-])", goal, re.IGNORECASE)}
-        if len(comp) > 1 or scores or proc or params is None or (not pb.params and named - slotted):
+        if (len(comp) > 1 or scores or proc or params is None or (not pb.params and named - slotted)
+                or (pb.params and _extra_words(goal, pb, params, store))):
             return RouteResult("compile")  # ambiguous, another package, or a param that does not resolve
         spec = JobSpec(
             primitive="compose", playbook=pb.id, reason=f"rule: playbook {pb.id}",

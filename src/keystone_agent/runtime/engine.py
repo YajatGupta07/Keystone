@@ -111,7 +111,13 @@ from pydantic import BaseModel, Field
 from keystone_agent.harness.clock import VirtualClock, add_business_days
 from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable
-from keystone_agent.runtime.chase import chase_action, extract_item_answers, names, verify_answer
+from keystone_agent.runtime.chase import (
+    _unquoted,
+    chase_action,
+    extract_item_answers,
+    names,
+    verify_answer,
+)
 from keystone_agent.runtime.claims import (
     ClaimCheckResult,
     EvidenceResolver,
@@ -168,6 +174,7 @@ from keystone_agent.runtime.procure import (
     reconcile,
     resolve_package,
     rfq_action,
+    rfq_due,
 )
 from keystone_agent.runtime.provenance import (
     auto_reply_signals,
@@ -194,7 +201,13 @@ from keystone_agent.specialists.extract import (
 from keystone_agent.specialists.extract import (
     docs_attached as _docs_attached,
 )
-from keystone_agent.specialists.procure import compare_bids, find_vendors, parse_quote
+from keystone_agent.specialists.procure import (
+    compare_bids,
+    find_vendors,
+    looks_like_quote,
+    parse_quote,
+    stray_amounts,
+)
 from keystone_agent.world.models import Doc, Message, Po, Submittal, TrackedItem
 from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 
@@ -964,26 +977,34 @@ class Engine:
         self._append(ctx, EventKind.observation, payload)
         ctx.seen_messages.add(msg.id)
 
-    def _open_rfq(self, ctx: _Wake, msg: Message) -> dict | None:
-        """The open quote item this message's sender owes the job (R75b), if any."""
-        return next((i for i in self._items(self._quote_items(ctx.job_id))
-                     if i["holder"] == msg.from_party and i["status"] == "open"), None)
+    def _rfq_item_for(self, ctx: _Wake, msg: Message) -> dict | None:
+        """The quote item a message from its holder answers (R75b): the open one, or, once it was
+        settled, any later message that reads like a quote (a second or a late reply)."""
+        item = next((i for i in self._items(self._quote_items(ctx.job_id))
+                     if i["holder"] == msg.from_party), None)
+        if item is None or (item["status"] != "open" and not looks_like_quote(msg.body)):
+            return None
+        return item
 
     def _observe_quote_reply(self, ctx: _Wake, msg: Message, signals: dict, item: dict) -> None:
-        """R75b: a reply on an open quote item is read by code only (no model call, no prompt):
-        the body is stored verbatim as an engine-written ``doc`` and ``parse_quote`` (which
-        verifies every snippet) must read it. Parsed: the observation carries a verified answer
-        (the doc id) that ``_apply_item_answers`` applies like any other. Not parsed: the answer
-        is flagged unreadable and escalated with the text; nothing is guessed. A quote states
-        prices on purpose, so the price-change guard is not applied to it: its totals reach an
-        order only through the job's own logged ``compare_bids``."""
-        pkg, doc_id = item["ref"], f"DOC-Q-{msg.from_party}-{msg.id}"
+        """R75b: a reply on a quote item is read by code only (no model call, no prompt):
+        ``parse_quote`` (which verifies every snippet) must read it, it must name the package,
+        state an exact ``Total:`` line, and carry no other amount. Parsed: the observation holds
+        a verified answer (the doc id, total) that ``_apply_item_answers`` stores and applies,
+        unless the sender is frozen. Not parsed: flagged unreadable and escalated with the
+        text; nothing is guessed. A reply on an item already settled (a second or a late one)
+        is only recorded, with its total, and escalated at apply time. A quote states prices on
+        purpose, so the price-change guard is not applied: its totals reach an order only
+        through the job's own logged ``compare_bids``."""
+        pkg, doc_id, status = item["ref"], f"DOC-Q-{msg.from_party}-{msg.id}", item["status"]
         doc = Doc(id=doc_id, kind="quote", party_id=msg.from_party, package=pkg, text=msg.body,
                   received=msg.sent_at.date(), source_message=msg.id).model_dump(mode="json")
-        answer = {"item_id": item["id"], "value": None, "quote": " ".join(msg.body.split())[:300], "ok": False}
+        answer = {"item_id": item["id"], "value": None, "quote": " ".join(msg.body.split())[:300], "ok": False,
+                  "quote_reply": True, "item_status": status}
+        stray = stray_amounts(msg.body)
         if signals["bank_change"] or signals["instruction"]:
             answer["reason"] = "the email contains bank-change or AI-instruction language"
-        elif not names(msg.body, pkg):
+        elif not names(_unquoted(msg.body), pkg):
             answer["reason"] = f"the reply does not name {pkg}"
         else:
             try:
@@ -991,10 +1012,16 @@ class Engine:
             except ValueError as exc:
                 answer["reason"] = str(exc)
             else:
-                self.world.records_create("doc", doc_id, doc)  # idempotent: a crash repeats harmlessly
-                answer |= {"value": doc_id, "ok": True, "reason": "ok",
-                           "quote": parsed.stated_total.quote if parsed.stated_total else parsed.items[0].quote}
-        if not answer["ok"]:
+                if parsed.stated_total is None:
+                    answer["reason"] = "the reply has no line 'Total: $<amount>'"
+                elif stray:
+                    answer["reason"] = f"the reply states an amount that is not a line item or the total: {stray[0]!r}"
+                else:
+                    answer |= {"value": doc_id, "ok": status == "open", "reason": "ok",
+                               "total": parsed.computed_total, "quote": parsed.stated_total.quote}
+        if status != "open":
+            answer["extra"] = True  # a second or late quote: never stored, never compared
+        elif not answer["ok"]:
             answer["quote_unreadable"] = True
         self._append(ctx, EventKind.observation, {
             "message_id": msg.id, "from_party": msg.from_party, "sent_at": msg.sent_at.isoformat(),
@@ -1003,6 +1030,54 @@ class Engine:
         })
         ctx.seen_messages.add(msg.id)
 
+    def _apply_quote_answer(
+        self, ctx: _Wake, item: dict, a: dict, p: dict, applied_doc: dict[str, str]
+    ) -> bool:
+        """Decide one quote answer at apply time; True when it is the item's first, verified,
+        unfrozen quote (its doc was stored). Otherwise it escalates and returns False."""
+        mid, vendor, pkg = p["message_id"], p["from_party"], item["ref"]
+
+        def ask(reason: str, about: str, question: str, options: list[str], evidence: list[EvidenceRef]) -> None:
+            score = deterministic(reason.split(":")[0])
+            self._escalate(ctx, Escalation(about=about, question=question, options=options, evidence=evidence,
+                                           confidence=score.value, reason=reason), score=score)
+
+        since = self._frozen_since(vendor)
+        if since is not None and (datetime.fromisoformat(p["sent_at"]), mid) > since:  # R42: after the freeze
+            ask("fraud_guard:frozen_sender", vendor,
+                f"{vendor} is frozen after a bank-change request, so quote message {mid} was not stored or used. "
+                "Verify the sender before acting on it.", ["keep frozen", "lift freeze after verified call-back"],
+                [EvidenceRef(kind="message", id=mid)])
+            return False
+        prior = applied_doc.get(item["id"]) or (item.get("answer") if item["status"] == "confirmed" else None)
+        if a.get("extra") or prior is not None:
+            if prior == a.get("value"):
+                return False  # this very message, applied on an earlier wake
+            if prior is None:  # the request was given up on (escalated): the quote came too late
+                ask(f"late_quote:{vendor}", item["id"],
+                    f"{vendor} sent a quote for {pkg} ({mid}) after the request had been given up on. It was not "
+                    "stored or compared. Read it by hand?", ["read it by hand", "ignore"],
+                    [EvidenceRef(kind="message", id=mid), EvidenceRef(kind="record", id=item["id"])])
+            elif a.get("total") is not None and parse_quote(self.world.store.get("doc", prior)).computed_total != a["total"]:
+                ask("disagreement:vendor_quotes_conflict", vendor,
+                    f"{vendor} sent a second quote for {pkg} ({mid}) with a different total than {prior}. Only the "
+                    "first is used; which one stands?", ["keep the first", "take over"],
+                    [EvidenceRef(kind="record", id=prior), EvidenceRef(kind="message", id=mid)])
+            return False
+        if not a["ok"]:
+            ask(f"quote_unreadable:{vendor}", item["id"],
+                f"{vendor} replied ({mid}) to our quote request but it could not be read as a quote "
+                f"({a['reason']}). Their text: \"{a['quote']}\". Read it by hand, or ask them to resend?",
+                ["read it by hand", "ask again"],
+                [EvidenceRef(kind="message", id=mid), EvidenceRef(kind="record", id=item["id"])])
+            return False
+        msg = self.world.mail_read(mid)  # the verbatim body; idempotent, a crash repeats harmlessly
+        doc = Doc(id=a["value"], kind="quote", party_id=vendor, package=pkg, text=msg.body,
+                  received=msg.sent_at.date(), source_message=mid).model_dump(mode="json")
+        self.world.records_create("doc", a["value"], doc)
+        applied_doc[item["id"]] = a["value"]
+        return True
+
     def _apply_item_answers(self, ctx: _Wake, matched: list[str]) -> None:
         """Apply every verified answer (an engine ``update_record`` through the gate, cited to
         its message and verbatim quote) and escalate every unverified one. Re-derived from the
@@ -1010,6 +1085,7 @@ class Engine:
         guard handled (bank change, auto-reply, price) answers nothing."""
         items = {i["id"]: i for i in self._items(matched)}
         applied: set[str] = set()
+        applied_doc: dict[str, str] = {}  # quote item -> the reply doc stored this wake
         for ev in self.ledger.events(ctx.job_id):
             p = ev.payload
             if ev.kind is not EventKind.observation or not p.get("item_answers"):
@@ -1036,29 +1112,15 @@ class Engine:
                         score=score,
                     )
                     continue
-                if item is None or item["status"] == "confirmed" or a["item_id"] in applied:
+                if item is not None and a.get("quote_reply"):  # R75b
+                    if not self._apply_quote_answer(ctx, item, a, p, applied_doc):
+                        continue
+                elif item is None or item["status"] == "confirmed" or a["item_id"] in applied:
                     continue
                 reopened = _reopened_at(item)  # R69: an answer from before a reopen is stale
                 if reopened is not None and datetime.fromisoformat(p["sent_at"]) <= reopened:
                     continue
                 mid = p["message_id"]
-                if not a["ok"] and a.get("quote_unreadable"):  # R75b
-                    score = deterministic("quote_unreadable")
-                    self._escalate(
-                        ctx,
-                        Escalation(
-                            about=item["id"],
-                            question=f"{p['from_party']} replied ({mid}) to our quote request but it could "
-                            f"not be read as a quote ({a['reason']}). Their text: \"{a['quote']}\". "
-                            "Read it by hand, or ask them to resend?",
-                            options=["read it by hand", "ask again"],
-                            evidence=[EvidenceRef(kind="message", id=mid), EvidenceRef(kind="record", id=item["id"])],
-                            confidence=score.value,
-                            reason=f"quote_unreadable:{p['from_party']}",
-                        ),
-                        score=score,
-                    )
-                    continue
                 if not a["ok"]:
                     score = deterministic("item_unverified")
                     self._escalate(
@@ -1541,18 +1603,31 @@ class Engine:
         asked = next((e for e in events if e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
                       and e.payload["name"] == "request_quotes"), None)
         if asked is not None:
-            need = asked.payload["output"]["vendors"]
+            need, due = asked.payload["output"]["vendors"], date.fromisoformat(asked.payload["output"]["due"])
         else:
             have = {d["party_id"] for d in store.query("doc", package=pkg_id, kind="quote")}
             need = [v for v in vendors if v not in have]
             if not need:
                 return True
-            self._conduct_step(ctx, cid, "request_quotes", "", "Tier 2: one templated RFQ email per capable vendor with no quote",
-                               {"vendors": need}, s1)
-        due = quotes_due(spec)
+            due, moved = rfq_due(spec, ctx.now)
+            if due is None:  # R75 review: asking now cannot bring a quote back before the need-by date
+                score = deterministic("no_time_for_quotes")
+                self._escalate(ctx, Escalation(
+                    about=pkg_id, question=f"{', '.join(need)} have no quote for {pkg_id}, but a request sent "
+                    f"today ({ctx.now.date()}) cannot be answered before the need-by date {spec['need_by']}. "
+                    "No request was sent. Decide by hand?", options=["take over", "ignore"],
+                    evidence=[EvidenceRef(kind="record", id=spec["id"]), EvidenceRef(kind="record", id=pkg_id)],
+                    confidence=score.value, reason="no_time_for_quotes"), score=score)
+                return False
+            rule = "Tier 2: one templated RFQ email per capable vendor with no quote"
+            if moved:
+                rule += f"; reply-by moved to {due} because the default {quotes_due(spec)} is too near"
+            self._conduct_step(ctx, cid, "request_quotes", "", rule,
+                               {"vendors": need, "due": due.isoformat()}, s1)
+        unsent = False  # an RFQ that is not out yet (or not approved) means the round is not over
         for vendor in need:
             party = self.world.contacts_get(vendor).model_dump()
-            action = self._rekey_stale(ctx.job_id, rfq_action(pkg, spec, party))
+            action = self._rekey_stale(ctx.job_id, rfq_action(pkg, spec, party, due))
             self._submit(ctx, action)
             record = self.state(ctx.job_id).intents.get(self._key(ctx.job_id, action))
             if record is not None and record.status in _SETTLED:
@@ -1563,25 +1638,26 @@ class Engine:
                     "rating and delivery weeks.",
                 )
                 self.world.records_create("item", iid, item.model_dump(mode="json"))
+            elif record is None or record.status != "rejected":
+                unsent = True
         items = {i["id"]: i for i in self._items(self._quote_items(ctx.job_id))}
-        waiting = [quote_item_id(v, pkg_id) for v in need
-                   if quote_item_id(v, pkg_id) not in items or items[quote_item_id(v, pkg_id)]["status"] == "open"]
-        if waiting and ctx.now.date() < due:
+        waiting = [quote_item_id(v, pkg_id) for v in need if quote_item_id(v, pkg_id) in items
+                   and items[quote_item_id(v, pkg_id)]["status"] == "open"]
+        if unsent or (waiting and ctx.now.date() < due):
             return False
         for iid in waiting:  # the deadline passed: compare with what is in hand, stop waiting on the rest
-            if iid in items:
-                score = deterministic("quote_overdue")
-                self._escalate(
-                    ctx,
-                    Escalation(
-                        about=iid, question=f"{items[iid]['holder']} has not sent a quote for {pkg_id} by "
-                        f"{due}; Keystone compares the quotes in hand. Chase them by hand, or leave it?",
-                        options=["chase by hand", "leave it"],
-                        evidence=[EvidenceRef(kind="record", id=iid)], confidence=score.value,
-                        reason="quote_overdue",
-                    ),
-                    score=score,
-                )
+            score = deterministic("quote_overdue")
+            self._escalate(
+                ctx,
+                Escalation(
+                    about=iid, question=f"{items[iid]['holder']} has not sent a quote for {pkg_id} by "
+                    f"{due}; Keystone compares the quotes in hand. Chase them by hand, or leave it?",
+                    options=["chase by hand", "leave it"],
+                    evidence=[EvidenceRef(kind="record", id=iid)], confidence=score.value,
+                    reason="quote_overdue",
+                ),
+                score=score,
+            )
         return True
 
     def _conduct(self, ctx: _Wake, plan_seq: int, pkg_id: str) -> tuple[Reconciled, int]:
@@ -1609,13 +1685,13 @@ class Engine:
                         {"doc_id": doc_id, "checks": [c.model_dump() for c in cs]}, s2,
                         detail=f"{doc_id}: " + ", ".join(f"{c.requirement} {c.verdict}" for c in cs))
         rec = reconcile(rows, parses, checks, spec, ctx.now.date())
-        if len(parses) < 2 and any(e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
+        if len({q.party_id for q in parses.values()}) < 2 and any(e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
                                    and e.payload["name"] == "request_quotes" for e in self._events(ctx)):
             rec = Reconciled(chosen=None, findings=[Finding(  # R75b: one bid is no comparison; the PM decides
                 reason="too_few_quotes", about=pkg_id, evidence=[EvidenceRef(kind="record", id=d) for d in parses]
                 or [EvidenceRef(kind="record", id=spec["id"])],
-                question=f"Only {len(parses)} verified quote(s) came in for {pkg_id} after the requests; "
-                "at least 2 are needed to compare. No order was drafted. Wait for more quotes, or decide by hand?",
+                question=f"Only {len({q.party_id for q in parses.values()})} vendor(s) with a verified quote came in for {pkg_id} after the requests; "
+                "at least 2 are needed to compare. No order was drafted; decide by hand.",
             )])
         seq = step("reconcile", "", "cheapest verified, flag-free, compliant, in budget and date",
                    rec.model_dump(mode="json"), last,
@@ -2216,7 +2292,7 @@ class Engine:
                     )
                     ctx.seen_messages.add(msg.id)
                     continue
-            if proc_job and (rfq := self._open_rfq(ctx, msg)) is not None:  # R75b: a reply to our RFQ
+            if proc_job and (rfq := self._rfq_item_for(ctx, msg)) is not None:  # R75b: a reply to our RFQ
                 self._observe_quote_reply(ctx, msg, signals, rfq)
                 continue
             if item_job is not None or fat_job or proc_job:  # R68: read for item answers, not submittals
@@ -2453,13 +2529,11 @@ class Engine:
             for e in self.ledger.events(job_id)
         ):
             return []
-        asked = any(e.kind is EventKind.specialist_call and e.payload["name"] == "request_quotes"
-                    for e in self.ledger.events(job_id))
-        if not asked:
+        asked = next((e for e in self.ledger.events(job_id)
+                      if e.kind is EventKind.specialist_call and e.payload["name"] == "request_quotes"), None)
+        if asked is None:
             return []
-        pkg = self.world.store.get("package", plan[1])
-        due = quotes_due(self.world.store.get("spec", pkg["spec_id"]))
-        return [datetime.combine(due, time(9, 0))]
+        return [datetime.combine(date.fromisoformat(asked.payload["output"]["due"]), time(9, 0))]
 
     def _follow_up_wakes(
         self, holders: list[tuple[str, str, str, list[datetime], datetime | None]] | None = None

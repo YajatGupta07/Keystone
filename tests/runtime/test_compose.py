@@ -170,7 +170,7 @@ def test_a_learned_playbook_routes_a_second_job_by_rule_with_no_approval(tmp_pat
     assert len(list(learned_dir.glob("*.yaml"))) == 1
     second, calls = make(tmp_path / "two", learned_dir=learned_dir)
     try:
-        second.start_job("Please check the 480 V switchgear quotes against the spec and report which comply today")
+        second.start_job("Please check the 480 V switchgear quotes against the spec and report which comply")
         second.step_until()
         assert calls == []  # no compile call
         assert "plan_approval_requested" not in kinds(second) and second.awaiting_approvals() == []

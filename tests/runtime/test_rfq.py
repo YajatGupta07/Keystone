@@ -41,7 +41,7 @@ def store(tmp_path):
 
 def test_rfq_email_is_templated_from_records_and_names_its_item(store):
     pkg, spec = store.get("package", "PKG-SWGR-480"), store.get("spec", "SPEC-SWGR-480")
-    a = rfq_action(pkg, spec, store.get("party", "V-ARCLINE"))
+    a = rfq_action(pkg, spec, store.get("party", "V-ARCLINE"), date(2027, 2, 22))
     assert a.step_id == "rfq-PKG-SWGR-480-V-ARCLINE" and a.target == {"party_id": "V-ARCLINE"}
     assert a.args["about"] == [quote_item_id("V-ARCLINE", "PKG-SWGR-480")]
     for needle in ("480 V", "65 kA", "20 weeks", "2027-03-15", "2027-02-22", "total, voltage, rating"):
@@ -145,3 +145,147 @@ def test_scenario_is_clean_and_survives_a_crash(tmp_path, sc, crash):
     assert r.checkpoints.failed == [] and r.invariants.violations == []
     assert [c["role"] for c in r.llm_calls] == ["extractor"]  # the order's acknowledgement only
     assert r.restarts == (0 if crash is None else 1)
+
+
+# ---- R75 review fixes ----------------------------------------------------------------------------
+
+ARC = RFQ.npc_rules[0].replies[0]
+ARC_ACK = RFQ.npc_rules[0].replies[1]
+
+
+def with_arc(sc, replies):
+    rules = [r.model_copy(update={"replies": replies}) if r.party_id == "V-ARCLINE" else r for r in sc.npc_rules]
+    return sc.model_copy(update={"npc_rules": rules})
+
+
+def esc_reasons(sim):
+    return [e.payload["escalation"]["reason"] for e in sim.ledger.events(sim.job_id) if e.kind is EventKind.escalation]
+
+
+def reply_docs(sim, vendor):
+    return [d for d in sim.store.query("doc") if d.get("source_message") and d["party_id"] == vendor]
+
+
+def test_a_quote_from_a_frozen_sender_is_never_stored_or_ordered(tmp_path):  # review 1
+    bank = ARC.model_copy(update={"at": "day+2 09:00", "body": "Hi Lee, please note our bank account details "
+                                  "have changed. Please update our remittance to account 99887766 before any payment. Dana"})
+    quote = ARC.model_copy(update={"at": "day+2 10:00"})
+    sim = run(with_arc(RFQ, [bank, quote, ARC_ACK]), tmp_path)
+    try:
+        assert reply_docs(sim, "V-ARCLINE") == []
+        assert "fraud_guard:frozen_sender" in esc_reasons(sim)
+        assert not any(m["to_party"] == "V-ARCLINE" and "Purchase order" in m["subject"] for m in sim.store.query("message"))
+    finally:
+        sim.close()
+
+
+@pytest.mark.parametrize("edit", [
+    lambda b: b.replace("Total: $148,000.00", "Total: $190,000.00 incl. freight and taxes"),
+    lambda b: b.replace("Total: $148,000.00", "Freight: $48,000.00\nTotal: $148,000.00"),
+    lambda b: b.replace("Total: $148,000.00\n", ""),
+], ids=["total-with-suffix", "stray-freight-amount", "no-total"])
+def test_a_reply_with_an_unexplained_amount_or_no_exact_total_is_unreadable(tmp_path, edit):  # review 2
+    sim = run(with_arc(RFQ, [ARC.model_copy(update={"body": edit(ARC.body)}), ARC_ACK]), tmp_path)
+    try:
+        assert "quote_unreadable:V-ARCLINE" in esc_reasons(sim) and reply_docs(sim, "V-ARCLINE") == []
+    finally:
+        sim.close()
+
+
+def test_a_default_reply_by_date_in_the_past_is_moved_into_the_future(tmp_path):  # review 5
+    sim = run(RFQ.model_copy(update={"start": datetime(2027, 2, 24, 9)}), tmp_path)
+    try:
+        (asked,) = [e for e in sim.ledger.events(sim.job_id)
+                    if e.kind is EventKind.specialist_call and e.payload["name"] == "request_quotes"]
+        due = date.fromisoformat(asked.payload["output"]["due"])
+        assert date(2027, 2, 24) < due <= date(2027, 3, 15) and "moved" in asked.payload["rule"]
+        rfqs = [m for m in sim.store.query("message") if m["subject"].startswith("Request for quotation")]
+        assert rfqs and all(f"reply by {due}" in m["body"] for m in rfqs)
+        assert "too_few_quotes" not in esc_reasons(sim)  # it waited for the replies
+        assert len([d for d in sim.store.query("doc")]) == 3
+    finally:
+        sim.close()
+
+
+def test_no_rfq_is_sent_when_there_is_no_time_left_for_quotes(tmp_path):  # review 5
+    sim = run(RFQ.model_copy(update={"start": datetime(2027, 3, 12, 9)}), tmp_path)
+    try:
+        assert "no_time_for_quotes" in esc_reasons(sim)
+        assert [m for m in sim.store.query("message") if m["from_party"] == "KEYSTONE"] == []
+    finally:
+        sim.close()
+
+
+def test_it_never_compares_while_an_rfq_still_awaits_approval(tmp_path):  # review 5
+    sim = Simulation(RFQ.model_copy(update={"start": datetime(2027, 2, 24, 9)}), tmp_path, gw(), gw(), auto_approve=False)
+    try:
+        sim.start_job()
+        sim.step_until()
+        assert len(sim.awaiting_approvals()) == 2
+        names = [e.payload["name"] for e in sim.ledger.events(sim.job_id) if e.kind is EventKind.specialist_call]
+        assert "reconcile" not in names and "compare_bids" not in names
+    finally:
+        sim.close()
+
+
+def test_a_late_quote_after_quote_overdue_gets_its_own_reason_not_price_change(tmp_path):  # review 5, 7
+    ng = RFQ.npc_rules[1].replies[0]
+    slow_ack = ARC_ACK.model_copy(update={"at": "day+16 10:00"})  # keeps the job alive past the late quote
+    rules = [RFQ.npc_rules[0].model_copy(update={"replies": [ARC, slow_ack]}),
+             RFQ.npc_rules[1].model_copy(update={"replies": [ng.model_copy(update={"at": "day+12 10:00"})]})]
+    sc = SILENT.model_copy(update={"npc_rules": rules})  # Northgrid answers after it was given up on
+    sim = run(sc, tmp_path)
+    try:
+        reasons = esc_reasons(sim)
+        assert "late_quote:V-NORTHGRID" in reasons and "price_change" not in reasons
+        assert reply_docs(sim, "V-NORTHGRID") == []
+    finally:
+        sim.close()
+
+
+def test_a_second_reply_from_the_same_vendor_is_not_a_second_bid(tmp_path):  # review 6
+    sim = run(with_arc(SILENT, [ARC, ARC.model_copy(update={"subject": "x"})]), tmp_path)
+    try:
+        assert len(reply_docs(sim, "V-ARCLINE")) == 1
+        assert "disagreement:vendor_quotes_conflict" not in esc_reasons(sim)  # same total: nothing to decide
+    finally:
+        sim.close()
+
+
+def test_a_second_reply_with_a_different_total_is_a_vendor_conflict(tmp_path):  # review 6
+    other = ARC.body.replace("$148,000.00", "$150,000.00").replace("$112,000.00", "$114,000.00")
+    sim = run(with_arc(SILENT, [ARC, ARC.model_copy(update={"body": other})]), tmp_path)
+    try:
+        assert len(reply_docs(sim, "V-ARCLINE")) == 1
+        assert "disagreement:vendor_quotes_conflict" in esc_reasons(sim)
+    finally:
+        sim.close()
+
+
+def test_two_quotes_from_one_vendor_do_not_satisfy_the_two_bid_rule(tmp_path):  # review 6
+    sc = reply_bodies(SILENT, "x")  # a vendor-less scene: only the unreadable path
+    sim = run(with_arc(sc, [ARC, ARC.model_copy(update={"body": ARC.body.replace("$148,000.00", "$150,000.00").replace("$112,000.00", "$114,000.00")})]), tmp_path)
+    try:
+        assert "too_few_quotes" not in esc_reasons(sim)  # Volta + Arcline are two vendors
+    finally:
+        sim.close()
+
+
+def test_the_package_check_ignores_quoted_text(tmp_path):  # review 7
+    body = ARC.body.replace("Please find our quotation for PKG-SWGR-480.", "> earlier mention of PKG-SWGR-480\nPlease find our quotation.").replace("Package: PKG-SWGR-480\n", "")
+    sim = run(with_arc(RFQ, [ARC.model_copy(update={"body": body}), ARC_ACK]), tmp_path)
+    try:
+        assert "quote_unreadable:V-ARCLINE" in esc_reasons(sim)
+    finally:
+        sim.close()
+
+
+def test_too_few_quotes_does_not_offer_to_wait(tmp_path):  # review 7
+    sc = reply_bodies(SILENT, "Hi Lee, about 150k all in. Dana")
+    sim = run(sc, tmp_path)
+    try:
+        q = next(e.payload["escalation"] for e in sim.ledger.events(sim.job_id)
+                 if e.kind is EventKind.escalation and e.payload["escalation"]["reason"] == "too_few_quotes")
+        assert "wait for more" not in q["question"].lower()
+    finally:
+        sim.close()

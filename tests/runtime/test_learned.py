@@ -127,3 +127,29 @@ def test_scenario_reuses_the_learned_playbook_with_no_model_call_and_explains_it
         assert "different records" in note
     finally:
         sim.close()
+
+
+# ---- R75 review fixes ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("goal", [
+    "Check the 15 kV transformer quotes and buy the cheapest compliant one.",
+    "Check the transformer quotes and email the cheapest vendor a purchase order.",
+    "Check whether we have any switchgear quotes yet and chase the vendors who have not quoted.",
+    "Check the transformer quotes and delete the ones that fail.",
+])
+def test_a_learned_playbook_does_not_shadow_a_goal_with_extra_work(store, pbs, goal):  # review 3
+    assert route_job(goal, store, pbs).route == "compile"
+
+
+@pytest.mark.parametrize("goal", [
+    "Check the 480 V switchgear quotes and the transformer quotes against the spec and report which comply.",
+    "Check the transformer quotes, not the 480 V switchgear ones, against the spec.",
+    "Check the transformer quotes and PKG-SWGR-480 against the spec and report.",
+])
+def test_two_packages_in_one_goal_compile(store, pbs, goal):  # review 4
+    assert route_job(goal, store, pbs).route == "compile"
+
+
+def test_a_builtin_procure_goal_is_never_shadowed_by_a_learned_playbook(store, pbs):  # review 3
+    assert route_job("Order the 480 V switchgear package for Project Alpha.", store, pbs).route == "procure"
+    assert route_job("Buy PKG-XFMR-15KV within budget.", store, pbs).route == "procure"

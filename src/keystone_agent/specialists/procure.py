@@ -25,8 +25,10 @@ __all__ = [
     "VendorHit",
     "compare_bids",
     "find_vendors",
+    "looks_like_quote",
     "parse_quote",
     "spec_check",
+    "stray_amounts",
     "verify_parse",
 ]
 
@@ -133,6 +135,23 @@ def parse_quote(doc: dict) -> QuoteParse:
     if problems:
         raise ValueError(f"{doc['id']}: {'; '.join(problems)}")
     return parse
+
+
+_MONEY_ANY = re.compile(r"[$€£]\s?\d|\b(?:USD|EUR|GBP|INR)\s?\d", re.IGNORECASE)
+
+
+def looks_like_quote(text: str) -> bool:
+    """A body with a line item or a ``Total:`` line (a second or late reply is read as a quote)."""
+    return bool(_LINE.search(text) or _TOTAL.search(text))
+
+
+def stray_amounts(text: str) -> list[str]:
+    """Lines that state money but are neither a parsed line item nor the exact ``Total:`` line
+    ("Freight: $48,000.00"): money the parser would otherwise drop silently (R75 review)."""
+    return [
+        ln.strip() for ln in text.splitlines()
+        if _MONEY_ANY.search(ln) and not (_LINE.fullmatch(ln) or _TOTAL.fullmatch(ln))
+    ]
 
 
 def verify_parse(parse: QuoteParse, text: str) -> list[str]:

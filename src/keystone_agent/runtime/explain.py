@@ -276,6 +276,8 @@ EXCLUDED_REASONS: dict[str, str] = {
     "no_compliant_bid": "no usable bid for the package; no order drafted",
     # R75b: the RFQ gather rules
     "too_few_quotes": "fewer than 2 verified quotes after the requests; no order drafted",
+    "no_time_for_quotes": "a quote request cannot be answered before the need-by date; none was sent",
+    "late_quote": "a vendor quoted after its request was given up on; not stored or compared",
     "quote_overdue": "a requested quote had not come by quotes_due; compared without it",
     "quote_unreadable": "a vendor's reply to a quote request could not be read as a quote; its text is shown",
 }
