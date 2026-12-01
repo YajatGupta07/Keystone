@@ -2782,8 +2782,8 @@ def _late_escalations(card):
         if line.startswith("## "):
             risk = line == "## RISK"
             continue
-        if risk and line.startswith("S-"):
-            sid = line.split(":", 1)[0]
+        if risk and line.startswith("cpm-risk:S-"):
+            sid = line.split(":")[1]
             out.append(
                 {
                     "about": sid,

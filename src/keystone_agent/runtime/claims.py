@@ -25,27 +25,33 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Collection, Iterable
-from datetime import datetime
+from collections.abc import Callable, Collection, Iterable
+from datetime import date, datetime
+from typing import NamedTuple
 
 from pydantic import BaseModel, Field
 
 from keystone_agent.runtime.decisions import EvidenceRef, Report
 from keystone_agent.runtime.ledger import EventKind, Ledger
 from keystone_agent.specialists.cpm import RiskItem
-from keystone_agent.specialists.extract import normalize_text
-from keystone_agent.world.service import WorldService
+from keystone_agent.specialists.extract import normalize_text, quote_contains_date
+from keystone_agent.world.service import AGENT_ID, WorldService
 
 __all__ = [
     "RECORD_ENTITIES",
     "ClaimCheckResult",
     "DroppedClaim",
     "EvidenceResolver",
+    "MsgFact",
     "card_quote_matches",
     "check_report",
     "cited_content_sha256",
+    "comms_quote_matches",
+    "facts_quote_matches",
     "flatten_record",
     "grounding_tokens",
+    "msg_fact",
+    "outbound_times",
 ]
 
 RECORD_ENTITIES = ("submittal", "party", "equipment", "message")
@@ -177,20 +183,39 @@ class EvidenceResolver:
             return ref.id if ref.id in self._humans else None
         return None  # document, or anything unknown
 
+    def _msg_fact(self, message_id: str) -> MsgFact | None:
+        try:
+            m = self.world.mail_read(message_id)
+        except KeyError:
+            return None
+        return msg_fact(m.from_party, m.to_party, m.sent_at, m.about)
+
+    def _outbound_times(self, sid: str, quote: str) -> set[str]:
+        if "last_outbound" not in quote:
+            return set()
+        return outbound_times(
+            ((m.from_party, m.subject, m.body, m.sent_at) for m in self.world.mail_search()), sid
+        )
+
     def resolves(self, ref: EvidenceRef) -> bool:
         text = self.text_of(ref)
         if text is None:
             return False
         if ref.kind in ("message", "record"):
             quote = normalize_text(ref.quote or "")
-            if not quote or quote in text:
+            cut = quote.rstrip("…").rstrip()  # a truncated card quote ends in "…"
+            if not quote or quote in text or (cut and cut in text):
                 return True
             if ref.kind == "record":  # the planner quotes the card's RECORDS line
                 data = self._record(ref.id)
-                return data is not None and card_quote_matches(quote, ref.id, data)
-            # the planner quotes the card's COMMS line about this message (R63)
+                return data is not None and card_quote_matches(
+                    quote, ref.id, data, self._outbound_times(ref.id, quote)
+                )
+            # the planner quotes the card's COMMS line (R63) or NEW FACTS line (R67)
             msg = self.world.mail_read(ref.id)
-            return comms_quote_matches(quote, ref.id, msg.sent_at, msg.about)
+            return comms_quote_matches(quote, ref.id, self._msg_fact) or facts_quote_matches(
+                quote, msg.from_party, text, ref.id
+            )
         return True
 
 
@@ -251,59 +276,163 @@ _CARD_PAIR = re.compile(r"(\w+)=(\S+)")
 _CARD_ID = re.compile(r"(?<![\w-])S-\d{6}-\d{2}(?![\w-])")  # submittal ids
 
 
-def card_quote_matches(quote: str, record_id: str, data: dict) -> bool:
+_PARTY_FIELDS = {"role": "role", "remit": "remit_status"}  # PARTIES line (planner)
+
+
+def card_quote_matches(
+    quote: str, record_id: str, data: dict, outbound_times: Collection[str] = ()
+) -> bool:
     """True if ``quote`` is (part of) the card line for this record: it names no OTHER
     record id, states at least one checked field, and every checked field it states equals
     the record's value (``none`` for an empty value). A wrong value on any field fails.
-    The ref already names the record, so the quote need not repeat its id."""
+    The ref already names the record, so the quote need not repeat its id.
+    A party record uses the PARTIES fields (``org`` is checked as a prefix of the flattened
+    org); a submittal's per-item COMMS row states ``last_outbound=<ts>``, which must be in
+    ``outbound_times`` (the send times of our messages about it, ISO seconds)."""
     for other in _CARD_ID.findall(quote):
         if other != record_id:
             return False
+    party = "role" in data
     checked = 0
     for key, value in _CARD_PAIR.findall(quote):
-        field = _CARD_FIELDS.get(key)
+        value = value.rstrip(".,;)")
+        if key == "last_outbound":
+            if value not in outbound_times:
+                return False
+            checked += 1
+            continue
+        if party and key == "org":
+            if not normalize_text(str(data.get("org", ""))).startswith(value.rstrip("…")):
+                return False
+            checked += 1
+            continue
+        field = (_PARTY_FIELDS if party else _CARD_FIELDS).get(key)
         if field is None:
             continue
         actual = data.get(field)
         if field == "ball_in_court" and not actual:
             actual = data.get("vendor_id")  # the card's default holder (R47)
         expected = "none" if actual in (None, "") else str(actual)
-        if value.rstrip(".,;)") != expected:
+        if value != expected:
             return False
         checked += 1
     return checked > 0
 
 
-# The card's COMMS line about a party: "outbound=N inbound=N last_outbound=<ts>
-# last_inbound=<ts> last_outbound_id=<M-id> last_inbound_id=<M-id>" (planner, R55).
-_COMMS_KEYS = {"outbound", "inbound", "last_outbound", "last_inbound"}
-_COMMS_ID_KEYS = {"last_outbound_id", "last_inbound_id"}
-_COMMS_TIME_KEYS = {"last_outbound", "last_inbound"}
+def outbound_times(messages: Iterable[tuple[str, str, str, datetime]], sid: str) -> set[str]:
+    """ISO-second send times of our messages whose subject or body names ``sid`` (the card's
+    per-item COMMS rows); ``messages`` are (from_party, subject, body, sent_at)."""
+    return {
+        sent.isoformat(timespec="seconds")
+        for frm, subject, body, sent in messages
+        if frm == AGENT_ID and sid in f"{subject} {body}"
+    }
+
+
+class MsgFact(NamedTuple):
+    """What a COMMS quote may state about a message: direction, the other party, time, about."""
+
+    outbound: bool
+    party: str
+    sent_at: datetime
+    about: tuple[str, ...]
+
+
+def msg_fact(from_party: str, to_party: str, sent_at: datetime, about: Iterable[str]) -> MsgFact:
+    out = from_party == AGENT_ID
+    return MsgFact(out, to_party if out else from_party, sent_at, tuple(about))
+
+
+# The card's COMMS head line about a party: "<pid>: outbound=N last_outbound=<ts> about=<ids>
+# last_inbound=<ts> last_outbound_id=<M-id> last_inbound_id=<M-id>" (planner, R55). Its
+# outbound group (last_outbound, last_outbound_id, about) and inbound group (last_inbound,
+# last_inbound_id) name two different messages once the vendor has replied (R67 F1).
+_OUT_KEYS = {"last_outbound", "last_outbound_id", "about"}
+_IN_KEYS = {"last_inbound", "last_inbound_id"}
+_NOTHING = {"none", "never"}
+
+
+def _group_ok(pairs: dict[str, str], fact: MsgFact, message_id: str | None) -> int | None:
+    """Checks one group against a message: how many ids/times matched, None on a mismatch."""
+    checked = 0
+    for key, value in pairs.items():
+        if key == "about":
+            if any(i not in fact.about for i in value.split(",") if i and i != "none"):
+                return None
+        elif value in _NOTHING:
+            continue
+        elif key.endswith("_id"):
+            if message_id is not None and value != message_id:
+                return None
+            checked += 1
+        elif value != fact.sent_at.isoformat(timespec="seconds"):
+            return None
+        else:
+            checked += 1
+    return checked
 
 
 def comms_quote_matches(
-    quote: str, message_id: str, sent_at: datetime, about: Collection[str] = ()
+    quote: str, message_id: str, lookup: Callable[[str], MsgFact | None]
 ) -> bool:
-    """R63: True if ``quote`` is (part of) the card's COMMS line and every fact it states
-    about a message is this message's: an id key names it, or a time key equals its sent
-    time. Counts are card-derived and not checked; any other key fails (live A3b run:
-    gpt-oss quoted "last_outbound_id=M-0001" for message M-0001)."""
-    pairs = _CARD_PAIR.findall(quote)
-    if not pairs or any(k not in _COMMS_KEYS | _COMMS_ID_KEYS | {"about"} for k, _ in pairs):
+    """R63/R67: True if ``quote`` is (part of) the card's COMMS line and one of its groups
+    fully matches the cited message (at least one id or time checked). The other group's
+    id, if given, must be a real message in the other direction with the same party at its
+    stated time (and, for ``about``, naming those submittals). Counts are not checked; any
+    other key fails. ``lookup(id)`` returns a ``MsgFact`` or None."""
+    pairs = {k: v.rstrip(".,;)") for k, v in _CARD_PAIR.findall(quote)}
+    if not pairs or any(k not in _OUT_KEYS | _IN_KEYS | {"outbound", "inbound"} for k in pairs):
         return False
+    cited = lookup(message_id)
+    if cited is None:
+        return False
+    out = {k: v for k, v in pairs.items() if k in _OUT_KEYS}
+    inn = {k: v for k, v in pairs.items() if k in _IN_KEYS}
+    mine, other = (out, inn) if cited.outbound else (inn, out)
+    if not _group_ok(mine, cited, message_id):  # None or nothing checked
+        return False
+    oid = other.get("last_outbound_id" if cited.outbound is False else "last_inbound_id")
+    if oid in _NOTHING or oid is None:
+        # nothing to look up: a stated time or about without the id cannot be verified
+        return all(
+            v in _NOTHING or (k == "about" and v == "none") for k, v in other.items()
+        )
+    found = lookup(oid)
+    if found is None or found.outbound == cited.outbound or found.party != cited.party:
+        return False
+    return _group_ok(other, found, oid) is not None
+
+
+_FACT_DATE_KEYS = {"promised_date", "date"}
+
+
+def facts_quote_matches(quote: str, sender: str, body: str, message_id: str) -> bool:
+    """R67 F5: True if ``quote`` is (part of) the card's NEW FACTS line for this message:
+    ``from=`` is the sender, a stated date is in the body, every ``submittals=`` id is in
+    the body, and it names no other message id. ``intent``, ``confidence`` and ``strength``
+    are the extractor's and not checked. A quote with nothing checkable fails."""
+    for other in re.findall(r"(?<![\w-])M-\d+(?![\w-])", quote):
+        if other != message_id:
+            return False
     checked = 0
-    for key, value in pairs:
+    for key, value in _CARD_PAIR.findall(quote):
         value = value.rstrip(".,;)")
-        if key in _COMMS_ID_KEYS:
-            if value != message_id:
+        if key == "from":
+            if value != sender:
                 return False
-            checked += 1
-        elif key == "about":  # R66: the submittals the card says this message was about
-            ids = [i for i in value.split(",") if i and i != "none"]
-            if any(i not in about for i in ids):
+        elif key in _FACT_DATE_KEYS:
+            if value == "none":
+                continue
+            try:
+                d = date.fromisoformat(value)
+            except ValueError:
                 return False
-        elif key in _COMMS_TIME_KEYS and value != "none":
-            if value != sent_at.isoformat():
+            if not quote_contains_date(body, d):
                 return False
-            checked += 1
+        elif key == "submittals":
+            if any(i not in body for i in value.split(",") if i and i != "none"):
+                return False
+        else:
+            continue
+        checked += 1
     return checked > 0

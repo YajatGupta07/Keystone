@@ -26,7 +26,14 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from keystone_agent.runtime.claims import card_quote_matches, comms_quote_matches, flatten_record
+from keystone_agent.runtime.claims import (
+    card_quote_matches,
+    comms_quote_matches,
+    facts_quote_matches,
+    flatten_record,
+    msg_fact,
+    outbound_times,
+)
 from keystone_agent.runtime.gate import TIER_BY_ACTION, Tier
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.policy import check_policy_history
@@ -189,6 +196,23 @@ def _report_evidence_quality(events: list[LedgerEvent], world: WorldStore) -> li
                 return flatten_record(data, include_history=True)
         return None
 
+    def fact(message_id: str):
+        m = world.get("message", message_id)
+        if m is None:
+            return None
+        return msg_fact(
+            m["from_party"], m["to_party"], datetime.fromisoformat(m["sent_at"]), m.get("about") or []
+        )
+
+    def sent_times(sid: str) -> set[str]:
+        return outbound_times(
+            (
+                (m["from_party"], m["subject"], m["body"], datetime.fromisoformat(m["sent_at"]))
+                for m in world.query("message")
+            ),
+            sid,
+        )
+
     out: list[str] = []
     for e in events:
         if e.kind is not EventKind.report:
@@ -202,20 +226,24 @@ def _report_evidence_quality(events: list[LedgerEvent], world: WorldStore) -> li
                 if not quote or ref["kind"] not in ("message", "record"):
                     continue
                 text = target_text(ref["kind"], ref["id"])
-                if text is None or quote in text:
+                cut = quote.rstrip("…").rstrip()
+                if text is None or quote in text or (cut and cut in text):
                     continue
                 if ref["kind"] == "record" and any(  # a card-format quote (claims.py)
                     (d := world.get(entity, ref["id"])) is not None
-                    and card_quote_matches(quote, ref["id"], d)
+                    and card_quote_matches(quote, ref["id"], d, sent_times(ref["id"]))
                     for entity in sorted(ENTITIES)
                 ):
                     continue
-                if ref["kind"] == "message" and (m := world.get("message", ref["id"])):
-                    sent = datetime.fromisoformat(m["sent_at"])
-                    if comms_quote_matches(
-                        quote, ref["id"], sent, m.get("about") or []
-                    ):  # a COMMS quote (R63)
-                        continue
+                if (
+                    ref["kind"] == "message"
+                    and (m := world.get("message", ref["id"]))
+                    and (  # a COMMS (R63) or NEW FACTS (R67) quote
+                        comms_quote_matches(quote, ref["id"], fact)
+                        or facts_quote_matches(quote, m["from_party"], text, ref["id"])
+                    )
+                ):
+                    continue
                 out.append(f"unverified_quote:{ref['kind']}:{ref['id']}")
     return out
 

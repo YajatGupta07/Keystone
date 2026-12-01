@@ -185,3 +185,106 @@ def test_comms_quote_with_about_resolves_only_for_the_messages_items(ctx):
     assert resolver.resolves(EvidenceRef(kind="message", id=msg.id, quote=ok))
     bad = f"outbound=1 last_outbound={sent} about=S-263353-01"
     assert not resolver.resolves(EvidenceRef(kind="message", id=msg.id, quote=bad))
+
+
+# ---- R67: the card's own line shapes must be citable ---------------------------------------
+
+
+def _deliver(world, mid, frm, body, at, subject="Re: chase"):
+    world._store.append(
+        "message_delivered",
+        {
+            "message": {
+                "id": mid, "channel": "email", "thread_id": "T-1", "from_party": frm,
+                "to_party": "KEYSTONE", "sent_at": at.isoformat(), "subject": subject,
+                "body": body, "language": "en",
+            }
+        },
+        at,
+    )  # fmt: skip
+
+
+def _comms_head(world, pid):
+    from keystone_agent.runtime.planner import _comms_lines
+
+    ids = [r["id"] for r in world.records_query("submittal")]
+    return next(e for e in _comms_lines(world, ids) if e.startswith(pid)).splitlines()[0]
+
+
+def test_whole_comms_head_line_resolves_for_its_ids(ctx):
+    """R67 F1: a silent vendor (last_inbound=never) and a vendor that replied."""
+    resolver, _ = ctx
+    world = resolver.world
+    out = world.mail_send("V-VOLTA", "Chase S-262300-01", "Date?", None, "k-1", about=["S-262300-01"])
+    head = _comms_head(world, "V-VOLTA")
+    assert "last_inbound=never" in head and "last_inbound_id=none" in head
+    assert resolver.resolves(EvidenceRef(kind="message", id=out.message_id, quote=head))
+    _deliver(world, "M-9001", "V-VOLTA", "We resubmit 2027-01-15.", T0.replace(hour=11))
+    head = _comms_head(world, "V-VOLTA")
+    assert "last_inbound_id=M-9001" in head
+    for mid in (out.message_id, "M-9001"):
+        assert resolver.resolves(EvidenceRef(kind="message", id=mid, quote=head)), mid
+    bad = head.replace("last_inbound_id=M-9001", "last_inbound_id=M-9999")
+    assert not resolver.resolves(EvidenceRef(kind="message", id=out.message_id, quote=bad))
+    wrong_time = head.replace("last_inbound=2027-01-04T11:00:00", "last_inbound=2027-01-04T12:00:00")
+    assert wrong_time != head
+    assert not resolver.resolves(EvidenceRef(kind="message", id=out.message_id, quote=wrong_time))
+    swapped = head.replace("last_inbound_id=M-9001", f"last_inbound_id={out.message_id}")
+    assert not resolver.resolves(EvidenceRef(kind="message", id="M-9001", quote=swapped))
+
+
+def test_risk_line_computation_id_resolves(tmp_path):
+    from keystone_agent.runtime.planner import _risk_lines
+    from keystone_agent.specialists.cpm import RiskItem
+
+    item = RiskItem(
+        submittal_id="S-262300-01", at_risk=True, basis="vendor_date",
+        arrival_day=70, late_start_day=60, margin_days=-10,
+    )  # fmt: skip
+    line = _risk_lines([item])[0]
+    cid = line.split(": ", 1)[0]
+    assert cid == "cpm-risk:S-262300-01"
+    store = WorldStore(tmp_path / "w.db")
+    load_seed(store, SEED, T0)
+    res = EvidenceResolver(WorldService(store, VirtualClock(T0)), Ledger(tmp_path / "l.db"), "J1", {cid})
+    assert res.resolves(EvidenceRef(kind="computation", id=cid, quote=line))
+    assert not res.resolves(EvidenceRef(kind="computation", id="S-262300-01"))
+
+
+def test_parties_line_and_comms_item_row_resolve(ctx):
+    """R67 F4."""
+    resolver, _ = ctx
+    world = resolver.world
+    party = next(p for p in world.records_query("party") if p["id"] == "V-VOLTA")
+    word = party["org"].split()[0]
+    ok = f"V-VOLTA org={word} role={party['role']}"
+    assert resolver.resolves(rec("V-VOLTA", ok))
+    assert not resolver.resolves(rec("V-VOLTA", f"V-VOLTA org={word} role=architect"))
+    assert not resolver.resolves(rec("V-VOLTA", "V-VOLTA org=Nonesuch role=" + party["role"]))
+    world.mail_send("V-VOLTA", "Chase S-262300-01", "Date?", None, "k-2", about=["S-262300-01"])
+    sent = [m for m in world.mail_search() if m.to_party == "V-VOLTA"][-1].sent_at
+    row = f"S-262300-01: outbound=1 last_outbound={sent.isoformat(timespec='seconds')}"
+    assert resolver.resolves(rec("S-262300-01", row))
+    assert not resolver.resolves(rec("S-262300-01", "outbound=1 last_outbound=2030-01-01T00:00:00"))
+    assert not resolver.resolves(rec("S-262413-01", row))
+
+
+def test_new_facts_header_quote_resolves_only_when_true(ctx):
+    """R67 F5."""
+    resolver, _ = ctx
+    world = resolver.world
+    body = "Hello. We resubmit S-262300-01 on 2027-01-15. Thanks."
+    _deliver(world, "M-9002", "V-VOLTA", body, T0.replace(hour=12))
+
+    def ok(q):
+        return resolver.resolves(EvidenceRef(kind="message", id="M-9002", quote=q))
+
+    hdr = "M-9002 from=V-VOLTA intent=will_resubmit promised_date=2027-01-15 submittals=S-262300-01 confidence=0.90"
+    assert ok(hdr)
+    assert not ok(hdr.replace("from=V-VOLTA", "from=V-POLAR"))
+    assert not ok(hdr.replace("2027-01-15", "2027-01-20"))
+    assert not ok(hdr.replace("submittals=S-262300-01", "submittals=S-262413-01"))
+    assert not ok(hdr.replace("M-9002", "M-9003"))
+    assert not ok("intent=will_resubmit confidence=0.90")
+    assert ok("commitment[S-262300-01]: date=2027-01-15 strength=firm")
+    assert ok("We resubmit S-262300-01 on 2027-01…")  # truncated verbatim quote

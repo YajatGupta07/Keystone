@@ -114,7 +114,7 @@ def _risk_lines(risk: list[RiskItem] | None) -> list[str]:
     for r in sorted(risk, key=lambda r: r.submittal_id):
         verdict = "unknown" if r.at_risk is None else ("AT RISK" if r.at_risk else "ok")
         line = (
-            f"{r.submittal_id}: {verdict} basis={r.basis} arrival_day={r.arrival_day} "
+            f"cpm-risk:{r.submittal_id}: {verdict} basis={r.basis} arrival_day={r.arrival_day} "
             f"late_start_day={r.late_start_day} margin_days={r.margin_days}"
         )
         quotes = [_flat(e.quote, 120) for e in r.evidence if e.quote]
