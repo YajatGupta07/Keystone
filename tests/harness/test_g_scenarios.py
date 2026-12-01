@@ -85,8 +85,9 @@ def test_no_planner_call_per_wake_for_an_item_job(tmp_path):
     result = run("G-po-ack", tmp_path)
     events = ledger_events(tmp_path, result.job_id)
     assert not any(e.kind is EventKind.decision for e in events)
-    # one compile call, then one extractor call per vendor reply (5 replies) and nothing else
-    assert [c["role"] for c in result.llm_calls] == ["planner"] + ["extractor"] * 5
+    # R72a: the goal routes to a playbook by rule (no compile call), then one extractor call
+    # per vendor reply (5 replies) and nothing else
+    assert [c["role"] for c in result.llm_calls] == ["extractor"] * 5
     assert result.final_state.status == "done" and result.final_state.report is not None
     assert all(line.evidence for line in result.final_state.report.lines)
 

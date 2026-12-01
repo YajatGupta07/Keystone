@@ -133,11 +133,12 @@ from keystone_agent.runtime.decisions import (
 )
 from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
 from keystone_agent.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
-from keystone_agent.runtime.jobspec import CAPABILITIES, JobSpec, compile_job, route_goal
+from keystone_agent.runtime.jobspec import CAPABILITIES, JobSpec, resolve_job, route_goal
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.orchestrator import REGISTRY, CascadeCtx, cascade
 from keystone_agent.runtime.outbox import Outbox, Outcome
 from keystone_agent.runtime.planner import build_state_card, decide, plan_job
+from keystone_agent.runtime.playbooks import default_playbooks
 from keystone_agent.runtime.policy import RateLimit, active_rules
 from keystone_agent.runtime.provenance import (
     auto_reply_signals,
@@ -350,6 +351,7 @@ class Engine:
         self.outbox = outbox
         self.gate = gate
         self.day0 = day0
+        default_playbooks()  # validate the playbook files at start
         self._fold_cache: dict[str, tuple[int, JobState]] = {}
 
     # ---- public API -----------------------------------------------------
@@ -723,7 +725,7 @@ class Engine:
     def _compile(self, ctx: _Wake) -> tuple[JobSpec, list[str]] | None:
         """Compile the goal once; None when the job was refused or the spec is invalid (the
         escalation is raised here, the job then stays blocked on a human)."""
-        result = compile_job(self.gateway_planner, self.world.store, self.state(ctx.job_id).goal)
+        result = resolve_job(self.gateway_planner, self.world.store, self.state(ctx.job_id).goal)
         spec = result.spec
         if result.error or spec is None:
             verdict = "invalid"
@@ -739,6 +741,7 @@ class Engine:
                 "verdict": verdict,
                 "error": result.error,
                 "llm": result.records,
+                "routed_by": result.routed_by,
             },
         )
         if verdict == "ok" and spec is not None:
@@ -754,6 +757,8 @@ class Engine:
                     "plan": Plan(steps=steps).model_dump(mode="json"),
                     "jobspec": spec.model_dump(),
                     "matched_ids": result.matched,
+                    "playbook": spec.playbook,
+                    "routed_by": result.routed_by,
                 },
             )
             return spec, result.matched

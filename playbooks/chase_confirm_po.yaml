@@ -1,0 +1,10 @@
+id: chase_confirm_po
+title: Confirm PO acknowledgments
+matches: [acknowledg, purchase order, po]
+route: items
+primitive: chase_confirm
+item_kind: po_ack
+steps:
+  - {specialist: chase, "on": matched_items}
+tiers: {chase: 2}
+status: builtin

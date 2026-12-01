@@ -1,8 +1,9 @@
 """Job router and compiler for jobs the submittal path was never built for (R68 G2).
 
 ``route_goal`` is deterministic (keywords, no model): a goal that names submittals keeps
-today's path untouched; anything else is compiled once into a ``JobSpec`` by the planner
-model. ``validate_spec`` is code: the model chooses a primitive from a whitelist and a
+today's path untouched. ``route_job`` adds the playbook rules (R72a): one confident item
+playbook becomes a ``JobSpec`` with no model call; anything else is compiled once into a
+``JobSpec`` by the planner model. ``validate_spec`` is code: the model chooses a primitive from a whitelist and a
 selector over real item fields, and a spec that matches no item is invalid. The model writes
 nothing else: items are engine-owned and chased from templates (``runtime/chase.py``).
 """
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from keystone_agent.llm.gateway import CallRecord, Gateway, LLMOutputInvalid
 from keystone_agent.runtime.planner import _flat, load_prompt
+from keystone_agent.runtime.playbooks import Playbook, default_playbooks
 from keystone_agent.world.store import WorldStore
 
 __all__ = [
@@ -25,9 +27,12 @@ __all__ = [
     "SELECTOR_FIELDS",
     "CompileResult",
     "JobSpec",
+    "RouteResult",
     "compile_card",
     "compile_job",
+    "resolve_job",
     "route_goal",
+    "route_job",
     "validate_spec",
 ]
 
@@ -55,11 +60,72 @@ def route_goal(goal: str) -> str:
     return "fat" if _FAT.search(goal) else "compile"
 
 
+def _score(goal: str, pb: Playbook) -> int:
+    """Distinct keywords of the playbook found in the goal (word start, plain inflections)."""
+    return sum(
+        bool(re.search(rf"\b{re.escape(k)}(?:es|ed|ing|s|e)?\b", goal, re.IGNORECASE))
+        for k in pb.matches
+    )
+
+
+def _hints(goal: str, store: WorldStore) -> dict[str, str] | None:
+    """Selector from ids of real parties (holder), equipment and item refs (ref) named in the
+    goal; None when one field would need two values (ambiguous)."""
+    found: dict[str, set[str]] = {"holder": set(), "ref": set()}
+    ids = {
+        "holder": [p["id"] for p in store.query("party") if p["role"] != "agent"],
+        "ref": [e["id"] for e in store.query("equipment")] + [i["ref"] for i in store.query("item")],
+    }
+    for field_, names in ids.items():
+        for name in names:
+            if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", goal, re.IGNORECASE):
+                found[field_].add(name)
+    if any(len(v) > 1 for v in found.values()):
+        return None
+    return {k: next(iter(v)) for k, v in found.items() if v}
+
+
+def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> RouteResult:
+    """The submittal and FAT regexes first (``route_goal``, unchanged); then one item playbook
+    that scores >= 2 alone is a confident match and yields a validated spec; else ``compile``."""
+    route = route_goal(goal)
+    if route != "compile":
+        return RouteResult(route)
+    scores = {
+        pb.id: _score(goal, pb) for pb in playbooks.values() if pb.route == "items"
+    }
+    top = max(scores.values(), default=0)
+    winners = [i for i, n in scores.items() if n == top]
+    if top < 2 or len(winners) != 1:
+        return RouteResult("compile")
+    pb = playbooks[winners[0]]
+    kind = pb.item_kind
+    if kind is None:  # report_items: report on the one kind the goal also names, if any
+        kinds = {p.item_kind for p in playbooks.values() if p.item_kind and scores[p.id] >= 1}
+        kind = kinds.pop() if len(kinds) == 1 else None
+    selector = _hints(goal, store)
+    if selector is None:
+        return RouteResult("compile")
+    spec = JobSpec(primitive=pb.primitive or "", item_kind=kind, selector=selector,
+                   reason=f"rule: playbook {pb.id}", playbook=pb.id)
+    error, matched = validate_spec(spec, store, playbooks)
+    return RouteResult("compile") if error else RouteResult("rule", spec, matched, pb.id)
+
+
 class JobSpec(BaseModel):
     primitive: str
     item_kind: str | None = None
     selector: dict[str, str] = Field(default_factory=dict)
     reason: str = ""
+    playbook: str | None = None  # the item playbook id the spec follows (R72a)
+
+
+@dataclass
+class RouteResult:
+    route: str  # "submittal" | "fat" | "rule" (confident playbook, spec set) | "compile"
+    spec: JobSpec | None = None
+    matched: list[str] = field(default_factory=list)
+    playbook: str | None = None
 
 
 @dataclass
@@ -68,10 +134,17 @@ class CompileResult:
     matched: list[str] = field(default_factory=list)
     error: str | None = None  # None: valid (or unsupported); else why it is invalid
     records: list[dict] = field(default_factory=list)  # CallRecords as dicts
+    routed_by: str = "model"  # "rule" when a playbook matched and no model was called
 
 
-def compile_card(store: WorldStore, goal: str) -> str:
-    """The user message of the compile call: the goal and the world's item vocabulary."""
+def compile_card(store: WorldStore, goal: str, playbooks: dict[str, Playbook] | None = None) -> str:
+    """The user message of the compile call: the playbook menu (static, so first), the goal and
+    the world's item vocabulary."""
+    menu = [
+        f"{p.id}: {p.title} ({p.primitive})"
+        for p in (playbooks if playbooks is not None else default_playbooks()).values()
+        if p.route == "items"
+    ]
     items = store.query("item")
     kinds = []
     for kind in sorted({i["kind"] for i in items}):
@@ -82,6 +155,8 @@ def compile_card(store: WorldStore, goal: str) -> str:
     parties = sorted(p["id"] for p in store.query("party") if p["role"] != "agent")
     equipment = sorted(e["id"] for e in store.query("equipment"))
     lines = [
+        "## PLAYBOOKS",
+        *menu,
         "## GOAL",
         _flat(goal, 500),
         "## ITEM KINDS",
@@ -98,10 +173,21 @@ def compile_card(store: WorldStore, goal: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def validate_spec(spec: JobSpec, store: WorldStore) -> tuple[str | None, list[str]]:
+def validate_spec(
+    spec: JobSpec, store: WorldStore, playbooks: dict[str, Playbook] | None = None
+) -> tuple[str | None, list[str]]:
     """``(error, matched item ids)``. ``unsupported`` is valid here (the engine refuses it)."""
     if spec.primitive not in PRIMITIVES:
         return f"primitive {spec.primitive!r} is not one of {', '.join(PRIMITIVES)}", []
+    if spec.playbook is not None:
+        known = playbooks if playbooks is not None else default_playbooks()
+        pb = known.get(spec.playbook)
+        if pb is None:
+            return f"unknown playbook {spec.playbook!r}", []
+        if pb.route != "items":
+            return f"playbook {pb.id!r} is not an item playbook", []
+        if pb.primitive != spec.primitive:
+            return f"primitive {spec.primitive!r} contradicts playbook {pb.id!r} ({pb.primitive})", []
     if spec.primitive == "unsupported":
         return None, []
     kinds = set(ITEM_KINDS.values())
@@ -123,11 +209,24 @@ def validate_spec(spec: JobSpec, store: WorldStore) -> tuple[str | None, list[st
     return None, matched
 
 
-def compile_job(gateway: Gateway, store: WorldStore, goal: str) -> CompileResult:
+def resolve_job(
+    gateway: Gateway, store: WorldStore, goal: str, playbooks: dict[str, Playbook] | None = None
+) -> CompileResult:
+    """A confident playbook rule (no model call), else the compile call."""
+    playbooks = playbooks if playbooks is not None else default_playbooks()
+    routed = route_job(goal, store, playbooks)
+    if routed.route == "rule":
+        return CompileResult(spec=routed.spec, matched=routed.matched, routed_by="rule")
+    return compile_job(gateway, store, goal, playbooks)
+
+
+def compile_job(
+    gateway: Gateway, store: WorldStore, goal: str, playbooks: dict[str, Playbook] | None = None
+) -> CompileResult:
     """One compile call; an invalid spec gets one repair call, then ``error`` is set."""
     messages = [
         {"role": "system", "content": load_prompt("compile")},
-        {"role": "user", "content": compile_card(store, goal)},
+        {"role": "user", "content": compile_card(store, goal, playbooks)},
     ]
     out = CompileResult()
     for attempt in range(2):
@@ -138,7 +237,7 @@ def compile_job(gateway: Gateway, store: WorldStore, goal: str) -> CompileResult
             break
         _log(out, record)
         out.spec = spec
-        out.error, out.matched = validate_spec(spec, store)
+        out.error, out.matched = validate_spec(spec, store, playbooks)
         if out.error is None:
             return out
         if attempt == 0:

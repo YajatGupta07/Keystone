@@ -1,0 +1,8 @@
+id: submittal_chase
+title: Chase late submittals
+matches: [submittal, resubmit]
+route: submittal
+steps:
+  - {specialist: planner, "on": submittals}
+tiers: {chase: 2}
+status: builtin

@@ -150,7 +150,7 @@ def test_unsupported_goal_is_refused_once_with_the_capability_list(tmp_path):
 def test_invalid_spec_escalates_jobspec_invalid_after_one_repair(tmp_path):
     bad = {"primitive": "chase_confirm", "item_kind": "po_ack", "selector": {"colour": "red"}}
     responder, calls = scripted(bad)
-    sim = run_first_wake(tmp_path, scenario("get the purchase orders acknowledged"), responder)
+    sim = run_first_wake(tmp_path, scenario("sort out the purchase orders"), responder)
     try:
         state = sim.engine.state(sim.job_id)
         assert [e.reason for e in state.escalations] == ["jobspec_invalid"] and state.refused
@@ -165,6 +165,7 @@ def test_valid_goal_logs_the_plan_and_the_validation(tmp_path):
         events = sim.ledger.events(sim.job_id)
         (plan,) = [e for e in events if e.kind is EventKind.plan_proposed]
         assert plan.payload["jobspec"]["primitive"] == "chase_confirm"
+        assert (plan.payload["playbook"], plan.payload["routed_by"]) == ("chase_confirm_po", "rule")
         assert len(plan.payload["matched_ids"]) == 6
         (call,) = [e for e in events if e.kind is EventKind.specialist_call
                    and e.payload.get("name") == "jobspec_validate"]
@@ -184,5 +185,18 @@ def test_report_only_lists_the_matched_items_with_cited_records_and_sends_nothin
         assert all("holder V-DYNAGEN" in ln.text and ln.text.endswith(": open") for ln in lines)
         (call,) = [e for e in sim.ledger.events(sim.job_id) if e.kind is EventKind.plan_proposed]
         assert call.payload["jobspec"]["primitive"] == "report_only"
+    finally:
+        sim.close()
+
+
+def test_ambiguous_goal_is_compiled_by_the_model_and_records_its_playbook(tmp_path):
+    responder, calls = scripted(
+        {"primitive": "chase_confirm", "item_kind": "po_ack", "playbook": "chase_confirm_po"}
+    )
+    sim = run_first_wake(tmp_path, scenario("sort out the purchase orders"), responder)
+    try:
+        (plan,) = [e for e in sim.ledger.events(sim.job_id) if e.kind is EventKind.plan_proposed]
+        assert (plan.payload["playbook"], plan.payload["routed_by"]) == ("chase_confirm_po", "model")
+        assert len(calls) == 1
     finally:
         sim.close()

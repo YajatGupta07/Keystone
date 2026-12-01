@@ -115,6 +115,15 @@ def _last_card(messages: list[dict]) -> str:
 
 
 def _compile(card: str) -> dict:
+    out = _compile_spec(card)
+    # the PLAYBOOKS menu lines read "<id>: <title> (<primitive>)"
+    out["playbook"] = next(
+        (m.split(":", 1)[0] for m in _sections(card).get("PLAYBOOKS", [])
+         if m.endswith(f"({out['primitive']})")), None)
+    return out
+
+
+def _compile_spec(card: str) -> dict:
     sec = _sections(card)
     goal = " ".join(sec.get("GOAL", [])).lower()
     named = {w.strip() for key in ("PARTIES", "EQUIPMENT") for w in " ".join(sec.get(key, [])).split(",")}

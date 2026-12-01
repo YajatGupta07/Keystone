@@ -605,6 +605,11 @@ class Explainer:
                 f"{id_} changed since the decision cited it: its text shows the current "
                 "values, not what the model saw"
             )
+        for e in self.ledger.events(out.job_id) if out.job_id else []:
+            if e.kind is EventKind.plan_proposed and e.payload.get("routed_by"):
+                out.notes.append(
+                    f"job routed by {e.payload['routed_by']} to playbook {e.payload.get('playbook')}"
+                )
         if any(v.withheld for v in views):
             out.notes.append("content withheld (fraud guard): message text is not shown")
         return out

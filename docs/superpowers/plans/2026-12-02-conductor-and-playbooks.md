@@ -1,4 +1,4 @@
-# Conductor (1.2) + playbooks (unseen jobs), spec, 2026-12-02 — DRAFT, awaiting approval
+# Conductor (1.2) + playbooks (unseen jobs), spec, 2026-12-02 — APPROVED 2026-12-01
 
 Designed by Opus. **Not to be coded until the team approves.** Builds on R68 (JobSpec, `item`, chase runner) and R69/R70 (registry + cascade). Track goal: Amber Computer handles jobs it has seen (playbooks) and jobs it has not (compose primitives → check → human approves once → saved as a playbook), and conducts specialist agents for a big goal (1.2), catching disagreements.
 

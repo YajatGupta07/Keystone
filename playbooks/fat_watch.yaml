@@ -1,0 +1,9 @@
+id: fat_watch
+title: Watch a factory acceptance test
+matches: [fat, factory acceptance, factory test]
+route: fat
+steps:
+  - {specialist: fat_read, "on": vendor_mail}
+  - {specialist: cascade, "on": fat_result}
+tiers: {cascade: 2}
+status: builtin

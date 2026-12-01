@@ -1,0 +1,10 @@
+id: collect_closeout_docs
+title: Collect closeout documents
+matches: [closeout, close-out, o&m, warranty, document]
+route: items
+primitive: collect_doc
+item_kind: closeout_doc
+steps:
+  - {specialist: chase, "on": matched_items}
+tiers: {chase: 2}
+status: builtin
