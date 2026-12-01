@@ -86,6 +86,10 @@ If the default local endpoint is not running, a live run adds
 `no local Ollama at http://localhost:11434/v1; use --profile groq`.
 Keystone never falls back to canned answers.
 
+**See a run as a story.** `uv run keystone story A3` turns a finished run's ledger and world into
+one offline HTML page (`runs/A3/story.html`): a step-through timeline with Prev / Next / Play
+and arrow keys, every card traceable to its `#seq`. Add `--open` to launch it.
+
 ### Use it from another agent (MCP)
 
 Keystone is two MCP servers:

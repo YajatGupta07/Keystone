@@ -2,6 +2,7 @@
 
     keystone run A3-late-submittals --mode replay      # one scenario, graded
     keystone demo                                      # the same, from the committed cassette
+    keystone story A3                                  # a finished run as a step-through HTML page
     keystone serve                                     # the "keystone" MCP server (stdio)
     keystone serve-world                               # the read-only "alpha-world" MCP server
     keystone bench-models --models qwen3:14b,qwen3:8b  # which local model to use
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
@@ -46,6 +48,7 @@ from keystone_agent.llm.cassette import CassetteCorrupt
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
 from keystone_agent.mcp.keystone_server import build_keystone_server
 from keystone_agent.mcp.world_server import build_world_server
+from keystone_agent.story import HINT, RunMissing, load_run, render_story
 
 app = typer.Typer(
     help="Keystone: a durable procurement agent.",
@@ -183,6 +186,33 @@ def run(
         typer.echo(line)
     ok = not result.checkpoints.failed and result.invariants.ok
     raise typer.Exit(0 if ok else 1)
+
+
+@app.command()
+def story(
+    scenario_id: Annotated[str, typer.Argument(help="Scenario id or file name, e.g. A3.")],
+    run_dir: Annotated[
+        Path | None, typer.Option(help="Finished run directory (default runs/<scenario id>).")
+    ] = None,
+    out: Annotated[Path | None, typer.Option(help="Output file (default <run dir>/story.html).")] = None,
+    open_it: Annotated[bool, typer.Option("--open", help="Open the page in a browser.")] = False,
+) -> None:
+    """Render a finished run's ledger and world as a step-through HTML page (reads only)."""
+    try:
+        scenario = find_scenario(REPO_ROOT, scenario_id)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    run_dir = run_dir if run_dir is not None else REPO_ROOT / "runs" / scenario.id
+    try:
+        page = render_story(scenario.id, load_run(run_dir))
+    except RunMissing as e:
+        typer.echo(f"{e}; {HINT.format(scenario=scenario_id)}", err=True)
+        raise typer.Exit(2) from None
+    path = out if out is not None else run_dir / "story.html"
+    path.write_text(page, encoding="utf-8")
+    typer.echo(f"wrote {path}")
+    if open_it:
+        webbrowser.open(path.resolve().as_uri())
 
 
 @app.command()
