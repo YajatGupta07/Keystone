@@ -47,8 +47,14 @@ ITEM_KINDS = {"chase_confirm": "po_ack", "collect_doc": "closeout_doc"}  # primi
 SELECTOR_FIELDS = frozenset({"id", "kind", "ref", "holder", "status", "due", "expects", "answer"})
 CAPABILITIES = (
     "chase_confirm (get purchase orders acknowledged), collect_doc (get closeout documents "
-    "sent), report_only (list tracked items and their status), and the submittal log job"
+    "sent), report_only (list tracked items and their status), the submittal log job, and plans "
+    "composed from find_vendors, compare_bids, spec_check, chase, collect_doc and report"
 )
+_SLOT_HELP = {
+    "package": '{"package": "<id from PACKAGES>"}',
+    "items": "a non-empty selector over ITEM FIELDS (not kind; the step sets it) that matches items",
+    "items?": "{} or a selector over ITEM FIELDS (not kind)",
+}
 # R72d: the steps a composed plan (unseen job) may use, each mapped to code that already exists.
 # step -> (tier, what its slots name). The tier is read from here, never from the model: a step
 # that sends is Tier 2. "package": a real package id (slot ``package``); "items": a selector over
@@ -300,7 +306,8 @@ def compile_card(store: WorldStore, goal: str, playbooks: dict[str, Playbook] | 
         "## PRIMITIVES",
         ", ".join(PRIMITIVES),
         "## COMPOSE STEPS",
-        ", ".join(f"{n} (slot {k})" for n, (_, k) in COMPOSE_STEPS.items()),
+        *(f"{n}: slots {_SLOT_HELP[k]}" for n, (_, k) in COMPOSE_STEPS.items()),
+        "report must be the last step, once; steps run in the order given",
         "## PACKAGES",
         *(f"{p['id']}: {p['title']} ({p['equipment_class']})" for p in store.query("package")),
     ]
