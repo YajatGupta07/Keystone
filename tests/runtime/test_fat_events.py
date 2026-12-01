@@ -146,3 +146,11 @@ def test_cascades_that_outrun_the_per_wake_budget_resume_next_wake(tmp_path):
     done = [e for e in evs if e.kind is EventKind.engine_note and "cascade_done" in e.payload]
     assert len(done) == 4 and all(d.payload["limit"] is None for d in done)
     assert result.final_state.status == "done"
+
+
+def test_lowercase_fat_word_does_not_route_to_the_fat_watch():
+    from keystone_agent.runtime.jobspec import route_goal
+
+    assert route_goal("Cut the fat from the budget and report") != "fat"
+    assert route_goal("Watch the FAT of SWGR-2A") == "fat"
+    assert route_goal("Track the factory acceptance test for the switchgear") == "fat"

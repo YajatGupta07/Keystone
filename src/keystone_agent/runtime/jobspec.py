@@ -39,7 +39,12 @@ CAPABILITIES = (
     "sent), report_only (list tracked items and their status), and the submittal log job"
 )
 _SUBMITTAL = re.compile(r"submittal|resubmit", re.IGNORECASE)
-_FAT = re.compile(r"\bFAT\b|factory[ -](?:acceptance|test)", re.IGNORECASE)
+# "FAT", "factory test", or lowercase "fat" only next to an equipment tag ("fat of SWGR-2A"):
+# "cut the fat from the budget" is not a factory test
+_FAT = re.compile(
+    r"\bFAT\b|(?i:factory[ -](?:acceptance|test))"
+    r"|(?i:\bfat\b)(?=.*\b[A-Z]{2,}-\d)|\b[A-Z]{2,}-\d\w*\b.*(?i:\bfat\b)"
+)
 
 
 def route_goal(goal: str) -> str:
