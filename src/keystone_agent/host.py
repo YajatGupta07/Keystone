@@ -187,6 +187,16 @@ class Host:
         sim.step_until(t, until_quiet=until_quiet)
         return self.status()
 
+    def step(self) -> dict:
+        """One instant of events: the clock jumps to the next timer and handles what is due
+        then. Does nothing when no timer is left. Returns ``status()``."""
+        sim = self.sim
+        self._job(None)
+        at = sim.clock.next_at()
+        if at is not None:
+            sim.step_until(at)
+        return self.status()
+
     def status(self) -> dict:
         sim = self.sim
         state = sim.engine.state(sim.job_id) if sim.job_id else None
@@ -285,14 +295,15 @@ class Host:
                 return intent
         raise ValueError(f"unknown approval id {approval_id!r}")
 
-    def approve(self, approval_id: str, digest: str | None = None) -> dict:
-        """``digest`` (optional, R45): the digest shown by ``approvals``; a mismatch is
+    def approve(self, approval_id: str, digest: str | None = None, by: str = "human") -> dict:
+        """``by``: who approved, as written in the ledger (the live UI passes ``presenter``).
+        ``digest`` (optional, R45): the digest shown by ``approvals``; a mismatch is
         refused and nothing is approved. The outcome is ``stale`` when the world changed
         since the approval was asked (nothing sent; Keystone re-plans)."""
         intent = self._intent(approval_id)
         if intent.status != "awaiting_approval":
             raise ValueError(f"approval {approval_id} is {intent.status}, not awaiting")
-        outcome = self.sim.approve(approval_id, digest=digest)
+        outcome = self.sim.approve(approval_id, by=by, digest=digest)
         return {
             "approval_id": approval_id,
             "status": outcome.status if outcome else "restarted",

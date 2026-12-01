@@ -90,6 +90,27 @@ Keystone never falls back to canned answers.
 one offline HTML page (`runs/A3/story.html`): a step-through timeline with Prev / Next / Play
 and arrow keys, every card traceable to its `#seq`. Add `--open` to launch it.
 
+### The live demo page
+
+```bash
+uv run keystone ui       # replay + groq cassettes: no key, no network. Opens http://127.0.0.1:8765/
+# --port N, --mode live|record (needs GROQ_API_KEY, --profile groq), --no-open
+```
+
+You pick a job, and the agent really runs, one step at a time, in plain English. Every external
+action (an email, a purchase order) stops and waits for you to click Approve or Reject; the ledger
+records `by: presenter`. Buttons: Start, Next step, Run until I'm needed, Approve, Reject,
+Simulate a crash, Start again. It binds 127.0.0.1 only. In replay mode the four main jobs run to the
+end (A3, G-po-ack, C2-procure-switchgear, C2-procure-disagreement); an edited goal needs live mode.
+Details: `docs/walkthroughs/live-ui.md`.
+
+**Two-minute script.** (1) Pick "Buy the 480 V switchgear", press Start: the agent reads the job
+and plans. (2) Press "Run until I'm needed": it compares the bids, checks them against the spec and
+stops at "Place a purchase order with Volta Switchgear Co.: $155,500.00". (3) Say: nothing is sent
+until a person says so. Press "Simulate a crash", show it restarts and still waits. (4) Press
+Approve, then "Run until I'm needed": Volta replies with a ship date and the final report appears,
+each line with its evidence ids.
+
 ### Use it from another agent (MCP)
 
 Keystone is two MCP servers:

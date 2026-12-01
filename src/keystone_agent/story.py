@@ -13,6 +13,25 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+# plain-English card titles for the deterministic helpers ("specialists"); unknown names pass through
+SPECIALIST_TITLES = {
+    "scope_check": "Checked the job is something I may do",
+    "cpm_risk": "Checked which submittals threaten the schedule",
+    "find_vendors": "Looked up vendors",
+    "compare_bids": "Compared the bids",
+    "spec_check": "Checked the quotes against the spec",
+    "reconcile": "Cross-checked the numbers",
+    "place_order": "Drafted the purchase order",
+    "watch_delivery": "Started watching the delivery",
+}
+WAKE_REASONS = {
+    "start": "started the job", "inbound": "a reply arrived", "timer": "a wait ended",
+    "approval": "an approval was decided", "restart": "restarted after a crash",
+    "world_change": "the project record changed", "scope_override": "a person lifted the refusal",
+}
+KIND_TITLES = {"plan_approved": "Plan approved", "memory_write": "Noted for next time"}
+YOU = "presenter"  # the live UI's human approver; shown as "you"
+
 HINT = "run it first: keystone run {scenario} --mode replay --profile groq"
 HIDDEN = {"engine_note"}
 
@@ -52,12 +71,31 @@ def load_run(run_dir: Path) -> dict:
         parties = {
             i: json.loads(d) for i, d in wld.execute("select id, data from entities where entity='party'")
         }
+        policies = {
+            i: json.loads(d).get("text", "")
+            for i, d in wld.execute("select id, data from entities where entity='policy'")
+        }
     except (sqlite3.Error, ValueError) as err:
         raise RunMissing(f"{run_dir} does not hold a readable ledger.db/world.db ({err})") from err
     finally:
         led.close()
         wld.close()
-    return {"events": events, "messages": messages, "parties": parties}
+    return {"events": events, "messages": messages, "parties": parties, "policies": policies}
+
+
+def live_data(sim) -> dict:
+    """The same dict ``load_run`` returns, read from a running ``Simulation`` (no files)."""
+    events = [
+        {"seq": ev.seq, "kind": str(ev.kind), "sim_time": ev.sim_time.isoformat(),
+         "parent_seq": ev.parent_seq, "payload": ev.payload}
+        for ev in sim.ledger.events(sim.job_id or None)
+    ]
+    return {
+        "events": events,
+        "messages": {m["id"]: m for m in sim.store.query("message")},
+        "parties": {p["id"]: p for p in sim.store.query("party")},
+        "policies": {p["id"]: p.get("text", "") for p in sim.store.query("policy")},
+    }
 
 
 # ---------------------------------------------------------------- small html helpers
@@ -178,10 +216,26 @@ def _status(s: dict) -> str:
 
 
 def render_story(scenario: str, data: dict) -> str:
+    """The whole run as one self-contained step-through page."""
+    return _page(scenario, **build_story(data))
+
+
+def _org(parties: dict, pid: str | None) -> str:
+    p = parties.get(pid or "") or {}
+    return str(p.get("org") or p.get("name") or pid or "someone")
+
+
+def build_story(data: dict) -> dict:
+    """Plain-English cards for a run, shared by ``keystone story`` and ``keystone ui``.
+
+    Returns ``goal, first, last, stats, steps`` (``steps`` = ``[(day, card html)]``, in order;
+    an outbox card keeps its slot while it grows) and ``models``."""
     events, msgs, parties = data["events"], data["messages"], data["parties"]
+    policies = data.get("policies") or {}
     steps: list[tuple[str, str]] = []  # (day, html)
     outbox: dict[str, dict] = {}  # intent key -> mutable card state
     approvals: dict[str, str] = {}  # approval_id -> key
+    asked_at: dict[str, str] = {}  # approval_id -> sim_time it was requested
     stats = {"sent": 0, "replies": 0, "esc": 0, "auto": 0, "human": 0, "restarts": 0, "llm": 0}
     models: dict[str, None] = {}
     goal, first, last = "", None, None
@@ -222,12 +276,13 @@ def render_story(scenario: str, data: dict) -> str:
                 steps.append((day, _card("plan", seq, "Plan", f"<ol>{li}</ol>")))
             elif k == "wake":
                 steps.append((day, (f'<div class="wake step"><span class=seq>#{seq}</span>'
-                                    f"woke: {e(p.get('reason'))} · "
+                                    f"checked in: {e(WAKE_REASONS.get(p.get('reason'), p.get('reason')))} · "
                                     f"{datetime.fromisoformat(ev['sim_time']):%H:%M}</div>")))
             elif k == "specialist_call":
                 title, inner = _specialist(p, parties)
                 tag = f"← step #{ev['parent_seq']}" if ev["parent_seq"] else ""
-                steps.append((day, _card("specialist", seq, p.get("name", "specialist"),
+                steps.append((day, _card("specialist", seq,
+                                         SPECIALIST_TITLES.get(p.get("name"), p.get("name", "check")),
                                          f"<p>{e(title)}</p>{inner}", tag)))
             elif k == "policy_eval":
                 s = slot(p.get("key", ""), ev)
@@ -239,7 +294,8 @@ def render_story(scenario: str, data: dict) -> str:
             elif k == "approval_requested":
                 s = slot(p.get("key", ""), ev)
                 approvals[p.get("approval_id", "")] = p.get("key", "")
-                s["log"].append(("t", "approval requested"))
+                asked_at[p.get("approval_id", "")] = ev["sim_time"]
+                s["log"].append(("t", "waiting for approval"))
                 s["tier2"] = True
             elif k in ("approval_granted", "approval_denied"):
                 s = slot(approvals.get(p.get("approval_id", ""), ""), ev)
@@ -247,9 +303,16 @@ def render_story(scenario: str, data: dict) -> str:
                     by = p.get("by")
                     stats["auto" if by == "auto" else "human"] += 1
                     s["by"] = by
-                    s["log"].append(("t", "auto-approved (simulation)" if by == "auto" else f"approved by {by}"))
+                    who = "you" if by == YOU else by
+                    hours = 0.0
+                    if p.get("approval_id") in asked_at:
+                        hours = (datetime.fromisoformat(ev["sim_time"])
+                                 - datetime.fromisoformat(asked_at[p["approval_id"]])).total_seconds() / 3600
+                    after = f" ({hours:g} simulated hours after it was asked)" if hours and by != "auto" else ""
+                    s["log"].append(("t", "auto-approved (simulation)" if by == "auto"
+                                     else f"approved by {who}{after}"))
                 else:
-                    s["log"].append(("t", "DENIED"))
+                    s["log"].append(("t", "DENIED" + (f": {p['note']}" if p.get("note") else "")))
                     s["bad"] = True
             elif k == "effect_executed":
                 s = slot(p.get("key", ""), ev)
@@ -305,7 +368,8 @@ def render_story(scenario: str, data: dict) -> str:
                 m = msgs.get(mid, {})
                 quotes = [q.get("text", "") for q in facts.get("quotes", [])]
                 quotes += [a.get("quote") or "" for a in p.get("item_answers") or []]
-                rows = [(f, facts[f]) for f in ("intent", "commitment", "promised_date") if facts.get(f)]
+                names = {"intent": "reply type", "commitment": "commits to", "promised_date": "promised date"}
+                rows = [(names[f], facts[f]) for f in names if facts.get(f)]
                 rows += [(f"item {a.get('item_id')}", f"{a.get('value')} ({a.get('reason')})")
                          for a in p.get("item_answers") or []]
                 conf = (p.get("confidence") or {}).get("value")
@@ -313,8 +377,9 @@ def render_story(scenario: str, data: dict) -> str:
                 conf_s = f"<span class=chip>confidence {e(conf)}</span>" if conf is not None else ""
                 body = _mark(m.get("body", ""), quotes) if m else "<i>(message not in world)</i>"
                 frm = m.get("from_party") or p.get("from_party")
+                said = f": ships {facts['promised_date']}" if facts.get("promised_date") else ""
                 steps.append((day, _card(
-                    "reply", seq, "Incoming reply",
+                    "reply", seq, f"{_org(parties, frm)} replied{said}",
                     f"<p class=from>from {_who(parties, frm)} <span class=dim>{e(mid)}</span></p>"
                     f"<p class=subj>{e(m.get('subject'))}</p><blockquote>{body}</blockquote>"
                     f"<div class=chips>{fields}{conf_s}</div>")))
@@ -325,7 +390,7 @@ def render_story(scenario: str, data: dict) -> str:
                 if d.get("done"):
                     waits.append("job done")
                 if waits:
-                    steps.append((day, _card("decision", seq, "Decision",
+                    steps.append((day, _card("decision", seq, "What happens next",
                                              "".join(f"<p>{e(w)}</p>" for w in waits))))
             elif k == "escalation":
                 stats["esc"] += 1
@@ -334,7 +399,7 @@ def render_story(scenario: str, data: dict) -> str:
                 opts = "".join(f"<span class=chip>{e(o)}</span>" for o in x.get("options") or [])
                 steps.append((day, _card(
                     "escalation" + (" disagree" if dis else ""), seq,
-                    "Disagreement: needs a human" if dis else "Escalation: needs a human",
+                    "Two checks disagree: needs a person" if dis else "Needs a decision from a person",
                     f"<p class=big>{e(x.get('question'))}</p><p class=dim>about {e(x.get('about'))} · "
                     f"confidence {e(x.get('confidence'))}</p>{_chips(x.get('evidence'))}"
                     f"<div class=chips>{opts}</div>")))
@@ -349,7 +414,7 @@ def render_story(scenario: str, data: dict) -> str:
                 steps.append((day, _card("report", seq, "Final report",
                                          f"<ul class=lines>{lines}</ul>{risk}{drop}")))
             else:  # plan_approved, memory_write, anything new: never crash
-                steps.append((day, _card("generic", seq, k, f"<pre>{_compact(p)}</pre>")))
+                steps.append((day, _card("generic", seq, KIND_TITLES.get(k, k), f"<pre>{_compact(p)}</pre>")))
         except (TypeError, AttributeError, ValueError, KeyError):
             steps.append((day, _card("generic", seq, f"{k} (unrendered)", f"<pre>{_compact(p)}</pre>")))
 
@@ -358,8 +423,11 @@ def render_story(scenario: str, data: dict) -> str:
         args = a.get("args") or {}
         seq = s.get("seq", ev["seq"])
         pol = "".join(
-            f"<p class='policy {'no' if v.get('verdict') == 'block' else ''}'>policy {e(v.get('rule_id'))}: "
-            f"{e(v.get('verdict'))} <span class=dim>{e(v.get('detail'))}</span></p>" for v in s["policy"])
+            f"<p class='policy {'no' if v.get('verdict') == 'block' else ''}'>Checked the site rule "
+            f"{e(v.get('rule_id'))}"
+            f"{': ' + e(policies[v['rule_id']]) if policies.get(v.get('rule_id')) else ''}"
+            f" &mdash; {'BLOCKED' if v.get('verdict') == 'block' else 'OK'} "
+            f"<span class=dim>{e(v.get('detail'))}</span></p>" for v in s["policy"])
         blocked = any(v.get("verdict") == "block" for v in s["policy"])
         bad = " bad" if s["bad"] or blocked else ""
         status = _status(s)
@@ -377,13 +445,13 @@ def render_story(scenario: str, data: dict) -> str:
                 m = msgs.get(s.get("msg"), {})
                 to = (a.get("target") or {}).get("party_id") or m.get("to_party")
                 if s.get("tier2"):
-                    tier = ("Tier 2 · approval required — auto-approved (simulation)" if s.get("by") == "auto"
-                            else f"Tier 2 · approved by {s['by']}" if s.get("by")
-                            else "Tier 2 · approval required")
+                    tier = ("Needed approval — auto-approved (simulation)" if s.get("by") == "auto"
+                            else f"Needed approval — approved by {'you' if s['by'] == YOU else s['by']}"
+                            if s.get("by") else "Needs approval")
                 else:
-                    tier = "Tier 1"
+                    tier = "No approval needed"
                 html = _card(
-                    "email" + bad, seq, "Outgoing email",
+                    "email" + bad, seq, f"Emailed {_org(parties, to)}",
                     f"<p class=from>to {_who(parties, to)}</p>"
                     f"<p class=subj>{e(args.get('subject') or m.get('subject'))}</p>"
                     f"<blockquote>{e(args.get('body') or m.get('body'))}</blockquote>"
@@ -396,7 +464,8 @@ def render_story(scenario: str, data: dict) -> str:
             html = _card("generic", seq, "outbox entry (unrendered)", f"<pre>{_compact(a)}</pre>")
         steps[s["idx"]] = (steps[s["idx"]][0], html)
 
-    return _page(scenario, goal, first, last, stats, steps, list(models))
+    return {"goal": goal, "first": first, "last": last, "stats": stats, "steps": steps,
+            "models": list(models)}
 
 
 def _page(scenario: str, goal: str, first: str | None, last: str | None, stats: dict,
