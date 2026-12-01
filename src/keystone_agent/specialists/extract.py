@@ -360,6 +360,10 @@ def _verify_commitments(
     return kept, len(kept) < len(facts.commitments)
 
 
+def _unquoted(body: str) -> str:
+    return "\n".join(x for x in body.splitlines() if not x.lstrip().startswith(">"))
+
+
 def verify_quotes(facts: ReplyFacts, body: str, known_submittal_ids: list[str]) -> ReplyFacts:
     """Return a new ReplyFacts keeping only what the email text actually supports."""
     norm_body = normalize_text(body)
@@ -373,7 +377,8 @@ def verify_quotes(facts: ReplyFacts, body: str, known_submittal_ids: list[str]) 
         promised is not None
         and facts.commitments
         and all(c.date == promised for c in facts.commitments)
-        and len(quote_dates(norm_body)) == 1  # the email states one date only
+        # the email states one date only (quoted '>' lines are our own mail, as _date_contexts)
+        and len(quote_dates(normalize_text(_unquoted(body)))) == 1
     ):
         # R66 (live A3b run): one shared date is the scalar promise; per-submittal
         # commitments add nothing, and a missing one must not halve the confidence

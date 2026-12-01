@@ -42,7 +42,7 @@ from keystone_agent.harness.simulation import REPO_ROOT, CrashHook
 from keystone_agent.host import Host, Mode, build_gateways, find_scenario
 from keystone_agent.llm import bench
 from keystone_agent.llm.cassette import CassetteCorrupt
-from keystone_agent.llm.gateway import LLMUnavailable
+from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss
 from keystone_agent.mcp.keystone_server import build_keystone_server
 from keystone_agent.mcp.world_server import build_world_server
 
@@ -161,7 +161,15 @@ def run(
             crash_at=crash_at,
             repo_root=REPO_ROOT,
         )
-    except LLMUnavailable as e:  # includes ReplayMiss
+    except ReplayMiss as e:  # R67 F2b: not a missing key
+        typer.echo(
+            f"cassette missing or out of date for {scenario.id}: "
+            "re-record with --mode record --profile groq",
+            err=True,
+        )
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    except LLMUnavailable as e:
         typer.echo(NEEDS_KEY, err=True)
         typer.echo(str(e), err=True)
         for url in _unreachable_local(cfg, e):

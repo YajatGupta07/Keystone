@@ -99,10 +99,9 @@ def test_cli_replay_miss_exits_2(tmp_path, monkeypatch):
     assert result.exit_code == 2
     lines = result.output.splitlines()
     assert lines[0] == (
-        "this job needs a model: set GROQ_API_KEY and pass --profile groq, "
-        "or run Ollama locally, or use --mode replay"
+        "cassette missing or out of date for A3: re-record with --mode record --profile groq"
     )
-    assert NEEDS_KEY == lines[0] and "KEYSTONE_API_KEY" not in result.output
+    assert NEEDS_KEY not in result.output and "KEYSTONE_API_KEY" not in result.output
     assert "no cassette entry" in lines[1]  # the underlying cause
 
 
@@ -127,7 +126,7 @@ def test_cli_demo_without_cassette_exits_2(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["demo", "--config", str(write_config(tmp_path, REAL_TOML))])
     assert result.exit_code == 2
-    assert NEEDS_KEY in result.output
+    assert "cassette missing or out of date for" in result.output  # a replay miss (R67 F2b)
 
 
 def test_cli_run_fake_mode_exit_0(tmp_path):
@@ -305,7 +304,12 @@ def test_replay_with_groq_profile_needs_no_key(tmp_path, monkeypatch):
         app, ["run", "A3", "--profile", "groq", "--mode", "replay",
               "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path, REAL_TOML))],
     )  # fmt: skip
-    assert result.exit_code == 2 and NEEDS_KEY in result.output  # a replay miss, not a key error
+    # a replay miss, not a key error (R67 F2b)
+    assert result.exit_code == 2 and NEEDS_KEY not in result.output
+    assert (
+        "cassette missing or out of date for A3: "
+        "re-record with --mode record --profile groq"
+    ) in result.output
 
 
 def test_unknown_profile_is_a_usage_error():

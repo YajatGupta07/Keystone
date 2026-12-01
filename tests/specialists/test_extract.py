@@ -629,3 +629,29 @@ def test_shared_date_commitments_fall_back_to_the_scalar_promise():
     out = verify_quotes(facts, body, ["S-262300-01", "S-262413-01"])
     assert out.commitments == [] and out.confidence == 0.95
     assert sorted(out.submittal_ids) == ["S-262300-01", "S-262413-01"]
+
+
+def test_shared_date_fallback_ignores_dates_in_quoted_lines():
+    """R67 F9: a date in our own quoted '>' line is not a second date the vendor stated."""
+    body = (
+        "We will resubmit S-262300-01 and S-262413-01 on 2027-01-15.\n"
+        "> On 2027-01-05 Keystone wrote: please send S-262300-01 by 2027-01-08."
+    )
+    facts = ReplyFacts(
+        message_id="M-5",
+        submittal_ids=["S-262300-01", "S-262413-01"],
+        intent="will_resubmit",
+        promised_date="2027-01-15",
+        quotes=[{"field": "promised_date", "text": "2027-01-15"}],
+        commitments=[
+            {
+                "submittal_id": "S-262413-01",
+                "date": "2027-01-15",
+                "quote": "S-262413-01 on 2027-01-15",
+            }
+        ],
+        suspicious_instruction=False,
+        confidence=0.95,
+    )
+    out = verify_quotes(facts, body, ["S-262300-01", "S-262413-01"])
+    assert out.commitments == [] and out.confidence == 0.95
