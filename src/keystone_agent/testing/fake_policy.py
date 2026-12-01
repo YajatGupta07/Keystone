@@ -118,6 +118,10 @@ def _compile(card: str) -> dict:
     sec = _sections(card)
     goal = " ".join(sec.get("GOAL", [])).lower()
     named = {w.strip() for key in ("PARTIES", "EQUIPMENT") for w in " ".join(sec.get(key, [])).split(",")}
+    # ITEM KINDS lines read "<kind>: N items, refs PO-2601, PO-2602, holders V-..."
+    for line in sec.get("ITEM KINDS", []):
+        if ", refs " in line:
+            named |= {w.strip() for w in line.split(", refs ", 1)[1].split(", holders", 1)[0].split(",")}
     selector: dict[str, str] = {}
     for word in sorted(named):
         if word and word.lower() in goal:

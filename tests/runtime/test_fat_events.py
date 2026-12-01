@@ -123,3 +123,26 @@ def test_the_fat_job_is_scoped_to_the_equipment_its_goal_names(tmp_path):
 
     result, _ = run_h1(tmp_path / "run", edit)
     assert result.checkpoints.failed == [] and result.final_state.status == "done"
+
+
+def test_cascades_that_outrun_the_per_wake_budget_resume_next_wake(tmp_path):
+    """M7: three results in one wake need more than 12 calls; the rest waits, never drops."""
+
+    def edit(sc):
+        base = sc.events[0]
+        extra = []
+        for body in (
+            "Hi Lee, the SWGR-2A re-test passed, FAT is complete. Regards, Ana (synthetic)",
+            "Hi Lee, SWGR-2A failed its FAT again, re-test on 2027-02-08. Regards, Ana (synthetic)",
+        ):
+            ev = base.model_copy(deep=True)
+            ev.data["body"] = body
+            extra.append(ev)
+        sc.events[1:1] = extra
+
+    result, evs = run_h1(tmp_path, edit)
+    reasons = reasons_of(evs)
+    assert not any(r.startswith("cascade_limit") for r in reasons)
+    done = [e for e in evs if e.kind is EventKind.engine_note and "cascade_done" in e.payload]
+    assert len(done) == 4 and all(d.payload["limit"] is None for d in done)
+    assert result.final_state.status == "done"

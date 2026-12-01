@@ -276,6 +276,11 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 - **Two job families.** Late-submittal chasing (A3) and tracked-item chasing (PO
   acknowledgements, closeout documents; R68) and the failed-factory-test cascade (R69, one
   fixed chain over one piece of equipment). The other OFCI phases are not built yet.
+- **Goal routing is keywords.** `route_goal` is deterministic and cannot read negation or mixed
+  goals: "do not chase submittals" still routes to the submittal path, and a goal that mixes
+  submittals with purchase orders is a submittal job. A goal containing the word "fat" (any
+  case) is routed to the FAT watch. Rephrase such goals, or use the compiler path by naming
+  neither.
 - **No-key demo recording pending.** `keystone demo` needs a committed real-model recording.
 - **Rule-raised escalations are certain by design.** Escalations raised by deterministic
   checks carry confidence 1.0 with the rule as their signal; everything model-derived is

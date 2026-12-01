@@ -1275,10 +1275,15 @@ class Engine:
             if report == last:
                 self._append(ctx, EventKind.engine_note, {"cascade_done": cid, "report": report, "repeat": True, "message_id": mid})
                 continue
-            self._run_cascade(ctx, ev.seq, cid, p, report)
+            if not self._run_cascade(ctx, ev.seq, cid, p, report):
+                self._mark_wake_error(ctx, "cascade_budget")  # resume in an hour (R70)
+                break
             last = report
 
-    def _run_cascade(self, ctx: _Wake, trigger: int, cid: str, p: dict, report: list) -> None:
+    def _run_cascade(self, ctx: _Wake, trigger: int, cid: str, p: dict, report: list) -> bool:
+        """Run one cascade. False when earlier cascades of this wake used up the per-wake call
+        budget: nothing is marked done, so the next wake resumes it (R70). A cascade that
+        exceeds its own limits is escalated ``cascade_limit`` and done."""
         fat = p["fat"]
         values = {"fat_report": {
             "message_id": p["message_id"], "equipment_id": fat["equipment_id"],
@@ -1304,8 +1309,11 @@ class Engine:
             return seq
 
         cc = CascadeCtx(cid, trigger, values, log, engine=self, wake=ctx)
-        result = cascade(cc, REGISTRY, {"fat_report"}, max_calls=MAX_CASCADE_CALLS - ctx.cascade_calls)
+        budget = MAX_CASCADE_CALLS - ctx.cascade_calls
+        result = cascade(cc, REGISTRY, {"fat_report"}, max_calls=budget)
         ctx.cascade_calls += result.calls
+        if result.limit == "calls" and budget < MAX_CASCADE_CALLS:
+            return False
         if result.rejected:  # R70: a step that failed or whose output did not verify
             names = ", ".join(n for n, _ in result.rejected)
             score = deterministic("cascade_error")
@@ -1339,6 +1347,7 @@ class Engine:
                 score=score,
             )
         self._append(ctx, EventKind.engine_note, {"cascade_done": cid, "report": report, "limit": result.limit, "message_id": p["message_id"]})
+        return True
 
     def _cascade_policy_eval(self, cc: CascadeCtx, action: Action, verdicts: list) -> None:
         """Log the ship-release rule verdicts once per cascade, as any policy evaluation."""

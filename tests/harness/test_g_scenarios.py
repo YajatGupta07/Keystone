@@ -155,3 +155,12 @@ def test_a_price_reply_never_confirms_an_item(tmp_path):
     result, _ = adversarial(tmp_path, body)
     assert world_get(tmp_path, "item", "IT-PO-0001")["status"] != "confirmed"
     assert "price_change" in [e.reason for e in result.final_state.escalations]
+
+
+def test_a_goal_naming_one_po_by_ref_chases_exactly_that_item(tmp_path):
+    """R70 M9: the fake compiler reads refs from the ITEM KINDS section of the card too."""
+    sc = load_scenario(SCENARIOS / "G-po-ack.yaml")
+    sc.job = "Make sure Volta confirms PO-2601."
+    run(sc, tmp_path)
+    mail = outbound(tmp_path)
+    assert [(to, subj.split("(")[1]) for to, subj, _ in mail] == [("V-VOLTA", "IT-PO-0001)")]
