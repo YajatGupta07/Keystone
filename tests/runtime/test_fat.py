@@ -117,3 +117,35 @@ def test_a_cascade_over_the_per_wake_call_limit_escalates(tmp_path, monkeypatch)
     reasons = [e.payload["escalation"]["reason"] for e in evs if e.kind is EventKind.escalation]
     assert any(r.startswith("cascade_limit:") for r in reasons)
     assert not any(r.startswith("fat_slip") for r in reasons)  # it stopped before the alert
+
+
+def test_a_fat_quote_must_name_its_equipment_when_the_sender_has_several():
+    q = "the re-test passed, FAT is complete"
+    two = {"SWGR-2A", "SWBD-2B"}
+    assert not verify_fat(read("passed", q), q, SENT, two)[0]
+    named = "the SWGR-2A re-test passed, FAT is complete"
+    assert verify_fat(read("passed", named), named, SENT, two)[0]
+    other = "the SWBD-2B re-test passed, FAT is complete"
+    assert not verify_fat(read("passed", other), other, SENT, two)[0]  # names another
+    assert verify_fat(read("passed", q), q, SENT, {"SWGR-2A"})[0]  # the only one
+
+
+def test_a_cascade_entry_that_raises_is_rejected_and_escalated_not_fatal(tmp_path):
+    """R70 B1: an overlay without the shipping policy (and one without a baseline)."""
+    import json
+
+    base = json.loads((ROOT / "data" / "alpha" / "fat.json").read_text(encoding="utf-8"))
+    for name, drop in (("nopolicy", lambda d: d.pop("policy")),
+                       ("nobaseline", lambda d: d["equipment"][0].pop("fat_baseline"))):
+        overlay = json.loads(json.dumps(base))
+        drop(overlay)
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(overlay), encoding="utf-8")
+
+        def edit(sc, path=path):
+            sc.seed_overlay = str(path)
+
+        _, evs = run_with(tmp_path / name, edit)
+        reasons = [e.payload["escalation"]["reason"] for e in evs if e.kind is EventKind.escalation]
+        assert any(r.startswith("cascade_error:") for r in reasons), name
+        assert any(e.kind is EventKind.engine_note and "cascade_done" in e.payload for e in evs)

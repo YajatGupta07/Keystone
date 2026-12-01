@@ -120,3 +120,21 @@ def test_our_own_request_is_not_an_attachment(store):
     ours = ["Please send the O&M manual for GEN-2A. Regards"]
     echoed = "Please send the O&M manual for GEN-2A."
     assert not ok(doc(store), "O&M manual", echoed, echoed, ours)[0]
+
+
+def test_an_answer_quoting_another_item_is_not_this_items_answer(store):
+    """R70 B2: PO-2602's acknowledgement must never confirm PO-2601."""
+    one, two = po(store), store.get("item", "IT-PO-0002")
+    quote = "PO-2602 is confirmed and ships on 2027-02-05."
+    assert not verify_answer(one, ItemAnswer(item_id=one["id"], value="2027-02-05", quote=quote),
+                             quote, None, [two])[0]
+    assert verify_answer(two, ItemAnswer(item_id=two["id"], value="2027-02-05", quote=quote),
+                         quote, None, [one])[0]
+
+
+def test_with_several_open_items_the_quote_must_name_this_one(store):
+    one, two = po(store), store.get("item", "IT-PO-0002")
+    quote = "Confirmed, ships on 2027-02-05."
+    ans = ItemAnswer(item_id=one["id"], value="2027-02-05", quote=quote)
+    assert not verify_answer(one, ans, quote, None, [two])[0]
+    assert verify_answer(one, ans, quote, None, [])[0]  # the only open item: unambiguous

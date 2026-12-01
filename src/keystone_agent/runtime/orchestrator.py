@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from keystone_agent.harness.faults import SimulatedCrash, ToolUnavailable
+from keystone_agent.llm.gateway import LLMUnavailable
 from keystone_agent.runtime.claims import EvidenceResolver
 from keystone_agent.runtime.confidence import deterministic
 from keystone_agent.runtime.decisions import Action, Escalation, EvidenceRef
@@ -43,6 +45,7 @@ __all__ = [
     "cascade",
 ]
 
+_PASS_THROUGH = (SimulatedCrash, ToolUnavailable, LLMUnavailable)
 MAX_DEPTH = 6
 MAX_CALLS = 12  # per wake
 
@@ -88,6 +91,7 @@ class CascadeResult:
     values: dict[str, Any]
     calls: int = 0
     limit: str | None = None  # None: ran to a fixpoint
+    rejected: list[tuple[str, str]] = field(default_factory=list)  # (entry, why), R70
 
 
 def _sha(output: dict) -> str:
@@ -122,8 +126,13 @@ def cascade(
                 return result
             result.calls += 1
             ctx.detail = ""
-            output = entry.run(ctx)
-            ok, why = entry.verifier(ctx, output)
+            try:  # R70: an entry that raises is a rejected call, never a wedged job
+                output = entry.run(ctx)
+                ok, why = entry.verifier(ctx, output)
+            except _PASS_THROUGH:  # a crash, an outage or a model outage is the wake's, not the entry's
+                raise
+            except Exception as exc:  # noqa: BLE001
+                output, ok, why = {}, False, f"error: {type(exc).__name__}: {exc}"
             extra = sorted(set(output) - entry.produces)
             if extra:
                 ok, why = False, f"set undeclared field(s) {', '.join(extra)}"
@@ -142,6 +151,8 @@ def cascade(
                     parent_seq=producer[causes[0]],
                 )
             )
+            if not ok:
+                result.rejected.append((entry.name, why))
             if result.limit is not None:
                 return result
             if not ok:
@@ -245,7 +256,7 @@ def _ship_release_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
 
 
 def _delivery_reconfirm(ctx: CascadeCtx) -> dict[str, Any]:
-    if ctx.values["ship_release"] != "block":
+    if ctx.values.get("ship_release") != "block":
         return {}
     eq = ctx.values["fat_report"]["equipment_id"]
     item = next((i for i in ctx.engine.world.store.query("item")
@@ -280,7 +291,7 @@ def _delivery_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
 
 
 def _pm_alert(ctx: CascadeCtx) -> dict[str, Any]:
-    if ctx.values["ship_release"] != "block":
+    if ctx.values.get("ship_release") != "block":
         return {}
     r, slip, eng = ctx.values["fat_report"], ctx.shared["slip"], ctx.engine
     block = next(v for v in ctx.shared["policy"] if v.verdict == "block")

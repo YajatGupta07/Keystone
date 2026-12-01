@@ -81,6 +81,13 @@ def verify_fat(
     if not reading.quote or normalize_text(reading.quote) not in normalize_text(_unquoted(body)):
         return False, "quote is not in the email"
     quote = reading.quote
+    # R70: the quote must be about this equipment: name it (or it is the sender's only one)
+    # and name no other of the sender's
+    named = lambda e: re.search(rf"(?<![\w-]){re.escape(e)}(?![\w-])", quote) is not None
+    if any(named(e) for e in equipment_ids - {reading.equipment_id}):
+        return False, "the quote is about other equipment"
+    if len(equipment_ids) > 1 and not named(reading.equipment_id):
+        return False, "the quote does not name the equipment"
     if reading.result == "failed":
         if not _FAIL.search(quote):
             return False, "the quote does not say the test failed"

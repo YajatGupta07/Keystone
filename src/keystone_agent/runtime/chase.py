@@ -93,16 +93,34 @@ def _unquoted(body: str) -> str:
     return "\n".join(x for x in body.splitlines() if not x.lstrip().startswith(">"))
 
 
+def names(text: str, token: str) -> bool:
+    """``token`` as a whole token of ``text`` (PO-2601 is not inside PO-26010)."""
+    return re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", text) is not None
+
+
 def verify_answer(
-    item: dict, answer: ItemAnswer, body: str, own_texts: list[str] | None = None
+    item: dict,
+    answer: ItemAnswer,
+    body: str,
+    own_texts: list[str] | None = None,
+    others: list[dict] | None = None,
 ) -> tuple[bool, str]:
     """``(ok, reason)`` for one non-empty answer (value and quote both given). ``own_texts``
-    are Keystone's own mails to the sender (a doc named only in our request never counts)."""
+    are Keystone's own mails to the sender (a doc named only in our request never counts).
+    ``others`` are the sender's other open items (R70): the quote may not name one of them,
+    and with any other open item the quote must name this one (a document item is exempt when
+    no other item expects the same document: its name already says which)."""
     if not answer.value or not answer.quote:
         return False, "empty answer"
     quote, text = normalize_text(answer.quote), normalize_text(_unquoted(body))
     if quote not in text:
         return False, "quote is not in the email"
+    mine = names(quote, item["ref"]) or names(quote, item["id"])
+    if any(names(quote, o["ref"]) or names(quote, o["id"]) for o in others or [] if o["ref"] != item["ref"]) and not mine:
+        return False, "the quote is about another item"
+    same_doc = any(o["expects"] == item["expects"] for o in others or [])
+    if others and not mine and (item["kind"] != "closeout_doc" or same_doc):
+        return False, "the quote does not name this item"
     if item["kind"] in ("po_ack", "delivery_confirm"):
         try:
             when = date.fromisoformat(answer.value)

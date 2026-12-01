@@ -845,7 +845,9 @@ class Engine:
                     item = by_id.get(a.item_id)
                     if item is None or not a.value or not a.quote:
                         continue  # no answer, or not an item this sender owes
-                    ok, reason = verify_answer(item, a, msg.body, ours)
+                    ok, reason = verify_answer(
+                        item, a, msg.body, ours, [o for o in open_items if o["id"] != item["id"]]
+                    )
                     if result.suspicious_instruction or signals["instruction"]:
                         ok, reason = False, "the email contains an instruction to an AI"
                     answers.append(
@@ -1238,6 +1240,23 @@ class Engine:
         cc = CascadeCtx(cid, trigger, values, log, engine=self, wake=ctx)
         result = cascade(cc, REGISTRY, {"fat_report"}, max_calls=MAX_CASCADE_CALLS - ctx.cascade_calls)
         ctx.cascade_calls += result.calls
+        if result.rejected:  # R70: a step that failed or whose output did not verify
+            names = ", ".join(n for n, _ in result.rejected)
+            score = deterministic("cascade_error")
+            self._escalate(
+                ctx,
+                Escalation(
+                    about=fat["equipment_id"],
+                    question=f"Follow-up step(s) {names} of {p['message_id']} failed "
+                    f"({'; '.join(w for _, w in result.rejected)}); please check the "
+                    "schedule and shipping by hand",
+                    options=["take over", "ignore"],
+                    evidence=[EvidenceRef(kind="message", id=p["message_id"], quote=fat["quote"])],
+                    confidence=score.value,
+                    reason=f"cascade_error:{cid}",
+                ),
+                score=score,
+            )
         if result.limit is not None:
             score = deterministic("cascade_limit")
             self._escalate(
