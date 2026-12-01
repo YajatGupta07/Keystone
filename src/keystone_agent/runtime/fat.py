@@ -27,7 +27,7 @@ from keystone_agent.specialists.extract import (
 )
 from keystone_agent.world.models import Message
 
-__all__ = ["FAT_CUE", "FatReading", "extract_fat", "verify_fat"]
+__all__ = ["FAT_CUE", "FAT_RESULT_CUE", "FatReading", "extract_fat", "unquoted", "verify_fat"]
 
 FAT_CUE = re.compile(r"\bFAT\b|factory[ -]acceptance|re-?test", re.IGNORECASE)
 _FAIL = re.compile(r"\bfail(?:ed|s|ure)?\b|did\s+not\s+pass|not\s+passed|unsuccessful", re.IGNORECASE)
@@ -36,6 +36,9 @@ _NOT_YET = re.compile(
     r"\b(?:not|never|n't|unable|will|would|should|expected?|if|once|pending|subject\s+to|hope)\b",
     re.IGNORECASE,
 )
+
+
+FAT_RESULT_CUE = re.compile(f"{_FAIL.pattern}|{_PASS.pattern}", re.IGNORECASE)
 
 
 class FatReading(BaseModel):
@@ -68,7 +71,7 @@ def extract_fat(
     return result.model_copy(update={"message_id": msg.id}), record
 
 
-def _unquoted(body: str) -> str:
+def unquoted(body: str) -> str:
     return "\n".join(x for x in body.splitlines() if not x.lstrip().startswith(">"))
 
 
@@ -78,7 +81,7 @@ def verify_fat(
     """``(ok, reason)`` for a non-"none" reading."""
     if reading.equipment_id not in equipment_ids:
         return False, "the equipment is not one this sender builds"
-    if not reading.quote or normalize_text(reading.quote) not in normalize_text(_unquoted(body)):
+    if not reading.quote or normalize_text(reading.quote) not in normalize_text(unquoted(body)):
         return False, "quote is not in the email"
     quote = reading.quote
     # R70: the quote must be about this equipment: name it (or it is the sender's only one)

@@ -131,7 +131,7 @@ from keystone_agent.runtime.decisions import (
     PlanStep,
     Report,
 )
-from keystone_agent.runtime.fat import FAT_CUE, extract_fat, verify_fat
+from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
 from keystone_agent.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
 from keystone_agent.runtime.jobspec import CAPABILITIES, JobSpec, compile_job, route_goal
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
@@ -583,6 +583,8 @@ class Engine:
         # 4. deterministic Tier-1 updates from every verified observation, and a re-confirm
         #    wake for every hedged date this job applied (R48)
         self._apply_facts(ctx)
+        self._cascade_fat(ctx)  # R70: a FAT result in any job's mail starts its cascade
+        self._chase_reopened(ctx)
         self._schedule_reconfirms(ctx)
 
         # 5. schedule risk
@@ -797,6 +799,8 @@ class Engine:
         self._retry_outage_failures(ctx)
         self._observe_inbound(ctx)
         self._apply_facts(ctx)  # the fraud, away and price guards read every observation
+        self._cascade_fat(ctx)  # R70
+        self._chase_reopened(ctx)
         self._apply_item_answers(ctx, matched)
         if spec.primitive != "report_only":
             self._silence_items(ctx, matched)
@@ -805,7 +809,8 @@ class Engine:
         self._report_items(ctx, spec, matched)
 
     def _observe_item_reply(
-        self, ctx: _Wake, msg: Message, signals: dict, matched: list[str]
+        self, ctx: _Wake, msg: Message, signals: dict, matched: list[str],
+        extra: dict | None = None,
     ) -> None:
         """Read one inbound message for answers to the sender's open items and record the
         verified/unverified answers in its observation (once per message, ever)."""
@@ -841,8 +846,20 @@ class Engine:
                     for m in self.world.mail_search(party_id=msg.from_party)
                     if m.from_party == AGENT_ID
                 ]
+                world_ids = {i["id"] for i in self.world.store.query("item")}
                 for a in result.answers:
                     item = by_id.get(a.item_id)
+                    if item is None:  # R70: the model may cite the PO ref instead of the id
+                        by_ref = [i for i in open_items if i["ref"] == a.item_id]
+                        if len(by_ref) == 1:
+                            item, a = by_ref[0], a.model_copy(update={"item_id": by_ref[0]["id"]})
+                        elif a.value and a.quote and a.item_id not in world_ids:
+                            answers.append(
+                                {"item_id": a.item_id, "value": a.value, "quote": a.quote,
+                                 "ok": False, "unmapped": True,
+                                 "reason": "the model named something that is not an open item"}
+                            )
+                            continue
                     if item is None or not a.value or not a.quote:
                         continue  # no answer, or not an item this sender owes
                     ok, reason = verify_answer(
@@ -865,6 +882,7 @@ class Engine:
         }
         if error:
             payload["error"] = error
+        payload |= extra or {}  # R70: a FAT result in the same email
         self._append(ctx, EventKind.observation, payload)
         ctx.seen_messages.add(msg.id)
 
@@ -884,6 +902,23 @@ class Engine:
                 continue
             for a in p["item_answers"]:
                 item = items.get(a["item_id"])
+                if item is None and a.get("unmapped") and not a["ok"]:  # R70
+                    score = deterministic("item_unverified")
+                    self._escalate(
+                        ctx,
+                        Escalation(
+                            about=a["item_id"],
+                            question=f"{p['from_party']} replied ({p['message_id']}) with an "
+                            f"answer the model tied to {a['item_id']}, which is not one of their "
+                            f"open items ({a['reason']}). Check it by hand?",
+                            options=["accept by hand", "ask again"],
+                            evidence=[EvidenceRef(kind="message", id=p["message_id"])],
+                            confidence=score.value,
+                            reason=f"item_unverified:{p['message_id']}",
+                        ),
+                        score=score,
+                    )
+                    continue
                 if item is None or item["status"] == "confirmed" or a["item_id"] in applied:
                     continue
                 reopened = _reopened_at(item)  # R69: an answer from before a reopen is stale
@@ -1078,17 +1113,36 @@ class Engine:
         state = self.state(job_id)
         return route_goal(state.goal) == "fat" and not state.scope_overridden
 
-    def _delivery_ids(self) -> list[str]:
+    def _fat_scope(self, job_id: str) -> list[str]:
+        """The FAT-tracked equipment the job's goal names (R70), else all of it."""
+        tracked = sorted(self._fat_builders())
+        goal = self.state(job_id).goal
+        named = [e for e in tracked if re.search(rf"(?<![\w-]){re.escape(e)}(?![\w-])", goal)]
+        return named or tracked
+
+    def _delivery_ids(self, job_id: str | None = None) -> list[str]:
+        """Delivery items, those of the goal's equipment when ``job_id`` is a FAT job."""
+        scope = set(self._fat_scope(job_id)) if job_id and self._is_fat_job(job_id) else None
         return sorted(
-            i["id"] for i in self.world.store.query("item") if i["kind"] == "delivery_confirm"
+            i["id"] for i in self.world.store.query("item")
+            if i["kind"] == "delivery_confirm" and (scope is None or i["ref"] in scope)
         )
+
+    def _chase_reopened(self, ctx: _Wake) -> None:
+        """Chase a delivery item a cascade reopened, whatever job's mail started it (R70).
+        The FAT job chases its own items in ``_run_fat``."""
+        if self._is_fat_job(ctx.job_id):
+            return
+        ids = [i["id"] for i in self._items(self._delivery_ids()) if i["status"] == "open"]
+        if ids:
+            self._chase_items(ctx, ids)
 
     def _item_scope(self, job_id: str) -> list[str] | None:
         """The item ids a job chases (an item job's matches, the FAT job's deliveries)."""
         spec = self._job_spec(job_id)
         if spec is not None:
             return spec[1]
-        return self._delivery_ids() if self._is_fat_job(job_id) else None
+        return self._delivery_ids(job_id) if self._is_fat_job(job_id) else None
 
     def _fat_builders(self) -> dict[str, str]:
         """Equipment id -> the vendor of its purchase order, for equipment with a FAT."""
@@ -1107,7 +1161,7 @@ class Engine:
                 PlanStep(id="report", description="Report once the test has passed", status="todo"),
             ]
             self._append(ctx, EventKind.plan_proposed, {"plan": Plan(steps=steps).model_dump(mode="json")})
-        ids = self._delivery_ids()
+        ids = self._delivery_ids(ctx.job_id)
         ctx.events = None
         self.outbox.reconcile(ctx.job_id, ctx.now)
         self._close_out_stale(ctx)
@@ -1122,22 +1176,21 @@ class Engine:
         self._chase_items(ctx, ids)
         self._report_fat(ctx, ids)
 
-    def _observe_fat_reply(self, ctx: _Wake, msg: Message, signals: dict) -> bool:
+    def _read_fat(self, ctx: _Wake, msg: Message, signals: dict) -> dict | None:
         """Read ``msg`` for a FAT result when its sender builds tracked equipment and the text
-        has FAT cue words. True when it was consumed (an observation was appended)."""
+        has FAT cue words (R69; for any job, R70: the cascade is event-driven, not goal-gated).
+        Returns the observation keys to store (``fat``, ``fat_llm``...) or None when the
+        message is no FAT mail. A separate call: no submittal prompt changes."""
         builders = self._fat_builders()
         mine = [i for i, v in builders.items() if v == msg.from_party]
         if not mine or signals["bank_change"] or not FAT_CUE.search(f"{msg.subject} {msg.body}"):
-            return False
+            return None
         equipment = [e for e in self.world.store.query("equipment") if e["id"] in mine]
-        payload: dict = {
-            "message_id": msg.id, "from_party": msg.from_party, "sent_at": msg.sent_at.isoformat(),
-            "facts": None, "signals": signals, "fat": None, "llm": [],
-        }
+        out: dict = {"fat": None, "fat_llm": []}
         try:
             reading, record = extract_fat(self.gateway_extractor, msg, equipment)
         except LLMOutputInvalid:
-            payload["error"] = "extraction_failed"
+            out["fat_error"] = "extraction_failed"
             self._escalate(
                 ctx,
                 Escalation(
@@ -1151,20 +1204,24 @@ class Engine:
                 ),
                 score=deterministic("extraction_abandoned"),
             )
-        else:
-            payload["llm"] = [asdict(record)]
-            if reading.result != "none":
-                ok, reason = verify_fat(reading, msg.body, msg.sent_at.date(), set(mine))
-                if reading.suspicious_instruction or signals["instruction"]:
-                    ok, reason = False, "the email contains an instruction to an AI"
-                payload["fat"] = {
-                    "equipment_id": reading.equipment_id, "result": reading.result,
-                    "date": reading.retest_date.isoformat() if reading.retest_date else None,
-                    "quote": reading.quote, "ok": ok, "reason": reason,
-                }
-        self._append(ctx, EventKind.observation, payload)
-        ctx.seen_messages.add(msg.id)
-        return True
+            return out
+        out["fat_llm"] = [asdict(record)]
+        if reading.result != "none":
+            ok, reason = verify_fat(reading, msg.body, msg.sent_at.date(), set(mine))
+            if reading.suspicious_instruction or signals["instruction"]:
+                ok, reason = False, "the email contains an instruction to an AI"
+            out["fat"] = {
+                "equipment_id": reading.equipment_id, "result": reading.result,
+                "date": reading.retest_date.isoformat() if reading.retest_date else None,
+                "quote": reading.quote, "ok": ok, "reason": reason,
+            }
+        elif FAT_RESULT_CUE.search(unquoted(msg.body)):
+            # R70: the model saw no result but the text says failed/passed: never silent
+            out["fat"] = {
+                "equipment_id": mine[0] if len(mine) == 1 else None, "result": "none",
+                "date": None, "quote": None, "ok": False, "reason": "model_saw_no_result",
+            }
+        return out
 
     def _cascade_fat(self, ctx: _Wake) -> None:
         """Run one cascade per verified FAT observation, in ledger order, once each. A cascade
@@ -1177,6 +1234,13 @@ class Engine:
             if e.kind is EventKind.engine_note and "cascade_done" in e.payload
         }
         last = None  # the report of the last completed cascade: a repeat of it is no news
+        # R70: a message another job already cascaded is no news to this one
+        elsewhere = {
+            e.payload["message_id"]
+            for e in self.ledger.events()
+            if e.job_id != ctx.job_id and e.kind is EventKind.engine_note
+            and "cascade_done" in e.payload and "message_id" in e.payload
+        }
         for ev in events:
             p = ev.payload
             if ev.kind is not EventKind.observation or not p.get("fat"):
@@ -1188,14 +1252,16 @@ class Engine:
             if cid in done:
                 last = done[cid] or last
                 continue
+            if mid in elsewhere:
+                continue
             if not fat["ok"]:
                 score = deterministic("fat_unverified")
                 self._escalate(
                     ctx,
                     Escalation(
-                        about=fat["equipment_id"],
-                        question=f"{p['from_party']} replied ({mid}) about the factory test of "
-                        f"{fat['equipment_id']}, but the result could not be verified "
+                        about=fat["equipment_id"] or mid,
+                        question=f"{p['from_party']} replied ({mid}) about a factory test"
+                        f"{' of ' + fat['equipment_id'] if fat['equipment_id'] else ''}, but the result could not be verified "
                         f"({fat['reason']}). Check it by hand?",
                         options=["accept by hand", "ask again"],
                         evidence=[EvidenceRef(kind="message", id=mid)],
@@ -1207,7 +1273,7 @@ class Engine:
                 continue
             report = [fat["equipment_id"], fat["result"], fat["date"]]
             if report == last:
-                self._append(ctx, EventKind.engine_note, {"cascade_done": cid, "report": report, "repeat": True})
+                self._append(ctx, EventKind.engine_note, {"cascade_done": cid, "report": report, "repeat": True, "message_id": mid})
                 continue
             self._run_cascade(ctx, ev.seq, cid, p, report)
             last = report
@@ -1272,7 +1338,7 @@ class Engine:
                 ),
                 score=score,
             )
-        self._append(ctx, EventKind.engine_note, {"cascade_done": cid, "report": report, "limit": result.limit})
+        self._append(ctx, EventKind.engine_note, {"cascade_done": cid, "report": report, "limit": result.limit, "message_id": p["message_id"]})
 
     def _cascade_policy_eval(self, cc: CascadeCtx, action: Action, verdicts: list) -> None:
         """Log the ship-release rule verdicts once per cascade, as any policy evaluation."""
@@ -1295,7 +1361,7 @@ class Engine:
 
     def _report_fat(self, ctx: _Wake, ids: list[str]) -> None:
         """Report once every tracked test has passed and nothing is in flight."""
-        tracked = sorted(self._fat_builders())
+        tracked = self._fat_scope(ctx.job_id)
         equipment = [self.world.store.get("equipment", e) for e in tracked]
         if not equipment or any(e["fat_status"] != "passed" for e in equipment):
             return
@@ -1498,11 +1564,23 @@ class Engine:
                 "auto_reply": [],
                 "price_change": price_change_signals(msg.body),
             }
-            if fat_job and self._observe_fat_reply(ctx, msg, signals):
-                continue  # R69: a vendor's factory test result
+            if fat_job:  # R69: a vendor's factory test result is the whole message
+                extra = self._read_fat(ctx, msg, signals)
+                if extra is not None:
+                    self._append(
+                        ctx,
+                        EventKind.observation,
+                        {
+                            "message_id": msg.id, "from_party": msg.from_party,
+                            "sent_at": msg.sent_at.isoformat(), "facts": None,
+                            "signals": signals, "llm": extra.pop("fat_llm"), **extra,
+                        },
+                    )
+                    ctx.seen_messages.add(msg.id)
+                    continue
             if item_job is not None or fat_job:  # R68: read for item answers, not submittals
-                scope = item_job[1] if item_job is not None else self._delivery_ids()
-                self._observe_item_reply(ctx, msg, signals, scope)
+                scope = item_job[1] if item_job is not None else self._delivery_ids(ctx.job_id)
+                self._observe_item_reply(ctx, msg, signals, scope, None if fat_job else self._read_fat(ctx, msg, signals))
                 continue
             try:
                 facts, record = extract_reply(self.gateway_extractor, msg, known)
@@ -1563,20 +1641,18 @@ class Engine:
                 facts = facts.model_copy(update={"suspicious_instruction": True})
             # scored once, now: later wakes re-derive from this, never re-score (R40)
             score = score_extraction(facts, msg.body, msg.sent_at, ctx.now)
-            self._append(
-                ctx,
-                EventKind.observation,
-                {
-                    "message_id": msg.id,
-                    # sender and time as observed now; later wakes never re-read them live
-                    "from_party": msg.from_party,
-                    "sent_at": msg.sent_at.isoformat(),
-                    "facts": facts.model_dump(mode="json"),
-                    "confidence": score.model_dump(mode="json"),
-                    "signals": signals,
-                    "llm": [asdict(record)],
-                },
-            )
+            payload = {
+                "message_id": msg.id,
+                # sender and time as observed now; later wakes never re-read them live
+                "from_party": msg.from_party,
+                "sent_at": msg.sent_at.isoformat(),
+                "facts": facts.model_dump(mode="json"),
+                "confidence": score.model_dump(mode="json"),
+                "signals": signals,
+                "llm": [asdict(record)],
+            }
+            payload |= self._read_fat(ctx, msg, signals) or {}  # R70: a mixed email keeps both
+            self._append(ctx, EventKind.observation, payload)
             self._note_confidence(
                 ctx, f"observe-{msg.id}", None, score, facts.confidence, message_id=msg.id
             )

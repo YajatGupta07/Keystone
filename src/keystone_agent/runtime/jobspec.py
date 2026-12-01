@@ -39,7 +39,7 @@ CAPABILITIES = (
     "sent), report_only (list tracked items and their status), and the submittal log job"
 )
 _SUBMITTAL = re.compile(r"submittal|resubmit", re.IGNORECASE)
-_FAT = re.compile(r"\bFAT\b|(?i:factory[ -]acceptance)")
+_FAT = re.compile(r"\bFAT\b|factory[ -](?:acceptance|test)", re.IGNORECASE)
 
 
 def route_goal(goal: str) -> str:

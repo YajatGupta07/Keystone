@@ -31,7 +31,8 @@ def test_router_sends_fat_goals_to_the_fat_path_and_keeps_submittals():
     assert route_goal("Watch the FAT of SWGR-2A") == "fat"
     assert route_goal("Chase late submittals before the FAT") == "submittal"
     assert route_goal("Get every purchase order acknowledged") == "compile"
-    assert route_goal("Cut the fat from the budget") == "compile"
+    assert route_goal("watch the fat of SWGR-2A") == "fat"  # case-insensitive (R70)
+    assert route_goal("Watch the factory test of SWGR-2A") == "fat"
 
 
 def test_a_failed_test_needs_the_failure_and_one_unhedged_future_date_in_the_quote():
