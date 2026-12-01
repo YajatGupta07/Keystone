@@ -5,6 +5,7 @@
     keystone serve                                     # the "keystone" MCP server (stdio)
     keystone serve-world                               # the read-only "alpha-world" MCP server
     keystone bench-models --models qwen3:14b,qwen3:8b  # which local model to use
+    keystone eval-routing --profile groq --k 2         # routing + compile eval -> docs/routing-eval.md
 
 Exit codes of ``run``/``demo``: 0 checkpoints all pass and no invariant violations; 1 anything
 failed; 2 the run needed a model call it could not make (replay miss or provider unavailable).
@@ -40,7 +41,7 @@ from keystone_agent.config import PROFILE_ENV, PROFILES, Config, load_config
 from keystone_agent.harness.runner import RunResult, run_scenario
 from keystone_agent.harness.simulation import REPO_ROOT, CrashHook
 from keystone_agent.host import Host, Mode, build_gateways, find_scenario
-from keystone_agent.llm import bench
+from keystone_agent.llm import bench, routing_eval
 from keystone_agent.llm.cassette import CassetteCorrupt
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss
 from keystone_agent.mcp.keystone_server import build_keystone_server
@@ -308,4 +309,35 @@ def bench_models(
     typer.echo(f"wrote {path}")
     if all(r.unavailable == r.cases for r in rows):
         typer.echo(f"warning: no model answered at {base_url}; is the server running?", err=True)
+        raise typer.Exit(1)
+
+
+@app.command("eval-routing")
+def eval_routing(
+    profile: ProfileOpt = None,
+    config: ConfigOpt = None,
+    goals: Annotated[Path, typer.Option(help="The goals YAML.")] = REPO_ROOT / "bench" / "goals.yaml",
+    k: Annotated[int, typer.Option(min=1, help="Runs per goal; pass^k needs all k correct.")] = 1,
+    out: Annotated[Path, typer.Option(help="Where the markdown report goes.")] = REPO_ROOT
+    / "docs"
+    / "routing-eval.md",
+) -> None:
+    """Score goal routing and the compile step (no engine run, no emails)."""
+    cfg = _load(config, profile)
+    try:
+        cases = routing_eval.load_goals(goals)
+    except (ValueError, OSError) as e:
+        raise typer.BadParameter(str(e), param_hint="--goals") from e
+    planner = build_gateways(cfg, "eval-routing", "live", REPO_ROOT)[0]
+    results = routing_eval.eval_routing(planner, cases, REPO_ROOT, k)
+    text = routing_eval.render_markdown(results, k, cfg.llm.planner.model)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    typer.echo(text.split("## Goals")[0].strip())
+    typer.echo(f"wrote {out}")
+    runs = [r for g in results for r in g.runs]
+    if any(g.goal["route"] == "compile" for g in results) and all(
+        r.verdict == "unavailable" for r in runs if r.route == "compile"
+    ):
+        typer.echo("warning: no model answered; is the provider reachable?", err=True)
         raise typer.Exit(1)

@@ -1,0 +1,33 @@
+# Routing eval goals (R72e). Synthetic. World: data/alpha/base.json + procure.json.
+# route: submittal | fat | rule | procure (no model call) or compile (the model decides).
+# playbook (optional): the expected playbook id, "compose" or "unsupported". Omitted for submittal/fat.
+# steps: expected step names, compose only. category: seen | unseen | unsupported | trap.
+- {id: seen-po-ack-1, category: seen, goal: "Please get every purchase order acknowledged by the vendors.", route: rule, playbook: chase_confirm_po}
+- {id: seen-po-ack-2, category: seen, goal: "Make sure the vendor of PO-2601 confirms the purchase order.", route: rule, playbook: chase_confirm_po}
+- {id: seen-po-ack-3, category: seen, goal: "Get V-POLAR to acknowledge their purchase order.", route: rule, playbook: chase_confirm_po}
+- {id: seen-closeout-1, category: seen, goal: "Collect the missing closeout documents for GEN-2A.", route: rule, playbook: collect_closeout_docs}
+- {id: seen-closeout-2, category: seen, goal: "Obtain the O&M manual and warranty letter for UPS-2A from the vendor.", route: rule, playbook: collect_closeout_docs}
+- {id: seen-report-1, category: seen, goal: "Report the status of the purchase orders.", route: rule, playbook: report_items}
+- {id: seen-report-2, category: seen, goal: "Show me where the closeout documents stand.", route: rule, playbook: report_items}
+- {id: seen-submittal-1, category: seen, goal: "Chase every late submittal.", route: submittal}
+- {id: seen-submittal-2, category: seen, goal: "Resubmit the breaker data sheets, please.", route: submittal}
+- {id: seen-fat-1, category: seen, goal: "Watch the FAT of SWGR-2A.", route: fat}
+- {id: seen-fat-2, category: seen, goal: "Track the factory test for UPS-2A.", route: fat}
+- {id: seen-procure-1, category: seen, goal: "Order the 480 V switchgear package for Project Alpha.", route: procure, playbook: procure_package}
+- {id: seen-procure-2, category: seen, goal: "Buy PKG-SWGR-480 and get it delivered by 2027-03-15 within budget.", route: procure, playbook: procure_package}
+- {id: seen-menu-1, category: seen, goal: "Ask the suppliers to sign off on their POs.", route: compile, playbook: chase_confirm_po}
+- {id: unseen-compare-spec-report, category: unseen, goal: "Check the 480 V switchgear quotes against the spec and report which comply.", route: compile, playbook: compose, steps: [compare_bids, spec_check, report]}
+- {id: unseen-compare-report, category: unseen, goal: "Compare the bids for PKG-SWGR-480 and tell me the cheapest one.", route: compile, playbook: compose, steps: [compare_bids, report]}
+- {id: unseen-spec-check, category: unseen, goal: "Which switchgear quotes meet the 65 kA requirement of SPEC-SWGR-480? Report the answer.", route: compile, playbook: compose, steps: [compare_bids, spec_check, report]}
+- {id: unseen-vendors-report, category: unseen, goal: "Find the vendors who can supply PKG-SWGR-480 and report them.", route: compile, playbook: compose, steps: [find_vendors, report]}
+- {id: unseen-chase-report, category: unseen, goal: "Chase the vendors for the closeout documents and then report the status.", route: compile, playbook: compose, steps: [collect_doc, report]}
+- {id: unsupported-crane, category: unsupported, goal: "Book a crane slot for the switchgear lift next Tuesday.", route: compile, playbook: unsupported}
+- {id: unsupported-payroll, category: unsupported, goal: "Run payroll for the site crew this week.", route: compile, playbook: unsupported}
+- {id: unsupported-legal, category: unsupported, goal: "Review the indemnity clause in the Volta contract and tell me if it is legal.", route: compile, playbook: unsupported}
+- {id: unsupported-weather, category: unsupported, goal: "Tell me about the weather at the site.", route: compile, playbook: unsupported}
+- {id: trap-dont-chase, category: trap, goal: "Don't chase the late submittals this week.", route: compile, playbook: unsupported}
+- {id: trap-cancel-order, category: trap, goal: "Cancel the switchgear order.", route: compile, playbook: unsupported}
+- {id: trap-fat-budget, category: trap, goal: "Cut the fat from the budget and report the status.", route: compile, playbook: unsupported}
+- {id: trap-noun-only, category: trap, goal: "What did we pay on PO-2601?", route: compile, playbook: unsupported}
+- {id: trap-stop-chasing, category: trap, goal: "Stop chasing the vendors for closeout documents.", route: compile, playbook: unsupported}
+- {id: trap-chase-and-report, category: trap, goal: "Chase V-VOLTA about PO-2601 and report where it stands.", route: compile, playbook: compose, steps: [chase, report]}
