@@ -45,6 +45,7 @@ __all__ = [
     "normalize_text",
     "quote_contains_date",
     "quote_dates",
+    "sentence_of",
     "verify_quotes",
 ]
 
@@ -251,6 +252,23 @@ def commitment_hedges(text: str) -> tuple[Commitment | None, list[str]]:
         return "conditional", conditional
     tentative = [text[m.start() : m.end()] for m in _TENTATIVE.finditer(masked)]
     return ("tentative", tentative) if tentative else (None, [])
+
+
+def sentence_of(body: str, quote: str) -> str | None:
+    """The sentence of ``body`` that holds ``quote`` (normalised), or the joined span of the
+    shortest run of sentences that does; None if the quote is not in ``body``. Sentences end at
+    ``.``/``!``/``?`` plus whitespace and at line ends, so a date's own trailing period never
+    splits. Models quote a minimal span; what a vendor means is judged on its sentence."""
+    quote = normalize_text(quote)
+    sentences = [
+        x for line in body.splitlines() for x in _SENTENCE_END.split(normalize_text(line)) if x
+    ]
+    for width in range(1, len(sentences) + 1):
+        for i in range(len(sentences) - width + 1):
+            span = " ".join(sentences[i : i + width])
+            if quote in span:
+                return span
+    return None
 
 
 def _date_contexts(body: str, d: date) -> list[tuple[str | None, str]]:

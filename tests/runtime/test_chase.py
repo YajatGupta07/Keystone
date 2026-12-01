@@ -138,3 +138,19 @@ def test_with_several_open_items_the_quote_must_name_this_one(store):
     ans = ItemAnswer(item_id=one["id"], value="2027-02-05", quote=quote)
     assert not verify_answer(one, ans, quote, None, [two])[0]
     assert verify_answer(one, ans, quote, None, [])[0]  # the only open item: unambiguous
+
+
+def test_r74_a_minimal_date_quote_is_judged_by_its_whole_sentence(store):
+    one, two = po(store), store.get("item", "IT-PO-0002")
+    volta = ("Hi Lee, we acknowledge your purchase order for PO-2601 and we ship on 2027-04-19. "
+             "Regards, Ana (Volta Switchgear, synthetic)")
+    assert ok(one, "2027-04-19", "we ship on 2027-04-19", volta) == (True, "ok")
+    no = "We cannot acknowledge the order yet, we ship on 2027-04-19."
+    assert "does not acknowledge" in ok(one, "2027-04-19", "we ship on 2027-04-19", no)[1]
+    other = "We acknowledge PO-2602 and ship on 2027-02-05."
+    assert not verify_answer(one, ItemAnswer(item_id=one["id"], value="2027-02-05", quote="ship on 2027-02-05"),
+                             other, None, [two])[0]
+    two_dates = "We acknowledge the order and ship on 2027-04-19 or 2027-04-26."
+    assert "more than one" in ok(one, "2027-04-19", "ship on 2027-04-19", two_dates)[1]
+    apart = "We acknowledge the order. Shipping depends on approvals; maybe 2027-04-19."
+    assert not ok(one, "2027-04-19", "maybe 2027-04-19", apart)[0]

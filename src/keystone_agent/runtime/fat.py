@@ -5,7 +5,7 @@ FAT the job tracks and the body carries FAT cue words, so the submittal extracto
 untouched. The model proposes ``{equipment_id, result, retest_date, quote}``; ``verify_fat``
 is code and decides whether it counts: the quote must be verbatim in the unquoted body, state
 the result without negation or hedge, and (for a failure) state exactly one unhedged re-test
-date that is not before the day the email was sent. The model writes nothing to the world.
+date that is not before the day the email was sent. The cue, negation, hedge and date count are judged on the whole sentence holding the quote (R74), the re-test date itself in the quote. The model writes nothing to the world.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from keystone_agent.specialists.extract import (
     normalize_text,
     quote_contains_date,
     quote_dates,
+    sentence_of,
 )
 from keystone_agent.world.models import Message
 
@@ -83,28 +84,30 @@ def verify_fat(
         return False, "the equipment is not one this sender builds"
     if not reading.quote or normalize_text(reading.quote) not in normalize_text(unquoted(body)):
         return False, "quote is not in the email"
+    # R74: judged on the whole sentence holding the quote; the re-test date stays in the quote
     quote = reading.quote
+    sentence = sentence_of(unquoted(body), quote) or quote
     # R70: the quote must be about this equipment: name it (or it is the sender's only one)
     # and name no other of the sender's
-    named = lambda e: re.search(rf"(?<![\w-]){re.escape(e)}(?![\w-])", quote) is not None
+    named = lambda e: re.search(rf"(?<![\w-]){re.escape(e)}(?![\w-])", sentence) is not None
     if any(named(e) for e in equipment_ids - {reading.equipment_id}):
         return False, "the quote is about other equipment"
     if len(equipment_ids) > 1 and not named(reading.equipment_id):
         return False, "the quote does not name the equipment"
     if reading.result == "failed":
-        if not _FAIL.search(quote):
+        if not _FAIL.search(sentence):
             return False, "the quote does not say the test failed"
         if reading.retest_date is None:
             return False, "no re-test date"
-        if not quote_contains_date(quote, reading.retest_date) or len(quote_dates(quote)) != 1:
+        if not quote_contains_date(quote, reading.retest_date) or len(quote_dates(sentence)) != 1:
             return False, "the quote does not state exactly the re-test date"
-        if commitment_hedges(quote)[0] is not None:
+        if commitment_hedges(sentence)[0] is not None:
             return False, "the re-test date is hedged"
         if reading.retest_date < sent_on:
             return False, "the re-test date is before the email was sent"
         return True, "ok"
     if reading.result == "passed":
-        if not _PASS.search(quote) or _FAIL.search(quote) or _NOT_YET.search(quote):
+        if not _PASS.search(sentence) or _FAIL.search(sentence) or _NOT_YET.search(sentence):
             return False, "the quote does not state a passed test"
         return True, "ok"
     return False, "no result"

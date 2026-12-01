@@ -4,7 +4,7 @@ A job over tracked items sends templated emails (no model writes them) and reads
 with one quarantined extractor call per inbound message. The model proposes ``{item_id,
 value, quote}``; ``verify_answer`` is code and decides whether the item is confirmed: the
 quote must be verbatim in the unquoted body, a purchase-order acknowledgement needs an
-acknowledgement cue and one unhedged date the quote states, a document needs an attach cue
+acknowledgement cue and one unhedged date in the quote's whole sentence (R74), the date itself in the quote, a document needs an attach cue
 and no deferral. Nothing here touches the world: the engine applies a verified answer
 through the gate, so the model writes no item field.
 """
@@ -26,6 +26,7 @@ from keystone_agent.specialists.extract import (
     normalize_text,
     quote_contains_date,
     quote_dates,
+    sentence_of,
 )
 from keystone_agent.world.models import Message
 
@@ -108,31 +109,36 @@ def verify_answer(
     """``(ok, reason)`` for one non-empty answer (value and quote both given). ``own_texts``
     are Keystone's own mails to the sender (a doc named only in our request never counts).
     ``others`` are the sender's other open items (R70): the quote may not name one of them,
-    and with any other open item the quote must name this one (a document item is exempt when
+    and with any other open item the quote must name this one (for a date answer "the quote"
+    means its whole sentence, R74; a document item is exempt when
     no other item expects the same document: its name already says which)."""
     if not answer.value or not answer.quote:
         return False, "empty answer"
     quote, text = normalize_text(answer.quote), normalize_text(_unquoted(body))
     if quote not in text:
         return False, "quote is not in the email"
-    mine = names(quote, item["ref"]) or names(quote, item["id"])
-    if any(names(quote, o["ref"]) or names(quote, o["id"]) for o in others or [] if o["ref"] != item["ref"]) and not mine:
+    # R74: a date answer is judged on the whole sentence holding the quote (models quote a
+    # minimal span); a document answer stays judged on the quote
+    is_date = item["kind"] in ("po_ack", "delivery_confirm")
+    sentence = (sentence_of(_unquoted(body), quote) or quote) if is_date else quote
+    mine = names(sentence, item["ref"]) or names(sentence, item["id"])
+    if any(names(sentence, o["ref"]) or names(sentence, o["id"]) for o in others or [] if o["ref"] != item["ref"]) and not mine:
         return False, "the quote is about another item"
     same_doc = any(o["expects"] == item["expects"] for o in others or [])
     if others and not mine and (item["kind"] != "closeout_doc" or same_doc):
         return False, "the quote does not name this item"
-    if item["kind"] in ("po_ack", "delivery_confirm"):
+    if is_date:
         try:
             when = date.fromisoformat(answer.value)
         except ValueError:
             return False, f"value {answer.value!r} is not an ISO date"
-        if not _ACK_CUE.search(quote) or _NEGATED.search(quote):
+        if not _ACK_CUE.search(sentence) or _NEGATED.search(sentence):
             return False, "the quote does not acknowledge the order"
         if not quote_contains_date(quote, when):
             return False, "the quote does not state the date"
-        if len(quote_dates(quote)) > 1:
+        if len(quote_dates(sentence)) > 1:
             return False, "the quote states more than one date"
-        if commitment_hedges(quote)[0] is not None:
+        if commitment_hedges(sentence)[0] is not None:
             return False, "the date is hedged"
         return True, "ok"
     name = str(item["expects"]).removeprefix("doc:")
