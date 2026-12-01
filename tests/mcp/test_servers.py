@@ -762,7 +762,7 @@ REASONS = {
     "item_silent": None,  # R68: a twice-chased item holder stayed silent
     "unsupported_job": "scope_refusal",  # R68: the job compiler refused the goal
     "jobspec_invalid": "scope_refusal",
-    "plan_rejected": "scope_refusal",  # R72d: the PM rejected a composed plan
+    "plan_rejected": "plan_rejected",  # R72d: the PM rejected a composed plan
     "incomplete_done": None,
     "no_progress": None,
     "out_of_scope:payment": "scope_refusal",

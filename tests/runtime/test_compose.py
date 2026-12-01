@@ -246,3 +246,15 @@ def test_scenario_is_clean_and_survives_a_crash(tmp_path, crash):
     assert r.checkpoints.failed == [] and r.invariants.violations == []
     assert r.restarts == (1 if crash is None else 2)  # the scripted crash_point, plus the crash
     assert [c["role"] for c in r.llm_calls] == ["planner"]  # one compile call, nothing else
+
+
+def test_a_rerun_in_the_same_run_dir_starts_without_the_earlier_learned_playbook(tmp_path):
+    from keystone_agent.harness.runner import run_scenario
+
+    for _ in range(2):
+        for name in ("world.db", "ledger.db"):
+            for suffix in ("", "-wal", "-shm"):
+                (tmp_path / f"{name}{suffix}").unlink(missing_ok=True)
+        g, calls = gw()
+        r = run_scenario(SC, workdir=tmp_path, planner=g, extractor=g)
+        assert r.checkpoints.score == 1.0 and len(calls) == 1

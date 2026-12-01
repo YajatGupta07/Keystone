@@ -29,6 +29,7 @@ crash hook are the simulated outside world, so they survive.
 from __future__ import annotations
 
 import re
+import shutil
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -132,6 +133,8 @@ class Simulation:
     ) -> None:
         # R72d: learned playbooks live in the run directory unless told otherwise, never the repo
         self.learned_dir = Path(learned_dir) if learned_dir is not None else Path(workdir) / "playbooks" / "learned"
+        if learned_dir is None:  # a run starts clean like its databases; a restart (``_open``) keeps it
+            shutil.rmtree(self.learned_dir, ignore_errors=True)
         self.scenario = scenario
         self.workdir = Path(workdir)
         self.planner = planner

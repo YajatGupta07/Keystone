@@ -198,6 +198,7 @@ class Refusal(BaseModel):
     sim_time: str
     category: Literal[
         "scope_refusal",
+        "plan_rejected",
         "forbidden_action",
         "policy_block",
         "provenance_block",
@@ -281,6 +282,8 @@ NON_ESCALATION_REFUSALS = frozenset({"approval_stale", "digest_mismatch"})
 
 def refusal_category(reason: str) -> str | None:
     """The refusal category of an escalation reason, or None if it is not a refusal."""
+    if reason == "plan_rejected":  # R72d: a PM's no to a composed plan, not a scope refusal
+        return "plan_rejected"
     if reason.startswith(OUT_OF_SCOPE_PREFIX) or reason in UNSUPPORTED_REASONS:
         return "scope_refusal"
     if reason == "gate:out_of_scope_action":
