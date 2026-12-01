@@ -64,7 +64,7 @@ _CONTACT_KEY_PARTS = (  # any key containing one of these, e.g. account_number, 
     "amount",
 )
 _UNTRUSTED_KEYS = frozenset({"notes", "history"})
-_CORPUS_ENTITIES = ("party", "equipment", "submittal", "activity", "policy")
+_CORPUS_ENTITIES = ("party", "equipment", "submittal", "activity", "policy", "doc", "spec", "package")
 _MIN_SUBSTRING = 6  # a token shorter than this is trusted only as an exact corpus token
 _MASK = "\ufffd"  # not a word char, digit or separator, so masked spans never join runs
 

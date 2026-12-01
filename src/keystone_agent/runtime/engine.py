@@ -99,6 +99,7 @@ stating a price is never applied and is escalated (``price_change``) with the pr
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -133,13 +134,20 @@ from keystone_agent.runtime.decisions import (
 )
 from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
 from keystone_agent.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
-from keystone_agent.runtime.jobspec import CAPABILITIES, JobSpec, resolve_job, route_goal
+from keystone_agent.runtime.jobspec import CAPABILITIES, JobSpec, resolve_job, route_goal, route_job
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.orchestrator import REGISTRY, CascadeCtx, cascade
 from keystone_agent.runtime.outbox import Outbox, Outcome
 from keystone_agent.runtime.planner import build_state_card, decide, plan_job
 from keystone_agent.runtime.playbooks import default_playbooks
 from keystone_agent.runtime.policy import RateLimit, active_rules
+from keystone_agent.runtime.procure import (
+    Reconciled,
+    checked_bids,
+    order_action,
+    reconcile,
+    resolve_package,
+)
 from keystone_agent.runtime.provenance import (
     auto_reply_signals,
     bank_change_signals,
@@ -165,7 +173,8 @@ from keystone_agent.specialists.extract import (
 from keystone_agent.specialists.extract import (
     docs_attached as _docs_attached,
 )
-from keystone_agent.world.models import Message, Submittal
+from keystone_agent.specialists.procure import compare_bids, find_vendors, parse_quote
+from keystone_agent.world.models import Message, Po, Submittal, TrackedItem
 from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 
 __all__ = ["Engine", "WakeResult"]
@@ -181,6 +190,7 @@ _LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-o
 _REVIEWER_ROLES = frozenset({"architect", "engineer"})  # who reviews a submittal (R47)
 _SETTLED = frozenset({"executed", "confirmed"})
 _OPEN = frozenset({"recorded", "awaiting_approval", "approved"})  # an intent still in flight
+ACK_DAYS = 7  # R72c: a new PO's acknowledgement is due this many days after the order
 STALL_WAKE_AT = time(9, 0)  # R52: an empty decision wakes the next business day at 09:00
 # Step-id prefixes only the engine may use; ``_apply_facts`` re-derives the first two.
 _ENGINE_STEPS = ENGINE_STEPS
@@ -556,6 +566,11 @@ class Engine:
         # 1a. the FAT job (R69): read vendor test results, run the cascade, no planner call
         if self._is_fat_job(ctx.job_id):
             self._run_fat(ctx)
+            return
+
+        # 1a'. the procurement job (R72c): code conducts the specialists, no planner call
+        if self._is_procure_job(ctx.job_id):
+            self._run_procure(ctx)
             return
 
         # 1b. jobs the submittal path was never built for (R68): compiled once, then run by
@@ -977,6 +992,7 @@ class Engine:
         about it, when the holder last answered it) for every open matched item. A reply that
         gave no answer ("to follow") is not hearing from the holder."""
         msgs = self.world.store.query("message")
+        store = self.world.store
         heard: dict[tuple[str, str], datetime] = {}
         for ev in self.ledger.events(job_id):
             if ev.kind is not EventKind.observation:
@@ -990,12 +1006,16 @@ class Engine:
             if item["status"] != "open":
                 continue
             iid, holder = item["id"], item["holder"]
+            about = {iid}
+            po = store.get("po", item["ref"]) if item["kind"] == "po_ack" else None
+            if po is not None and store.get("package", po["equipment_id"]) is not None:
+                about.add(po["equipment_id"])  # R72c: the order email is request 1 of its ack
             chases = [
                 datetime.fromisoformat(m["sent_at"])
                 for m in msgs
                 if m["from_party"] == AGENT_ID
                 and m["to_party"] == holder
-                and iid in (m.get("about") or [])
+                and about & set(m.get("about") or [])
             ]
             out.append((iid, holder, holder, chases, heard.get((holder, iid))))
         return out
@@ -1105,6 +1125,240 @@ class Engine:
             },
         )
 
+    # ---- the procurement job (R72c) -------------------------------------------------------
+    #
+    # A goal the procure playbook matches (``route_job`` == "procure") is conducted in code with
+    # no planner call: find_vendors -> compare_bids -> spec_check (each verified bid) -> reconcile
+    # -> place_order (a templated Tier-2 PO email through ``_submit``) -> watch_delivery (a
+    # po_ack item the chase runner chases). Each step is one ``specialist_call`` (tree rooted at
+    # the plan, ``explain CAS-<plan seq>``), logged once, so a crash is repaired by waking.
+    # Reconcile is logged once and read back, so a later date cannot change an old decision.
+
+    def _is_procure_job(self, job_id: str) -> bool:
+        state = self.state(job_id)
+        return (
+            not state.scope_overridden
+            and route_job(state.goal, self.world.store, default_playbooks()).route == "procure"
+        )
+
+    def _procure_plan(self, job_id: str) -> tuple[int, str] | None:
+        """``(plan seq, package id)`` of a procurement job once it has a plan."""
+        for ev in self.ledger.events(job_id):
+            if ev.kind is EventKind.plan_proposed and "procure" in ev.payload:
+                return ev.seq, ev.payload["procure"]["package"]
+        return None
+
+    def _procure_items(self, job_id: str) -> list[str]:
+        """The ack items of the package's PO (none until the order was sent)."""
+        plan = self._procure_plan(job_id)
+        if plan is None:
+            return []
+        return [f"IT-{p['id']}" for p in self.world.store.query("po") if p["equipment_id"] == plan[1]]
+
+    def _conduct_step(
+        self, ctx: _Wake, cid: str, name: str, key: str, rule: str, output: dict, parent: int,
+        detail: str = "",
+    ) -> int:
+        """Log one conductor step as a ``specialist_call`` once per (name, key); its seq."""
+        for e in self._events(ctx):
+            p = e.payload
+            if (
+                e.kind is EventKind.specialist_call and p.get("cascade_id") == cid
+                and p["name"] == name and p.get("key") == key
+            ):
+                return e.seq
+        blob = json.dumps(output, sort_keys=True, separators=(",", ":"), default=str)
+        return self._append(
+            ctx, EventKind.specialist_call,
+            {"name": name, "cascade_id": cid, "key": key, "rule": rule, "output": output,
+             "output_sha256": hashlib.sha256(blob.encode("utf-8")).hexdigest(),
+             "verdict": "ok", "detail": detail},
+            parent,
+        )
+
+    def _run_procure(self, ctx: _Wake) -> None:
+        job, store = ctx.job_id, self.world.store
+        ctx.events = None
+        self.outbox.reconcile(job, ctx.now)
+        self._close_out_stale(ctx)
+        self._resubmit_open_intents(ctx)
+        self._retry_outage_failures(ctx)
+        plan = self._procure_plan(job)
+        if plan is None:
+            pkg = resolve_package(self.state(job).goal, store)
+            if pkg is None:
+                score = deterministic("procure_ambiguous")
+                self._escalate(
+                    ctx,
+                    Escalation(
+                        about="job_scope",
+                        question="Keystone could not tell which single package this job orders "
+                        f"(packages on file: {', '.join(p['id'] for p in store.query('package')) or 'none'}). "
+                        "Name the package id, or handle it by hand?",
+                        options=["name the package", "handle it by hand"],
+                        confidence=score.value,
+                        reason="procure_ambiguous",
+                    ),
+                    score=score,
+                )
+                return
+            steps = [
+                PlanStep(id=s.specialist, description=f"{s.specialist} on {s.on}", status="todo")
+                for s in default_playbooks()["procure_package"].steps
+            ]
+            seq = self._append(
+                ctx, EventKind.plan_proposed,
+                {"plan": Plan(steps=steps).model_dump(mode="json"), "procure": {"package": pkg},
+                 "playbook": "procure_package", "routed_by": "rule"},
+            )
+            plan = (seq, pkg)
+        plan_seq, pkg_id = plan
+        self._observe_inbound(ctx)
+        self._apply_facts(ctx)
+        self._cascade_fat(ctx)
+        self._chase_reopened(ctx)
+        self._apply_item_answers(ctx, self._procure_items(job))
+        rec, rec_seq = self._conduct(ctx, plan_seq, pkg_id)
+        for f in rec.findings:
+            score = deterministic(f.reason)
+            self._escalate(
+                ctx,
+                Escalation(
+                    about=f.about, question=f.question, options=["take over", "ignore"],
+                    evidence=f.evidence, confidence=score.value, reason=f.reason,
+                ),
+                score=score,
+            )
+        if rec.chosen is not None:
+            self._order(ctx, f"CAS-{plan_seq}", pkg_id, rec.chosen, rec_seq)
+        items = self._procure_items(job)
+        if items:
+            self._silence_items(ctx, items)
+            self._settle_items(ctx, items)
+            self._chase_items(ctx, items)
+            self._report_procure(ctx, pkg_id, items)
+
+    def _conduct(self, ctx: _Wake, plan_seq: int, pkg_id: str) -> tuple[Reconciled, int]:
+        """Run (once) find_vendors, compare_bids, spec_check per verified bid and reconcile."""
+        cid, store = f"CAS-{plan_seq}", self.world.store
+        for e in self._events(ctx):
+            if (
+                e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
+                and e.payload["name"] == "reconcile"
+            ):
+                return Reconciled.model_validate(e.payload["output"]), e.seq
+        pkg = store.get("package", pkg_id)
+        spec = store.get("spec", pkg["spec_id"])
+        step = lambda *a, **k: self._conduct_step(ctx, cid, *a, **k)
+        vendors = find_vendors(store, pkg["equipment_class"])
+        s1 = step("find_vendors", "", "vendors whose capabilities list the equipment class",
+                  {"vendors": [v.vendor_id for v in vendors]}, plan_seq)
+        rows = compare_bids(store, pkg_id)
+        s2 = step("compare_bids", "", "quotes parsed and verified, ranked by computed total",
+                  {"bids": [r.model_dump(exclude={"citations"}) for r in rows]}, s1)
+        parses, checks = checked_bids(store, rows, spec)
+        last = s2
+        for doc_id, cs in checks.items():
+            last = step("spec_check", doc_id, "pass/fail/unknown per requirement; unknown is no pass",
+                        {"doc_id": doc_id, "checks": [c.model_dump() for c in cs]}, s2,
+                        detail=f"{doc_id}: " + ", ".join(f"{c.requirement} {c.verdict}" for c in cs))
+        rec = reconcile(rows, parses, checks, spec, ctx.now.date())
+        seq = step("reconcile", "", "cheapest verified, flag-free, compliant, in budget and date",
+                   rec.model_dump(mode="json"), last,
+                   detail=f"chosen {rec.chosen}" if rec.chosen else "no order")
+        return rec, seq
+
+    def _order(self, ctx: _Wake, cid: str, pkg_id: str, doc_id: str, rec_seq: int) -> None:
+        """Submit the Tier-2 PO email; once it is sent, write the PO and its ack item."""
+        store, job = self.world.store, ctx.job_id
+        pkg = store.get("package", pkg_id)
+        spec = store.get("spec", pkg["spec_id"])
+        doc = store.get("doc", doc_id)
+        party = self.world.contacts_get(doc["party_id"]).model_dump()
+        parse = parse_quote(doc)
+        action = self._rekey_stale(job, order_action(pkg, spec, doc, parse, party))
+        order_seq = self._conduct_step(
+            ctx, cid, "place_order", "", "Tier 2: templated PO email, needs a human's approval",
+            {"step_id": action.step_id, "vendor": party["id"], "doc_id": doc_id,
+             "total": parse.computed_total}, rec_seq,
+        )
+        self._submit(ctx, action)
+        record = self.state(job).intents.get(self._key(job, action))
+        if record is None or record.status not in _SETTLED:
+            return
+        po = next((p for p in store.query("po") if p["equipment_id"] == pkg_id), None)
+        if po is None:
+            n = max((int(m[1]) for p in store.query("po") if (m := re.fullmatch(r"PO-(\d+)", p["id"]))),
+                    default=0) + 1
+            po = Po(id=f"PO-{n}", vendor_id=party["id"], equipment_id=pkg_id,
+                    issued=ctx.now.date()).model_dump(mode="json")
+            self.world.records_create("po", po["id"], po)
+        iid = f"IT-{po['id']}"
+        item = TrackedItem(
+            id=iid, kind="po_ack", ref=po["id"], holder=party["id"],
+            ask=f"Please acknowledge purchase order {po['id']} for {pkg_id} and give your ship date.",
+            due=ctx.now.date() + timedelta(days=ACK_DAYS), expects="yes_no+date",
+        )
+        self.world.records_create("item", iid, item.model_dump(mode="json"))
+        self._conduct_step(ctx, cid, "watch_delivery", "", "the chase runner chases the po_ack item",
+                           {"po": po["id"], "item": iid}, order_seq)
+
+    def _report_procure(self, ctx: _Wake, pkg_id: str, ids: list[str]) -> None:
+        """The claim-checked report once the PO is acknowledged or escalated: the bid table,
+        the spec checks, and the order with its approval."""
+        job, store = ctx.job_id, self.world.store
+        items = self._items(ids)
+        intents = self.state(job).intents
+        if not items or items[0]["status"] == "open" or any(r.status in _OPEN for r in intents.values()):
+            return
+        item = items[0]
+        pkg = store.get("package", pkg_id)
+        spec = store.get("spec", pkg["spec_id"])
+        rows = compare_bids(store, pkg_id)
+        parses, checks = checked_bids(store, rows, spec)
+        rec = lambda id_, quote=None: {"kind": "record", "id": id_, "quote": quote}
+        lines = []
+        for r in rows:
+            q = parses.get(r.doc_id)
+            lines.append({
+                "text": f"Bid {r.doc_id} from {r.party_id} for {pkg_id}: rank {r.rank}, total "
+                f"{r.computed_total:,.2f}" if r.computed_total is not None
+                else f"Bid {r.doc_id} from {r.party_id} for {pkg_id} could not be verified",
+                "evidence": [rec(r.doc_id, q.stated_total.quote if q and q.stated_total else None)],
+                "confidence": 1.0,
+            })
+            if r.doc_id in checks:
+                lines.append({
+                    "text": f"Spec checks of {r.doc_id} against {spec['id']}: "
+                    + ", ".join(f"{c.requirement} {c.verdict}" for c in checks[r.doc_id]),
+                    "evidence": [rec(spec["id"]), *(rec(r.doc_id, c.quote) for c in checks[r.doc_id] if c.quote)],
+                    "confidence": 1.0,
+                })
+        order = next(
+            (r for r in intents.values() if r.action.step_id.startswith(f"order-{pkg_id}")
+             and r.status in _SETTLED), None)
+        po = store.get("po", item["ref"])
+        if order is not None and po is not None:
+            doc_id = order.action.evidence[0].id  # the quote the order was placed on
+            said = f", ship date {item['answer']}" if item.get("answer") else ""
+            lines.append({
+                "text": f"Order for {pkg_id} placed with {po['vendor_id']} on {doc_id} as {po['id']}, "
+                f"approved by a human; {item['id']} is {item['status']}{said}",
+                "evidence": [{"kind": "human", "id": order.approval_id}, rec(po["id"]), rec(item["id"]), rec(doc_id)],
+                "confidence": 1.0,
+            })
+        entity_ids = {
+            r["id"] for entity in ("submittal", "party", "equipment", "po", "item", "package", "spec", "doc")
+            for r in self.world.records_query(entity)
+        }
+        resolver = EvidenceResolver(self.world, self.ledger, job, set())
+        checked = check_report(Report.model_validate({"lines": lines}), resolver, [], entity_ids,
+                               self._withheld(job))
+        self._append(ctx, EventKind.report, {
+            "report": checked.report.model_dump(mode="json"),
+            "claims_dropped": [d.model_dump() for d in checked.dropped],
+        })
+
     # ---- the FAT job and its cascade (R69) ----------------------------------------------
     #
     # A goal naming the factory acceptance test (``route_goal`` == "fat") is run with no
@@ -1148,6 +1402,8 @@ class Engine:
         spec = self._job_spec(job_id)
         if spec is not None:
             return spec[1]
+        if self._is_procure_job(job_id):
+            return self._procure_items(job_id)
         return self._delivery_ids(job_id) if self._is_fat_job(job_id) else None
 
     def _fat_builders(self) -> dict[str, str]:
@@ -1544,6 +1800,7 @@ class Engine:
         new_facts: list[ReplyFacts] = []
         item_job = self._job_spec(ctx.job_id)
         fat_job = self._is_fat_job(ctx.job_id)
+        proc_job = self._is_procure_job(ctx.job_id)
         for msg in self.world.mail_search(inbound_only=True):
             if msg.to_party != AGENT_ID or msg.id in ctx.seen_messages:
                 continue
@@ -1593,8 +1850,11 @@ class Engine:
                     )
                     ctx.seen_messages.add(msg.id)
                     continue
-            if item_job is not None or fat_job:  # R68: read for item answers, not submittals
-                scope = item_job[1] if item_job is not None else self._delivery_ids(ctx.job_id)
+            if item_job is not None or fat_job or proc_job:  # R68: read for item answers, not submittals
+                scope = (
+                    item_job[1] if item_job is not None
+                    else self._procure_items(ctx.job_id) if proc_job else self._delivery_ids(ctx.job_id)
+                )
                 self._observe_item_reply(ctx, msg, signals, scope, None if fat_job else self._read_fat(ctx, msg, signals))
                 continue
             try:

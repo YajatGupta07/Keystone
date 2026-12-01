@@ -792,6 +792,7 @@ REASONS = {
     "gate:provenance:bank": "provenance_block",
     "gate:provenance:new_contact": "provenance_block",
     "gate:policy:POL-CADENCE-1": "policy_block",
+    "procure_ambiguous": "scope_refusal",
     "reviewer_silent": None,  # planner escalations are questions, not refusals
 }
 

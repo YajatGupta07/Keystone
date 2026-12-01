@@ -101,6 +101,7 @@ def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> R
     if _NEGATION.search(goal):
         return RouteResult("compile")
     item_pbs = [p for p in playbooks.values() if p.route == "items"]
+    proc = [p for p in playbooks.values() if p.route == "procure" and _hits(goal, p.verbs) and _hits(goal, p.nouns)]
     scores: dict[str, int] = {}  # verb hits + noun hits, only when both are >= 1
     noun_hit = [p for p in item_pbs if p.nouns and _hits(goal, p.nouns)]
     for pb in item_pbs:
@@ -114,6 +115,8 @@ def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> R
         kind = noun_hit[0].item_kind
     top = max(scores.values(), default=0)
     winners = [i for i, n in scores.items() if n == top]
+    if proc:  # R72c: one procurement playbook and no item playbook fits
+        return RouteResult("procure", playbook=proc[0].id) if len(proc) == 1 and not scores else RouteResult("compile")
     if len(winners) != 1 or (bare and bare[0].id in scores and len(scores) > 1):
         return RouteResult("compile")
     pb = playbooks[winners[0]]
@@ -137,7 +140,7 @@ class JobSpec(BaseModel):
 
 @dataclass
 class RouteResult:
-    route: str  # "submittal" | "fat" | "rule" (confident playbook, spec set) | "compile"
+    route: str  # "submittal" | "fat" | "rule" (confident playbook, spec set) | "procure" | "compile"
     spec: JobSpec | None = None
     matched: list[str] = field(default_factory=list)
     playbook: str | None = None

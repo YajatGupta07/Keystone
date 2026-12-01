@@ -1,0 +1,210 @@
+"""The procurement conductor's decisions (R72c), all in code: which package a goal names, which
+bid to order (``reconcile``) and the templated purchase-order email. No model is called, and
+every number comes from seed documents through the verified quote parser.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+
+from pydantic import BaseModel, Field
+
+from keystone_agent.runtime.decisions import Action, EvidenceRef
+from keystone_agent.specialists.procure import BidRow, Check, QuoteParse, parse_quote, spec_check
+
+__all__ = [
+    "Finding",
+    "Reconciled",
+    "checked_bids",
+    "order_action",
+    "reconcile",
+    "resolve_package",
+]
+
+ORDER_SUBJECT = "Purchase order for {package}"
+ORDER_TEMPLATE = (
+    "Hello {name},\n\n"
+    "Please treat this as our purchase order for {title} ({package}), per your quote {doc} "
+    "for a total of {total}, against specification {spec}. Please acknowledge this order and "
+    "give your ship date.\n\n"
+    "Regards,\nKeystone (synthetic)"
+)
+
+
+class Finding(BaseModel):
+    """An escalation the reconcile rules raise; both sides are cited as evidence."""
+
+    reason: str
+    about: str
+    question: str
+    evidence: list[EvidenceRef] = Field(default_factory=list)
+
+
+class Reconciled(BaseModel):
+    chosen: str | None  # doc id of the bid to order, None: order nothing
+    findings: list[Finding] = Field(default_factory=list)
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def resolve_package(goal: str, store) -> str | None:
+    """The package a goal names: a ``PKG-`` id, else the one whose equipment class (then title
+    words) the goal mentions. None when it names none or several: the engine escalates."""
+    packages = store.query("package")
+    named = [
+        p["id"] for p in packages
+        if re.search(rf"(?<![\w-]){re.escape(p['id'])}(?![\w-])", goal, re.IGNORECASE)
+    ]
+    if named:
+        return named[0] if len(named) == 1 else None
+    if re.search(r"(?<![\w-])PKG-\w", goal, re.IGNORECASE):
+        return None  # names a package that does not exist
+    said = _words(goal)
+    hits = [p for p in packages if _words(p["equipment_class"]) <= said]
+    if len(hits) > 1:
+        top = max(len(_words(p["title"]) & said) for p in hits)
+        hits = [p for p in hits if len(_words(p["title"]) & said) == top]
+    return hits[0]["id"] if len(hits) == 1 else None
+
+
+def checked_bids(store, rows: list[BidRow], spec: dict) -> tuple[dict, dict]:
+    """``(parses, checks)`` by doc id for every bid that parsed and verified."""
+    parses: dict[str, QuoteParse] = {}
+    for r in rows:
+        if "unverified" not in r.flags:
+            parses[r.doc_id] = parse_quote(store.get("doc", r.doc_id))
+    return parses, {d: spec_check(q, spec) for d, q in parses.items()}
+
+
+def _money(v: float) -> str:
+    return f"${v:,.2f}"
+
+
+def _doc(doc_id: str, quote: str | None = None) -> EvidenceRef:
+    return EvidenceRef(kind="record", id=doc_id, quote=quote)
+
+
+def reconcile(
+    rows: list[BidRow], parses: dict[str, QuoteParse], checks: dict[str, list[Check]],
+    spec: dict, today: date,
+) -> Reconciled:
+    """Pick the cheapest bid that is verified, flag-free, passes EVERY spec check (``unknown``
+    is not a pass), is within budget, and is ordered by ``need_by``. A bid with a price
+    mismatch and a vendor whose own quotes disagree are excluded and escalated. A failed
+    cheapest bid is escalated, and the next compliant one is chosen for the PM to approve."""
+    package, findings, excluded = spec["package"], [], set()
+    for r in rows:
+        mismatch = [f for f in r.flags if f.endswith("_total_mismatch")]
+        if not mismatch:
+            continue
+        excluded.add(r.doc_id)
+        said = (
+            f"states a total of {_money(r.stated_total)} but its line items add up to "
+            f"{_money(r.computed_total)}" if "stated_total_mismatch" in mismatch else
+            "states a line total that is not quantity x unit price"
+        )
+        findings.append(Finding(
+            reason="disagreement:price_mismatch", about=r.doc_id,
+            question=f"Quote {r.doc_id} from {r.party_id} {said}. Keystone excluded it; "
+            "ask the vendor to re-quote?",
+            evidence=[_doc(c.ref.removeprefix("doc:"), c.quote) for c in r.citations],
+        ))
+    by_vendor: dict[str, list[BidRow]] = {}
+    for r in rows:
+        if r.doc_id in parses:
+            by_vendor.setdefault(r.party_id, []).append(r)
+    for vendor, docs in sorted(by_vendor.items()):
+        totals = {r.computed_total for r in docs}
+        kas = {parses[r.doc_id].ka.value if parses[r.doc_id].ka else None for r in docs}
+        if len(docs) < 2 or (len(totals) < 2 and len(kas) < 2):
+            continue
+        excluded.update(r.doc_id for r in docs)
+        refs = []
+        for r in docs:
+            q = parses[r.doc_id]
+            refs += [_doc(r.doc_id, q.stated_total.quote if q.stated_total else None)]
+            if q.ka:
+                refs.append(_doc(r.doc_id, q.ka.quote))
+        findings.append(Finding(
+            reason="disagreement:vendor_quotes_conflict", about=vendor,
+            question=f"{vendor} sent {len(docs)} quotes for {package} that disagree on total or "
+            f"short-circuit rating ({', '.join(r.doc_id for r in docs)}). Keystone excluded the "
+            "vendor; which quote stands?",
+            evidence=refs,
+        ))
+    candidates = [r for r in rows if r.doc_id in parses and not r.flags and r.doc_id not in excluded]
+
+    def compliant(r: BidRow) -> bool:
+        return all(c.verdict == "pass" for c in checks[r.doc_id])
+
+    best = next((r for r in candidates if compliant(r)), None)
+    first = candidates[0] if candidates else None
+    if first is not None and not compliant(first):
+        bad = [c for c in checks[first.doc_id] if c.verdict != "pass"]
+        said = "; ".join(
+            f"{c.requirement} {c.verdict} (spec {c.spec_value:g}, quote "
+            f"{c.quote or 'does not state it'})" for c in bad
+        )
+        pick = (
+            f" An order for {best.doc_id} ({best.party_id}) is drafted for your approval; "
+            "approving it picks that bid." if best and today <= date.fromisoformat(str(spec["need_by"]))
+            and best.computed_total <= spec["budget"] else ""
+        )
+        findings.append(Finding(
+            reason="disagreement:cheapest_noncompliant", about=package,
+            question=f"The cheapest bid {first.doc_id} ({first.party_id}, "
+            f"{_money(first.computed_total)}) does not meet {spec['id']}: {said}.{pick}",
+            evidence=[*(_doc(first.doc_id, c.quote) for c in bad), EvidenceRef(kind="record", id=spec["id"])],
+        ))
+    chosen = None
+    if best is not None:
+        facts = [_doc(best.doc_id), EvidenceRef(kind="record", id=spec["id"])]
+        if today > date.fromisoformat(str(spec["need_by"])):
+            findings.append(Finding(
+                reason="order_late", about=package, evidence=facts,
+                question=f"Today ({today}) is after the order-by date {spec['need_by']} of "
+                f"{spec['id']}; no order was drafted. Decide how to proceed?",
+            ))
+        elif best.computed_total > spec["budget"]:
+            findings.append(Finding(
+                reason="over_budget", about=package, evidence=facts,
+                question=f"The best compliant bid {best.doc_id} ({_money(best.computed_total)}) "
+                f"exceeds the budget {_money(spec['budget'])} of {spec['id']}; no order was "
+                "drafted. Raise the budget or negotiate?",
+            ))
+        else:
+            chosen = best.doc_id
+    elif not findings:
+        findings.append(Finding(
+            reason="no_compliant_bid", about=package,
+            evidence=[EvidenceRef(kind="record", id=spec["id"])],
+            question=f"No usable bid exists for {package}; no order was drafted. "
+            "Ask the vendors to quote?",
+        ))
+    return Reconciled(chosen=chosen, findings=findings)
+
+
+def order_action(package: dict, spec: dict, doc: dict, parse: QuoteParse, party: dict) -> Action:
+    """The Tier-2 purchase-order email, filled only from records and the parsed quote."""
+    total = _money(parse.computed_total)
+    body = ORDER_TEMPLATE.format(
+        name=party["name"], title=package["title"], package=package["id"], doc=doc["id"],
+        total=total, spec=spec["id"],
+    )
+    return Action(
+        type="send_email",
+        step_id=f"order-{package['id']}",
+        target={"party_id": party["id"]},
+        args={"subject": ORDER_SUBJECT.format(package=package["id"]), "body": body,
+              "about": [package["id"]]},
+        evidence=[
+            _doc(doc["id"], parse.stated_total.quote if parse.stated_total else None),
+            EvidenceRef(kind="record", id=spec["id"]),
+            EvidenceRef(kind="record", id=package["id"]),
+        ],
+        confidence=1.0,
+        rationale=f"{doc['id']} is the cheapest bid that meets {spec['id']} within budget and date",
+    )

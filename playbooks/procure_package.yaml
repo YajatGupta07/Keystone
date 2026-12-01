@@ -1,0 +1,14 @@
+id: procure_package
+title: Procure an equipment package
+verbs: [order, procure, buy, source]
+nouns: [package, switchgear, pkg]
+route: procure
+steps:
+  - {specialist: find_vendors, "on": package}
+  - {specialist: compare_bids, "on": quotes}
+  - {specialist: spec_check, "on": verified_bids}
+  - {specialist: reconcile, "on": spec_checks}
+  - {specialist: place_order, "on": chosen_bid}
+  - {specialist: watch_delivery, "on": po_ack_item}
+tiers: {place_order: 2, watch_delivery: 2}
+status: builtin

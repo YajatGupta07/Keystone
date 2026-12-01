@@ -54,7 +54,7 @@ __all__ = [
     "outbound_times",
 ]
 
-RECORD_ENTITIES = ("submittal", "party", "equipment", "item", "po", "policy", "message")
+RECORD_ENTITIES = ("submittal", "party", "equipment", "item", "po", "policy", "message", "doc", "spec", "package")
 DROPPED_REF_CONFIDENCE_CAP = 0.8
 _ISO_DATE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 

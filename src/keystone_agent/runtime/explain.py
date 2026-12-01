@@ -265,6 +265,13 @@ EXCLUDED_REASONS: dict[str, str] = {
     "fat_slip": "a failed factory test and what it does to the schedule; told to the PM (R69)",
     "fat_unverified": "a factory test reply that could not be verified; a question (R69)",
     "cascade_limit": "a follow-up cascade hit its safety limit; handed to a human (R69)",
+    # R72c: the procurement reconcile rules; each is a question with both sides cited
+    "disagreement:cheapest_noncompliant": "the cheapest bid fails the spec; an order for the next is drafted",
+    "disagreement:price_mismatch": "a quote's stated total or line total is not qty x unit; excluded",
+    "disagreement:vendor_quotes_conflict": "one vendor's quotes disagree; the vendor is excluded",
+    "over_budget": "the best compliant bid exceeds the budget; no order drafted",
+    "order_late": "today is past the order-by date; no order drafted",
+    "no_compliant_bid": "no usable bid for the package; no order drafted",
 }
 # Not escalations at all: listed by list_refusals from their own events. The B6 close-out
 # outcome blocked_on_resubmit is not listed: its gate block is already an escalation.
@@ -834,7 +841,12 @@ class Explainer:
         """``CAS-<seq>``: the cascade the observation with that seq started, as a tree built
         from ``parent_seq`` (a policy evaluation hangs under the call that caused it, the
         alert under the call that raised it)."""
-        trigger = self._event(jobs, seq, EventKind.observation, ref)
+        try:
+            trigger = self._event(jobs, seq, EventKind.observation, ref)
+            root = "a verified vendor reply"
+        except ValueError:  # R72c: a procurement job's tree hangs from its plan
+            trigger = self._event(jobs, seq, EventKind.plan_proposed, ref)
+            root = "the job's plan"
         out = Explanation(ref=ref, resolved_as="cascade", job_id=trigger.job_id, sim_time=_iso(trigger))
         events = self.ledger.events(trigger.job_id)
         cid = f"CAS-{seq}"
@@ -843,7 +855,7 @@ class Explainer:
             if e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
         }
         nodes: list[tuple[LedgerEvent, int | None, str, str | None, str]] = [
-            (trigger, None, "observation", None, "a verified vendor reply")
+            (trigger, None, "observation", None, root)
         ]
         for e in events:
             p = e.payload

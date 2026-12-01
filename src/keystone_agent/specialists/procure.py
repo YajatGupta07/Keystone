@@ -170,6 +170,9 @@ def compare_bids(store, package: str) -> list[BidRow]:
         flags = []
         if q.stated_total is not None and abs(q.stated_total.value - q.computed_total) >= 0.005:
             flags.append("stated_total_mismatch")
+        if any(i.line_total_stated is not None and abs(i.line_total_stated - i.computed_total) >= 0.005
+               for i in q.items):
+            flags.append("line_total_mismatch")
         cites = [Citation(ref=f"doc:{doc['id']}", quote=i.quote) for i in q.items]
         if q.stated_total is not None:
             cites.append(Citation(ref=f"doc:{doc['id']}", quote=q.stated_total.quote))

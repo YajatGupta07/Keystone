@@ -56,7 +56,7 @@ from keystone_agent.runtime.ledger import EventKind, LedgerEvent
 
 OUT_OF_SCOPE_PREFIX = "out_of_scope:"
 # R68: a goal the job compiler cannot turn into a plan is refused like an out-of-scope one
-UNSUPPORTED_REASONS = frozenset({"unsupported_job", "jobspec_invalid"})
+UNSUPPORTED_REASONS = frozenset({"unsupported_job", "jobspec_invalid", "procure_ambiguous"})
 
 IntentStatus = Literal[
     "recorded",

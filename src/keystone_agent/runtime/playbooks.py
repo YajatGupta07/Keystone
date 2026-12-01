@@ -2,7 +2,8 @@
 
 A playbook only DESCRIBES and routes an existing code path (``steps`` document what the code
 runs); it adds no behaviour. ``route`` says which path: the submittal log, the FAT watch, or the
-tracked-item chase runner (``items``, with a jobspec ``primitive``).
+tracked-item chase runner (``items``, with a jobspec ``primitive``), or the procurement
+conductor (``procure``, R72c).
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ class Playbook(BaseModel):
     title: str
     verbs: list[str] = Field(default_factory=list)  # action words the router looks for
     nouns: list[str] = Field(default_factory=list)  # object words; both are needed for a rule match
-    route: Literal["submittal", "fat", "items"]
+    route: Literal["submittal", "fat", "items", "procure"]
     primitive: str | None = None
     item_kind: str | None = None
     steps: list[Step] = Field(default_factory=list)

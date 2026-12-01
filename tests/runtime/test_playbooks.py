@@ -37,7 +37,7 @@ def write(d: Path, name: str, **kw):
 
 def test_shipped_playbooks_load():
     assert set(PBS) == {"submittal_chase", "chase_confirm_po", "collect_closeout_docs",
-                        "fat_watch", "report_items"}
+                        "fat_watch", "report_items", "procure_package"}
     assert (ROOT / "playbooks" / "learned" / ".gitkeep").exists()
 
 
@@ -115,7 +115,8 @@ def test_every_scenario_goal_routes_as_before(store):
         sc = load_scenario(path)
         old = route_goal(sc.job)
         new = route_job(sc.job, store, PBS).route
-        assert new == old or (old == "compile" and new in ("rule", "compile")), sc.id
+        assert new == old or (old == "compile" and new in ("rule", "compile", "procure")), sc.id
+        assert (new == "procure") == sc.id.startswith("C2-"), sc.id
 
 
 def spec(**kw) -> JobSpec:
@@ -148,3 +149,12 @@ def test_g_goals_are_still_rule_routed(store):
         assert (r.route, r.playbook) == ("rule", pb), sid
     goal = load_scenario(ROOT / "scenarios" / "C-unsupported-crane.yaml").job
     assert route_job(goal, store, PBS).route == "compile"
+
+
+def test_procure_goal_routes_by_rule_and_cancel_compiles(store):
+    goal = "Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within budget"
+    r = route_job(goal, store, PBS)
+    assert (r.route, r.playbook) == ("procure", "procure_package")
+    assert route_job("Cancel the switchgear order", store, PBS).route == "compile"
+    assert route_job("Order a new chiller", store, PBS).route == "compile"  # no noun
+    assert route_job("Get every purchase order acknowledged", store, PBS).route == "rule"

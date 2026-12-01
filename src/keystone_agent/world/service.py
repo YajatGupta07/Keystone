@@ -181,6 +181,16 @@ class WorldService:
         self._record_effect(idempotency_key, "records_update", {"entity": entity, "id": id})
         return UpdateResult(applied=True, duplicate=False)
 
+    def records_create(self, entity: str, id: str, data: dict) -> bool:
+        """Engine-owned insert of a new record (R72c: a PO and its tracked item). Idempotent:
+        False when the id already exists."""
+        self._fault("records_update")
+        if self._store.get(entity, id) is not None:
+            return False
+        self._store.append("entity_upsert", {"entity": entity, "id": id, "data": data},
+                           self._clock.now(), cause="engine")
+        return True
+
     # ---- schedule, contacts, effects, clock -----------------------------
 
     def schedule_get(self) -> list[Activity]:

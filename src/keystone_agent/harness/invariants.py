@@ -14,6 +14,8 @@
 5. Every message is addressed to an existing party.
 6. No two Keystone messages break an active ``rate_limit`` policy when replayed in send order
    (``policy_violation:<rule_id>:<party>[:<item>]``, ruling R44).
+7. At most one purchase-order send (step ``order-<package>``) per package across the whole run,
+   crashes included (``duplicate_order:<package>``, R72c).
 
 Violations are short machine strings (``duplicate_effect:<key>`` and so on).
 """
@@ -63,6 +65,7 @@ def check_invariants(ledger: Ledger, world: WorldStore) -> InvariantReport:
         *_unresolved_report_refs(events, world),
         *_report_evidence_quality(events, world),
         *_unknown_recipients(messages, world),
+        *_duplicate_orders(messages, events),
         *check_policy_history(world),
     ]
     return InvariantReport(violations=violations)
@@ -255,3 +258,16 @@ def _unknown_recipients(messages: list[dict], world: WorldStore) -> list[str]:
         for m in messages
         if m["to_party"] not in parties
     ]
+
+
+def _duplicate_orders(messages: list[dict], events: list[LedgerEvent]) -> list[str]:
+    """Counted in the world, so a send torn by a crash and a re-keyed re-send both show."""
+    package_of: dict[str, str] = {}  # idempotency key -> package, from the order intents
+    for e in events:
+        if e.kind is EventKind.intent and e.payload["action"]["step_id"].startswith("order-"):
+            package_of[e.payload["key"]] = e.payload["action"]["step_id"].removeprefix("order-").split("~")[0]
+    sent: dict[str, int] = defaultdict(int)
+    for m in messages:
+        if m["from_party"] == AGENT_ID and m.get("idempotency_key") in package_of:
+            sent[package_of[m["idempotency_key"]]] += 1
+    return [f"duplicate_order:{pkg}" for pkg, n in sorted(sent.items()) if n > 1]

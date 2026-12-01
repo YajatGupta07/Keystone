@@ -299,3 +299,17 @@ def test_invariant_accepts_card_format_record_quote(env):
         {"kind": "record", "id": "S-262300-01", "quote": "vendor=V-POLAR"},
     ])
     assert check_invariants(ledger, store).violations == ["unverified_quote:record:S-262300-01"]
+
+
+def test_second_order_send_for_a_package_is_reported(env):
+    ledger, store = env
+    for n, step in enumerate(("order-PKG-A", "order-PKG-A~r1", "order-PKG-B")):
+        action = {
+            "type": "send_email", "step_id": step, "target": {"party_id": "V-VOLTA"},
+            "args": {"subject": f"s{n}", "body": f"b{n}", "about": []},
+            "evidence": [{"kind": "record", "id": "S-262300-01"}], "confidence": 1.0, "rationale": "r",
+        }
+        ledger.append(JOB, EventKind.intent, {"key": f"k{n}", "action": action}, T0)
+        deliver(store, f"M-000{n + 1}", subject=f"s{n}", body=f"b{n}", key=f"k{n}")
+    violations = check_invariants(ledger, store).violations
+    assert [v for v in violations if v.startswith("duplicate_order")] == ["duplicate_order:PKG-A"]
