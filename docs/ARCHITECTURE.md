@@ -30,7 +30,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 | End | Report: each line cites a record or message; lines that claim something their evidence doesn't contain are dropped; the at-risk list comes from CPM, never the model | `claims.py` |
 | Any time | Kill the process mid-send and restart: **0 duplicate emails**, same final state | ledger + outbox + reconcile |
 
-### 1.3 The other use cases (14 scenarios, every situation in the 1.3 brief)
+### 1.3 The other use cases (15 scenarios, every situation in the 1.3 brief)
 | Situation | Scenario | What Keystone does |
 |---|---|---|
 | Late reply | `A3-late-submittals` | Chases, waits, chases again within site rules, escalates the silent one |
@@ -106,7 +106,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-~10,600 lines of Python, 794 tests (`pytest -q -W error`), 14 scenarios.
+~10,600 lines of Python, 859 tests (`pytest -q -W error`), 15 scenarios.
 
 ---
 

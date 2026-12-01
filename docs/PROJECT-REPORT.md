@@ -23,7 +23,7 @@ How to read this report: every number comes from a command, the git log, or the 
 |---|---|---|
 | Automated tests collected | **859** | `pytest -q --co` run for this report (collect only, suite not run) |
 | Python source / test code | about 11,700 / 11,900 lines | `wc -l` over `src/` and `tests/` |
-| Scenarios | **15** YAML files (A3, A3b, A3c, seven B, four C) | `scenarios/` |
+| Scenarios | **15** YAML files (A3, A3b, A3c, eight B, four C) | `scenarios/` |
 | Commits | 123 on `rishit`, 2026-11-27 to 2026-12-01 | `git rev-list --count HEAD` |
 | Rulings in the build ledger | R1 to R67 (R62 is planned but not logged; see section 10) | `docs/handoff/build-ledger.md` |
 | Phase 0+1 (durable core) | done, 17 tasks | ledger |
