@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta
@@ -334,6 +336,22 @@ def make_server(app: UiApp, port: int = 8765) -> ThreadingHTTPServer:
             self.end_headers()
             self.wfile.write(payload)
 
+        def _linger(self) -> None:
+            """Half-close, then drain a bounded amount: closing with unread request bytes
+            makes Windows send RST, which can destroy the response already written."""
+            try:
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(1)
+                end, left = time.monotonic() + 1, MAX_BODY
+                while left > 0 and time.monotonic() < end:
+                    chunk = self.connection.recv(min(left, 8192))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+            except OSError:
+                pass
+
         def _json(self, code: int, data: dict) -> None:
             self._send(code, json.dumps(data).encode(), "application/json; charset=utf-8")
 
@@ -377,7 +395,8 @@ def make_server(app: UiApp, port: int = 8765) -> ThreadingHTTPServer:
             if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
                 return self._json(400, {"error": "JSON only."})
             if size < 0 or size > MAX_BODY:
-                return self._json(400, {"error": "That request is too large."})
+                self._json(400, {"error": "That request is too large."})
+                return self._linger()
             try:
                 body = json.loads(raw or b"{}")
             except ValueError:

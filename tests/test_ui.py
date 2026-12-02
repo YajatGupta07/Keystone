@@ -261,3 +261,10 @@ def test_plan_approval_panel_shows_the_plan(ui):
 
     html = ui.app.call(render)
     assert "Approve this plan" in html and "1. Ask &lt;b&gt;Volta&lt;/b&gt; for a date" in html
+
+
+def test_oversize_body_refusal_survives_unread_body(ui):
+    # Closing with unread request bytes RSTs on Windows and used to eat the 400 (~3% of calls).
+    for _ in range(300):
+        code, out = ui.post("/api/load", None, raw=b"x" * 100, headers={"Content-Length": "70000"})
+        assert code == 400 and "too large" in out["error"]
