@@ -127,6 +127,8 @@ def fold(events: list[LedgerEvent]) -> JobState:
     state = JobState(job_id=events[0].job_id if events else "")
     approvals: dict[str, str] = {}  # approval_id -> intent key
     last_decision = last_invalid_esc = -1
+    plan_seq = -1
+    ran: set[str] = set()  # composed plan: "<cascade_id>:<step index>" of each logged step call
 
     def set_status(key: str, status: IntentStatus) -> None:
         if key in state.intents:
@@ -138,6 +140,7 @@ def fold(events: list[LedgerEvent]) -> JobState:
             state.goal = p["goal"]
         elif kind in (EventKind.plan_proposed, EventKind.plan_diff):
             state.plan = Plan.model_validate(p["plan"])
+            plan_seq = ev.seq
         elif kind is EventKind.decision:
             last_decision = idx
             state.waits = [WaitSpec.model_validate(w) for w in p["decision"].get("waits", [])]
@@ -186,6 +189,15 @@ def fold(events: list[LedgerEvent]) -> JobState:
             state.report = Report.model_validate(p["report"])
         elif kind is EventKind.wake:
             state.wakes += 1
+        elif kind is EventKind.specialist_call and "cascade_id" in p and "key" in p:
+            ran.add(f"{p['cascade_id']}:{p['key']}")
+
+    if state.plan is not None and all(x.id.startswith("step-") for x in state.plan.steps):
+        # a composed plan: a step is done once its call is logged (the report step, with the report)
+        for x in state.plan.steps:
+            n = int(x.id[5:]) - 1
+            if f"CAS-{plan_seq}:{n}" in ran or (x.description.startswith("report ") and state.report):
+                x.status = "done"
 
     state.status = _derive_status(state, last_decision, last_invalid_esc)
     return state
