@@ -17,6 +17,7 @@ class ProviderConfig(BaseModel):
     model: str
     api_key_env: str | None = None  # also reads <api_key_env>S, comma-separated (key rotation)
     reasoning_effort: Literal["low", "medium", "high"] | None = None  # gpt-oss on Groq
+    send_seed: bool = True  # False for providers that reject the "seed" field (Gemini)
     max_retry_wait_s: float = Field(300, ge=0)  # elapsed time spent waiting out HTTP 429/503 per call
     max_retry_attempts: int = Field(20, ge=0)  # and the most retries per call
     call_deadline_s: float = Field(600, gt=0)  # hard wall-clock cap per call (requests plus waits), any retry budget
@@ -71,12 +72,14 @@ PROFILES: dict[str, dict[str, dict]] = {
             "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
             "model": "gemini-3.5-flash",
             "api_key_env": "GEMINI_API_KEY",
+            "send_seed": False,
         },
         "extractor": {
             "kind": "openai_compat",
             "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
             "model": "gemini-3.5-flash-lite",
             "api_key_env": "GEMINI_API_KEY",
+            "send_seed": False,
         },
     },
 }

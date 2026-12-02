@@ -665,3 +665,22 @@ def test_gemini_429_names_the_quota_and_ignores_extra_fields():
     extra = {"choices": [{"message": {"content": "{}", "extra_content": {"google": {"thought_signature": "x"}}}}]}
     p, _ = _retrying([httpx.Response(200, json=extra)], [])
     assert p.complete(MSGS, {}, 0.0).text == "{}"
+
+
+def test_gemini_profile_omits_seed_groq_keeps_it(monkeypatch):
+    from keystone_agent.config import load_config
+
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
+    monkeypatch.setenv("GROQ_API_KEY", "q")
+    bodies = {}
+    for prof in ("gemini", "groq"):
+        cfg = load_config(profile=prof).llm.planner
+
+        def handler(request, prof=prof):
+            bodies[prof] = json.loads(request.content)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+        p = make_provider(cfg)
+        p.transport = httpx.MockTransport(handler)
+        p.complete(MSGS, {}, 0.0)
+    assert "seed" not in bodies["gemini"] and bodies["groq"]["seed"] == 0

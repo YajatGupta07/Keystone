@@ -84,10 +84,12 @@ class OpenAICompatProvider:
         clock: Callable[[], float] = time.monotonic,
         max_retry_attempts: int = 20,
         reasoning_effort: str | None = None,
+        send_seed: bool = True,
         deadline_s: float = 600,
     ):
         self.deadline_s = deadline_s  # hard wall-clock cap on one complete(), waits and requests
         self.reasoning_effort = reasoning_effort
+        self.send_seed = send_seed  # Gemini's OpenAI endpoint rejects "seed" with HTTP 400
         self.clock = clock
         self.max_retry_attempts = max_retry_attempts
         self.max_retry_wait_s = max_retry_wait_s
@@ -222,12 +224,13 @@ class OpenAICompatProvider:
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
-            "seed": 0,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": "out", "schema": schema},
             },
         }
+        if self.send_seed:
+            body["seed"] = 0
         if self.reasoning_effort:  # only when set, so unset requests stay byte-identical
             body["reasoning_effort"] = self.reasoning_effort
         try:
@@ -352,6 +355,7 @@ def make_provider(
         cfg.model,
         read_keys(cfg.api_key_env) if cfg.api_key_env else None,
         reasoning_effort=cfg.reasoning_effort,
+        send_seed=cfg.send_seed,
         max_retry_wait_s=cfg.max_retry_wait_s,
         max_retry_attempts=cfg.max_retry_attempts,
         deadline_s=cfg.call_deadline_s,
