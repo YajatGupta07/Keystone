@@ -19,6 +19,7 @@ class ProviderConfig(BaseModel):
     reasoning_effort: Literal["low", "medium", "high"] | None = None  # gpt-oss on Groq
     max_retry_wait_s: float = 300  # elapsed time spent waiting out HTTP 429/503 per call
     max_retry_attempts: int = 20  # and the most retries per call
+    call_deadline_s: float = 600  # hard wall-clock cap per call (requests plus waits), any retry budget
 
 
 class LLMConfig(BaseModel):

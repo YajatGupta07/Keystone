@@ -284,6 +284,7 @@ def _retrying(responses, sleeps, budget=300, key="topsecret", attempts=20, per_r
     p = OpenAICompatProvider(
         "http://x.test/v1", "m", key, transport=httpx.MockTransport(handler),
         max_retry_wait_s=budget, sleep=sleep, clock=ft.clock, max_retry_attempts=attempts,
+        deadline_s=10**9,
     )  # fmt: skip
     return p, calls
 
@@ -557,3 +558,21 @@ def test_groq_profile_extractor_low_planner_default():
 
     assert PROFILES["groq"]["extractor"]["reasoning_effort"] == "low"
     assert "reasoning_effort" not in PROFILES["groq"]["planner"]
+
+
+def test_call_deadline_caps_the_total_even_with_a_huge_wait_budget():
+    """A 3000 s retry budget must not let one call wait for hours: the deadline wins."""
+    sleeps: list[float] = []
+    p, calls = _retrying([httpx.Response(429, headers={"retry-after": "100"})], sleeps, budget=3000)
+    p.deadline_s = 250
+    with pytest.raises(LLMUnavailable, match="call deadline"):
+        p.complete(MSGS, {}, 0.0)
+    assert sum(sleeps) <= 250 and len(calls) == 3
+
+
+def test_each_request_gets_a_timeout_no_longer_than_the_time_left():
+    sleeps: list[float] = []
+    p, calls = _retrying([httpx.Response(429, headers={"retry-after": "100"}), OK], sleeps, budget=3000)
+    p.deadline_s = 150
+    p.complete(MSGS, {}, 0.0)
+    assert calls[1].extensions["timeout"]["read"] == 50  # 150 s deadline minus the 100 s waited

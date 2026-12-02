@@ -79,7 +79,9 @@ class OpenAICompatProvider:
         clock: Callable[[], float] = time.monotonic,
         max_retry_attempts: int = 20,
         reasoning_effort: str | None = None,
+        deadline_s: float = 600,
     ):
+        self.deadline_s = deadline_s  # hard wall-clock cap on one complete(), waits and requests
         self.reasoning_effort = reasoning_effort
         self.clock = clock
         self.max_retry_attempts = max_retry_attempts
@@ -124,6 +126,8 @@ class OpenAICompatProvider:
         n = len(keys)
         while True:
             now = self.clock()
+            if now - start >= self.deadline_s:
+                raise LLMUnavailable(f"no answer within the {self.deadline_s:g}s call deadline")
             k = self._pick(now) if self.keys else 0
             if k is None and self.keys:
                 live = [i for i in range(n) if i not in self._dead]
@@ -135,7 +139,7 @@ class OpenAICompatProvider:
             idx = k if k is not None else 0
             key = keys[idx]
             headers = {"Authorization": f"Bearer {key}"} if key else {}
-            resp = self._post(client, body, headers)
+            resp = self._post(client, body, headers, min(self.timeout, self.deadline_s - (now - start)))
             if resp.status_code in (401, 403) and self.keys:
                 self._dead.add(idx)
                 if len(self._dead) < n:
@@ -176,12 +180,19 @@ class OpenAICompatProvider:
                     f"rate limited: HTTP {resp.status_code} still returned after "
                     f"{attempt} retries and {elapsed:.0f}s"
                 )
+            if elapsed + wait > self.deadline_s:
+                raise LLMUnavailable(
+                    f"rate limited: HTTP {resp.status_code}; the next wait of {wait:g}s would pass "
+                    f"the {self.deadline_s:g}s call deadline"
+                )
             self.sleep(wait)
             self._cool[soonest] = 0.0  # the sleep covered it (also under a frozen test clock)
             attempt += 1
 
-    def _post(self, client: httpx.Client, body: dict, headers: dict) -> httpx.Response:
-        return client.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+    def _post(self, client: httpx.Client, body: dict, headers: dict, timeout: float) -> httpx.Response:
+        return client.post(
+            f"{self.base_url}/chat/completions", json=body, headers=headers, timeout=timeout
+        )
 
     def complete(self, messages: list[dict], schema: dict, temperature: float) -> RawCompletion:
         body = {
@@ -283,6 +294,7 @@ def make_provider(
         reasoning_effort=cfg.reasoning_effort,
         max_retry_wait_s=cfg.max_retry_wait_s,
         max_retry_attempts=cfg.max_retry_attempts,
+        deadline_s=cfg.call_deadline_s,
     )
 
 
