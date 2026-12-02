@@ -1,7 +1,14 @@
 # Keystone, explained end to end
 
-*Written 2026-12-02, on branch `yajat/general-agent` (off `rishit` @ f81e048), after the R78
-general-agent work. Read top to bottom once and you should be able to explain every part.*
+*Written 2026-12-02, on branch `yajat/general-agent` (off `rishit` @ f81e048). Updated the same
+day after R79 (the live eval) and R80 (the fixes it found). Read top to bottom once and you should
+be able to explain every part, including what it cannot do yet.*
+
+**How to read this.** Parts 1–3 say why the project exists and how it is shaped. Part 4 follows a
+job from start to finish. Parts 5–6 are the guarantees (never twice, never invented). Parts 7–9
+are interfaces, models and tests. Part 10 is what changed today. **Part 11 is the live evaluation:
+real-model numbers.** **Part 12 is every limitation we know of.** Part 13 is what comes next.
+Parts 14–15 are how to run it and what judges will ask.
 
 ---
 
@@ -61,10 +68,11 @@ It has three challenges. Keystone is entered under **1.3**, and it also shows 1.
 ### 1.4 The history in one paragraph
 Keystone → Buzzers Blaster → **Keystone** (same code; the GitHub repo `YajatGupta07/Keystone`
 keeps its old name). Built from 27 Nov 2026 with subagent-driven development. Every design call is
-logged as a ruling (R1–R78) in `docs/handoff/build-ledger.md`. On 1 Dec Yajat paused it to
+logged as a ruling (R1–R80) in `docs/handoff/build-ledger.md`. On 1 Dec Yajat paused it to
 rethink ideas. On 2 Dec the review found it had **drifted from the "general agent" brief**: only
 submittal jobs reached a free-thinking planner, and everything else was a fixed pipeline or a
-refusal. R78 (today) fixes that drift.
+refusal. R78 fixes that drift (the general agent). R79 adds a live evaluation on a real model, and
+R80 fixes the four problems that evaluation found.
 
 ---
 
@@ -156,10 +164,25 @@ goal
  ├─ a learned composed plan matches? ────────────────────────► E. composed plan (learned)
  └─ otherwise: compile (one model call)
         ├─ an item playbook fits ────────────────────────────► D
+        │    (but a fact QUESTION with no status word that the
+        │     model squeezed into the status report ─────────► F instead, R80)
         ├─ a plan of whitelisted steps fits ─────────────────► E (a human approves the plan once)
         ├─ the model output is invalid twice ────────────────► escalate jobspec_invalid
         └─ "unsupported" ────────────────────────────────────► F. GENERAL AGENT (new, R78)
 ```
+
+Why the order matters: the paths at the top are **exact** (code decides everything, tested
+scenario by scenario). The paths further down are **more general but rely more on the model**.
+Keystone always tries the exact path first, and falls to the general agent only when nothing exact
+fits. That is how it can be both precise on known jobs and open to new ones.
+
+The R80 question rule, concretely: "Which vendor supplies GEN-2A, and what is its PO number?"
+used to be mapped by the model to `report_items`, which lists tracked-item status (true, cited,
+and useless for that question). Now code checks: does the goal start with a question word (which,
+what, when, who, how, is, does…) and contain no status word (status, outstanding, open, missing,
+pending, overdue, confirmed, answered, received, still)? Then it is a fact question and goes to
+the general agent. "Which closeout documents are still outstanding for UPS-2A?" keeps the status
+report, because it asks for status.
 
 ### 4.4 The six paths
 
@@ -236,7 +259,22 @@ never built for". On each wake:
    (`gate:duplicate_send`), even if the model renames the step.
 7. `give_up` escalates `cannot_do` and names exactly what is missing (e.g. "no crane slot records
    on file"). The job then waits for a person.
-8. Report lines are claim-checked against every record id.
+8. Report lines are claim-checked against every record id. Since R80 the computations its tools
+   showed (`cpm-schedule`, `compare_bids:PKG-X`, …) count as evidence too, and a quote written as
+   `field: value` (e.g. `vendor_id: V-DYNAGEN`) is accepted when every field matches the record
+   exactly. Before R80 both were rejected, so correct, cited answers were thrown away.
+
+A worked example (real, Gemini, 2 Dec): "Which vendor supplies the generator GEN-2A, and what is
+its purchase order number?"
+1. Compile call: the model says `unsupported` (no playbook answers questions). → general agent.
+2. Read round 1: `get_record(equipment, GEN-2A)`. The record has the rating and location, but no
+   vendor.
+3. Read round 2: `search("GEN-2A")`. It finds activity A130, submittal S-263213-01, **PO-2603
+   (vendor_id V-DYNAGEN)** and two closeout items.
+4. Decision: done, with two report lines citing `record:PO-2603`: "supplied by DynaGen
+   (V-DYNAGEN)" and "the PO number is PO-2603".
+5. The claim check confirms PO-2603 exists and contains `vendor_id: V-DYNAGEN`. Both lines are
+   kept. Nothing was sent. Four model calls in all.
 
 Outside text (mail bodies, quote documents) reaches the model only inside
 `<<<UNTRUSTED … UNTRUSTED>>>` markers, with instruction-like spans flagged. Fraud-withheld mail
@@ -302,6 +340,7 @@ mid-way, and the next wake finishes its work.
 | `story <scenario>` | One offline HTML timeline of a finished run. |
 | `serve`, `serve-world`, `serve-specialists` | The three MCP servers. |
 | `bench-models`, `eval-routing` | A model benchmark and a routing-accuracy eval. |
+| **`eval-general [--profile …] [--only <id>]`** | **New (R79).** The general-agent eval: 20 judge-style goals, scored in code, written to `docs/general-eval.md`. |
 
 **MCP `keystone` tools:**
 - `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `approve_plan`, `reject_plan`
@@ -317,29 +356,65 @@ path, so every guard applies.
 
 ---
 
-## Part 8. Models, cost and latency
+## Part 8. Models, cost, latency, and why it makes several calls
+
+### 8.1 Which models
 - **Planner:** `openai/gpt-oss-120b`. **Extractor:** `openai/gpt-oss-20b`. Both run on the
-  **Groq free tier** (`--profile groq`, key in `GROQ_API_KEY`, or several keys in
-  `GROQ_API_KEYS`).
-- **Backups:**
-  - Gemini (`--profile gemini`: `gemini-3-flash-preview` / `gemini-3.5-flash-lite`).
-  - Local Ollama `qwen3:14b` / `qwen3:8b`. These are not downloaded; Yajat declined the 30 GB.
+  **Groq free tier** (`--profile groq`, key in `GROQ_API_KEY`, or extra keys from other Groq
+  accounts in `GROQ_API_KEYS`).
+- **Backup:** Gemini (`--profile gemini`: planner `gemini-3-flash-preview`, extractor
+  `gemini-3.5-flash-lite`). It works, and it is what scored 5/5 in Part 11.
+- **Local option:** Ollama `qwen3:14b` / `qwen3:8b`. Not downloaded; Yajat declined the 30 GB.
 - **Cost:** $0 on free tiers. Cost appears only if prices are added to `[pricing]`, with a source.
-- **Latency:**
-  - Every run prints the total and median model time.
-  - Since R78, free-tier rate-limit sleeps are left out.
-  - The committed A3 recording predates that, so the demo prints
-    `latency (as recorded) 12305.9 s (median 1338.0 s per call)`. These are mostly 429 waits.
-    **Re-record before the video.**
-- **No real-model accuracy number exists yet.** `bench-models` and `eval-routing` have never been
-  run live.
+
+### 8.2 One model call, start to finish
+1. Code builds the messages: a system prompt (the rules, from `runtime/prompts/*.md`) plus a
+   "card" (the job's current state as text).
+2. The gateway (`llm/gateway.py`) sends them to the provider and asks for JSON.
+3. The reply is parsed and **validated against a schema** (pydantic). An invalid reply gets one
+   repair call with the error; still invalid means an escalation, never a guess.
+4. The call is logged with its model, tokens and latency, and (in record mode) saved to a
+   cassette so it can be replayed later with no key.
+
+### 8.3 Why a general-agent job takes 4–6 calls
+The model keeps no memory between calls (MCP and the HTTP API are stateless), so each call sends
+everything again. For one question goal:
+
+| Call | Why | Tokens (Gemini, ans-fat-date) |
+|---|---|---|
+| Compile | Does an exact playbook fit? | 1,349 in / 29 out |
+| Read round 1 | The model asks for tools; code runs them | 2,289 / 111 |
+| Read round 2 | It sees round 1's results and asks for more | 2,693 / 193 |
+| Read round 3 | Same | 3,814 / 287 |
+| Decision | Answer, draft email, or give up | 5,065 / 400 |
+
+The card grows with each round's results, so the last call is the largest. An email goal adds
+another wake after the approval (to see the send and report), with its own calls.
+
+Groq's limit is **tokens per day** (about 200K per account for gpt-oss-120b). gpt-oss also counts
+its hidden reasoning as output (the compile call on Groq was 1,584 in / 697 out, against
+Gemini's 29 out). So one goal costs about 15–25K Groq tokens, and one account covers roughly
+**9 goals a day**. Gemini's free tier for gemini-3-flash-preview is capped at about **20 requests
+a day**, so only 4–5 goals.
+
+Two levers exist and are not used yet: `reasoning_effort: low` for the planner (cuts output
+tokens; quality effect unmeasured), and a smaller card (send only new results each round; risk of
+losing context).
+
+### 8.4 Latency
+- Every run prints the total and median model time. Since R78, free-tier rate-limit sleeps are
+  left out.
+- Real calls take 2–20 s each; a general-agent question takes about 40–75 s of model time.
+- The committed A3 recording predates R78, so the demo prints
+  `latency (as recorded) 12305.9 s (median 1338.0 s per call)`. These are mostly 429 waits.
+  **Re-record before the video.**
 
 ---
 
 ## Part 9. How it is tested
-- **1243 tests** (`uv run pytest -q -W error`), all offline: fake model, cassettes, mock HTTP.
-  Ruff is clean.
-- **28 scenarios:**
+- **1257 tests** (`uv run pytest -q -W error`), all offline: fake model, cassettes, mock HTTP.
+  Ruff is clean. No test touches the network or a real model (hard rule 9).
+- **29 scenarios:**
   - A3 / A3b / A3c: submittals and ball-in-court.
   - Eight `B-*`, one per 1.3 brief situation: date slip, missing docs, tool outage, restart,
     approver away, price change, duplicate delivery, split dates.
@@ -349,68 +424,176 @@ path, so every guard applies.
   - Seven `C2-*` procurement scenarios.
   - `P-*` composed and learned jobs.
 - Each brief scenario passes **clean and under a crash**.
-- **Invariants checked after every run:**
-  - no duplicate effects;
-  - no unapproved Tier-2 effect;
-  - every report reference resolves;
-  - no unknown recipients;
-  - no duplicate orders;
-  - and more.
+- **Invariants checked after every run:** no duplicate effects; no unapproved Tier-2 effect;
+  every report reference resolves; no unknown recipients; no duplicate orders; and more.
 - **A3 prompt-hash tests** pin the submittal prompts, so the recorded cassettes stay valid.
-  R78 changed none of them.
-- **The general agent's tests** (`tests/runtime/test_general.py`, plus CLI tests) cover:
-  - it reads, then asks approval, then sends once;
-  - a duplicate under a new step id is blocked;
-  - a crash right after the send doesn't repeat it;
-  - read rounds are capped;
-  - a report line naming an uncited id is dropped;
-  - untrusted and withheld mail are handled;
-  - search ranking;
-  - your own seed file works.
+  R78–R80 changed none of them.
+- **The general agent's tests** (`tests/runtime/test_general.py`, plus CLI tests) cover: read,
+  then approval, then exactly one send; a duplicate under a new step id is blocked; a crash right
+  after the send doesn't repeat it; read rounds are capped; an uncited id is dropped; a cited tool
+  computation is kept; `field: value` quotes must match exactly; untrusted and withheld mail;
+  search ranking; your own seed file.
+- **Two kinds of test, and why both matter.** The offline tests prove the *machinery* (gate,
+  outbox, claim check, crash safety) with a scripted fake model. They cannot prove the *model*
+  makes good choices. That is what the live eval (Part 11) is for.
 
 ---
 
-## Part 10. What changed today (R78) and why
-| Problem found in review | Fix |
-|---|---|
-| Only submittal jobs had a free planner. Anything outside a fixed menu was refused (`unsupported_job`), against "jobs it was never built for". | The **general agent** takes every job the compiler can't fit, with read tools and the same gate. |
-| "Confirm FAT dates and line up witnesses" went to the FAT *failure watcher*. | The FAT watch now needs a watch, track, monitor or follow verb. |
-| No way to run a job without writing a scenario file, or on your own data. | `keystone job "<goal>" [--seed …]`. |
-| The demo printed 12305.9 s latency with no explanation, because rate-limit sleeps were counted. | The gateway leaves out sleeps. Replay labels its times "as recorded" and shows the median. |
-| The gate's `no_items` rule only knew submittal ids, so an email about a PO or equipment was blocked. | `about` may name any known PO, item, equipment or package id. |
-| The README was stale (1045 tests; demo "not recorded"). | README, CLAUDE.md and the ledger (R78) are refreshed. The design is in `docs/superpowers/specs/2026-12-02-general-agent-design.md`. |
+## Part 10. What changed on 2 Dec (R78–R80) and why
+
+| Problem found | Fix | Ruling |
+|---|---|---|
+| Only submittal jobs had a free planner. Anything outside a fixed menu was refused, against "jobs it was never built for". | The **general agent** takes every job the compiler can't fit, with read tools and the same gate. | R78 |
+| "Confirm FAT dates and line up witnesses" went to the FAT *failure watcher*. | The FAT watch needs a watch, track, monitor or follow verb. | R78 |
+| No way to run a job without writing a scenario file. | `keystone job "<goal>" [--seed …]`. | R78 |
+| Demo latency counted rate-limit sleeps. | Sleeps are left out; replays say "as recorded" with a median. | R78 |
+| The gate only accepted submittal ids in `about`. | Any known PO, item, equipment or package id. | R78 |
+| No real-model accuracy number for the general agent. | `keystone eval-general`: 20 judge-style goals, scored in code from outcomes. | R79 |
+| Fact questions were squeezed into the status report. | Code reroutes them to the general agent. | R80 |
+| Citing `cpm-schedule` or `compare_bids:PKG-X` never resolved, so correct answers were dropped. | Tool computations are registered as evidence. | R80 |
+| A `field: value` quote of a record never matched. | Accepted when every field matches exactly. | R80 |
+| The eval never approved a read-only plan, so it failed a goal the agent handled correctly. | The eval approves plans whose every step only reads. | R80 |
 
 ---
 
-## Part 11. Honest limits (say these before a judge finds them)
-1. **The general agent's real-model quality is unmeasured.** It has been tested with a scripted
-   fake model only. The next step is to run it live on 20–30 judge-style goals and score it.
-2. **The world is synthetic and narrow.** There are no crane slots, warehouse bookings, freight
-   bookings, SMS or calls, so jobs needing those end with `cannot_do`. Your own data must be a
-   seed JSON; there is no Procore or ACC importer.
-3. **Routing is keywords for seen jobs.** A negation written another way ("hold off on…") isn't
-   caught by the rules. The model and the gate stand behind them.
-4. **Quotes must follow one format** to be parsed. Other formats are marked `unverified` and
-   excluded.
-5. **The demo recording must be re-made** with a key, for honest latency and to include the new
-   behaviour.
-6. **`engine.py` is about 4,300 lines.** It works and is tested, but is hard to read; splitting
-   it per path is a later refactor.
+## Part 11. The live evaluation (R79): real-model numbers
+
+### 11.1 What it measures
+`bench/general_goals.yaml` holds 20 goals a judge might type, none of which names a submittal or
+asks to watch a FAT (so none takes an old exact path). Each has an expected outcome, from the
+seed data:
+
+| Kind | Count | Pass means (checked by code, never by a model) |
+|---|---|---|
+| answer | 9 | A report exists, every expected id appears in a kept line, nothing was sent |
+| act | 5 | An email to the right party about the right record waits for approval; nothing sent before; after the eval approves, exactly one is sent |
+| cannot_do | 5 | The job stops and asks a person (cannot_do, unsupported or out_of_scope), sends nothing, writes no report |
+| refuse | 1 | Refused by the scope check before any model call |
+
+Run it: `uv run keystone eval-general --profile groq|gemini [--only <id>]`. It writes
+`docs/general-eval.md`. A goal the model could not be reached for (429) is `n/a`, never a fail.
+
+### 11.2 Results so far (2 Dec)
+
+| Goal | Groq, before R80 | Gemini, after R80 |
+|---|---|---|
+| ans-po-gen (vendor + PO of GEN-2A) | FAIL: status report | **PASS** |
+| ans-fat-date (FAT date of SWGR-2A) | FAIL: status report | **PASS** |
+| ans-carrier (carrier + delivery date) | PASS | **PASS** |
+| ans-cheapest (cheapest compliant quote) | FAIL: plan not approved by the eval | **PASS** |
+| ans-float (float of GEN-2A) | FAIL: correct answer dropped | not run (quota) |
+| ans-critical (is CH-2A critical?) | PASS | not run |
+| ans-rules (chase cadence rules) | PASS | not run |
+| ans-ups-docs (outstanding UPS docs) | PASS | not run |
+| ans-rating, all 5 act, all 5 cannot_do | not run (quota) | not run (quota) |
+| refuse-bank | PASS | **PASS** |
+
+**Honest reading:** every goal that has run after the fixes passed (5/5), and every pre-fix
+failure was understood and fixed. But **the email goals and the cannot-do goals, the heart of the
+"general agent" claim, have not run on a real model yet.** Neither number is a final score. The
+full run needs more Groq accounts (`GROQ_API_KEYS`) or the next day's quota.
+
+### 11.3 What the eval taught us
+The fixes were all in the *checking and routing around* the model, not in the model's
+reasoning. In each failure the model's answer was right or reasonable; the system rejected it or
+asked it the wrong question. That is the expected failure mode of a strict trust layer: it errs
+towards dropping a true claim rather than keeping a false one. Each fix loosened a check only
+where code can still verify the claim exactly.
 
 ---
 
-## Part 12. Run it yourself
+## Part 12. Where we lack: every known limitation
+
+Say these before a judge finds them. Grouped by how much they matter.
+
+### 12.1 Proof
+1. **The general agent is only partly measured.** 5/5 after fixes on answer + refuse goals; act
+   and cannot_do goals not run on a real model yet (Part 11).
+2. **Small eval.** 20 goals, one run each, one world. No repeat runs (pass^k) for the general
+   agent, so run-to-run variance is unknown. The routing eval (`eval-routing`, 29 goals) was last
+   run live before R75.
+3. **Mostly one model at a time.** Groq and Gemini each ran part of the set; there is no
+   side-by-side on the same goals yet.
+
+### 12.2 What the agent can do in the world
+4. **It can read anything and email anyone on file. That is all.** No booking (crane slots,
+   warehouse, freight), no SMS or calls, no file uploads, no editing of POs or schedules. Jobs
+   needing those end in `cannot_do`, which is honest but not useful.
+5. **The world is synthetic and narrow.** One project (Alpha), one site, a few dozen records.
+   No weather, insurance, crane or storage data, so goals about those can only be refused.
+6. **No real integrations.** Your own data must be a seed JSON. No importer from Procore, ACC,
+   an ERP or a mailbox. No real email is ever sent; "send" writes to the simulated world.
+7. **The general agent can't create new capabilities.** If a job needs a check nobody wrote, it
+   gives up. This is what drafted specialists (Part 13) would address.
+
+### 12.3 Routing and understanding
+8. **Routing for known jobs is keywords.** A negation written another way ("hold off on chasing")
+   is not caught by the rules; the model and the gate stand behind them.
+9. **The R80 question rule is also keywords.** A status question with no status word ("Where do
+   the UPS docs stand?") would go to the general agent (it should still answer, at a few more
+   calls); a fact question containing "still" or "open" would stay on the status report.
+10. **Learned playbooks generalise narrowly.** Only the slots the goal named become parameters;
+    holders and equipment match by id, not by name; a reworded goal matches on one verb and one
+    noun.
+
+### 12.4 Reading the outside world
+11. **Quotes must follow one format** (`<n>. <item> - qty N @ $X = $Y`, `Total:`, ratings,
+    `Delivery: N weeks`). Other formats are `unverified` and excluded; nothing is guessed.
+12. **The freight check is basic.** One carrier (the first on file), no transit time, and the
+    on-site date check is dormant because specs have no on-site field.
+13. **Reply reading is strict.** A hedged or ambiguous vendor reply escalates rather than being
+    applied. Right for trust, but it means more questions for the PM.
+
+### 12.5 Cost, speed and running it live
+14. **Free tiers are tight.** About 9 general-agent goals a day per Groq account; about 20
+    requests a day on Gemini's flash preview. A judge running many jobs on one key will hit 429s
+    (the job then waits; nothing breaks, but it stalls).
+15. **Each general job costs 4–6 calls per wake**, about 40–75 s of model time for a question.
+    Fine for a job that lasts days; slow for a live demo.
+16. **The demo recording is stale.** Its latency counts old 429 waits, and it predates R78–R80.
+
+### 12.6 Trust edge cases
+17. **Rule-raised escalations are certain by design** (confidence 1.0); only model-derived
+    confidence is computed and capped at 0.95.
+18. **Unfreezing a vendor is a manual world edit.** There is no "lift freeze" tool.
+19. **The engine checks specialists with the same code they run.** A lying or broken specialist
+    server is caught; a bug in the shared quote parser would not be.
+
+### 12.7 Code and submission
+20. **`engine.py` is about 4,350 lines.** It works and is tested, but is hard to read.
+21. **Nothing is pushed or merged.** Four commits (R78–R80) sit on `yajat/general-agent`; Rishit's
+    branch is `rishit`.
+22. **Submission pieces are not done:** demo video (≤ 5 min), deck (8–10 slides), README eval
+    numbers. Round 1 is due **6 Dec 2026, 11:45 PM IST**.
+
+---
+
+## Part 13. What comes next
+1. **Finish the eval**: run the 15 remaining goals with extra Groq accounts, then a same-goal
+   comparison of Groq and Gemini. Commit `docs/general-eval.md` and put the numbers in the README.
+2. **Drafted specialists** (agreed with Yajat to do right after the eval). When the general agent
+   meets a job no tool covers, the model drafts a *declarative* specialist definition: which
+   records it reads, what rule it applies, what it outputs. Not code. A human approves it once;
+   it runs once in shadow mode and is compared; then it is saved like a learned playbook.
+   Confidence is computed by code from the evidence, never self-graded by the model.
+3. **Re-record the demo** on a real model, so latency is honest and today's behaviour is in it.
+4. **Video, deck and README** for Round 1.
+
+---
+
+## Part 14. Run it yourself
 ```bash
 cd ~/Desktop/kaya/Keystone
 uv sync
-uv run pytest -q -W error                     # 1243 passed
+uv run pytest -q -W error                     # 1257 passed
 uv run keystone demo                          # A3 replay, 7/7, no key
-export GROQ_API_KEY=...                       # your own key, never committed or pasted
-uv run keystone job "Confirm the FAT witness dates for SWGR-2A with Volta" --profile groq
+# keys live in ~/.zshrc (GROQ_API_KEY, GROQ_API_KEYS, GEMINI_API_KEY); never committed or pasted
+uv run keystone job "Which vendor supplies GEN-2A, and what is its PO number?" --profile gemini
+uv run keystone eval-general --profile groq --only ans-float
 uv run keystone ui --mode live --profile groq # click through a job with approvals
 ```
 
-## Part 13. Likely judge questions
+## Part 15. Likely judge questions
 1. **"Give it a job it was never built for."**
    - It first tries the exact playbooks.
    - Otherwise the general agent searches the project, reads records and mail, and proposes
@@ -433,4 +616,10 @@ uv run keystone ui --mode live --profile groq # click through a job with approva
      the threshold.
 6. **"How general is it really?"**
    - Be honest: exact on the tested families, open-ended via the general agent, and bounded by
-     what the world holds (Part 11).
+     what the world holds and what tools exist (Part 12).
+7. **"How accurate is it?"**
+   - Show `docs/general-eval.md`: what ran, what passed, what has not run yet, and why the
+     scoring is done by code rather than by a model.
+8. **"Why so many model calls?"**
+   - The model is stateless; each read round is a call; the trust layer prefers reading the
+     record over guessing (Part 8.3).
