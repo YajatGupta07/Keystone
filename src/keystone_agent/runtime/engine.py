@@ -1472,10 +1472,11 @@ class Engine:
 
     def _is_procure_job(self, job_id: str) -> bool:
         state = self.state(job_id)
-        return (
-            not state.scope_overridden
-            and route_job(state.goal, self.world.store, self.playbooks()).route == "procure"
-        )
+        if state.scope_overridden:
+            return False
+        if self._procure_plan(job_id) is not None:  # decided once: a router change must not move a live job
+            return True
+        return route_job(state.goal, self.world.store, self.playbooks()).route == "procure"
 
     def _procure_plan(self, job_id: str) -> tuple[int, str] | None:
         """``(plan seq, package id)`` of a procurement job once it has a plan."""

@@ -283,3 +283,21 @@ def test_composed_plan_steps_show_their_real_status(tmp_path):
         assert state.status == "done" and [s.status for s in state.plan.steps] == ["done"] * 3
     finally:
         sim.close()
+
+
+def test_procure_job_with_a_plan_stays_procure_even_if_the_router_would_compile(tmp_path, monkeypatch):
+    import keystone_agent.runtime.engine as eng_mod
+
+    sc = load_scenario(ROOT / "scenarios" / "C2-procure-switchgear.yaml")
+    sim, _ = make(tmp_path, sc)
+    try:
+        sim.start_job()
+        sim.step_until()
+        engine, job = sim.engine, sim.job_id
+        assert engine._procure_plan(job) is not None and engine._is_procure_job(job)
+        monkeypatch.setattr(eng_mod, "route_job", lambda *a, **k: type("R", (), {"route": "compile"})())
+        assert engine._is_procure_job(job)  # decided from the ledger
+        monkeypatch.setattr(engine, "_procure_plan", lambda j: None)
+        assert not engine._is_procure_job(job)  # no plan yet: the router decides
+    finally:
+        sim.close()
