@@ -259,11 +259,11 @@ async def run_to_done(c: Client, max_rounds: int = 30) -> tuple[dict, int]:
     errors = 0
     for _ in range(max_rounds):
         result = await c.call_tool("sim_advance", {"until_quiet": True})
-        if result.is_error:
-            assert "LLMUnavailable" in result.content[0].text
+        assert not result.is_error, result.content
+        status = result.structured_content
+        if status["stopped"] == "provider_unavailable":
             errors += 1
             continue
-        status = result.structured_content
         if status["done"]:
             return status, errors
         assert status["stopped"] == "awaiting_human", status
@@ -277,8 +277,12 @@ async def test_llm_outage_on_start_job_is_retried(host, monkeypatch):
     monkeypatch.setattr(fake_policy, "a3_fake_responder", flaky_responder({1}))
     async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
-        failed = await c.call_tool("start_job", {})
-        assert failed.is_error and "LLMUnavailable" in failed.content[0].text
+        started = await call(c, "start_job")  # the job exists: success, flagged, not an error
+        assert started["job_id"] == "J-0001"
+        assert "model endpoint down" in started["provider_unavailable"]
+        assert started["status"]["provider_unavailable"] == started["provider_unavailable"]
+        dup = await c.call_tool("start_job", {})  # a retrying client is told, not duplicated
+        assert dup.is_error and "already running" in dup.content[0].text
         status = await call(c, "sim_status")
         assert status["job_id"] == "J-0001" and status["pending_timers"] == 1  # retry wake
         final, errors = await run_to_done(c)
@@ -871,3 +875,25 @@ async def test_compose_plan_reject_flow(host):
         assert status["escalations"][0]["reason"] == "plan_rejected"
         bad = await c.call_tool("approve_plan", {"job_id": job_id})
         assert bad.is_error
+
+
+@pytest.mark.anyio
+async def test_provider_outage_reports_retry_after_and_state(host, monkeypatch):
+    calls = {"n": 0}
+
+    def responder(messages):
+        calls["n"] += 1
+        if calls["n"] <= 3:  # the first wake and the first retry both hit the quota
+            raise LLMUnavailable("rate limited: HTTP 429", retry_after_s=731.8)
+        return a3_fake_responder(messages)
+
+    monkeypatch.setattr(fake_policy, "a3_fake_responder", responder)
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        started = await call(c, "start_job")
+        assert started["retry_after_s"] == 731.8 and started["status"]["job_state"] is not None
+        adv = await call(c, "sim_advance", {"until_quiet": True})
+        assert adv["stopped"] == "provider_unavailable" and adv["retry_after_s"] == 731.8
+        assert adv["job_id"] == "J-0001" and adv["sim_time"] and adv["pending_timers"] >= 1
+        final, _ = await run_to_done(c)  # the provider is back: the job completes
+        assert final["done"] is True

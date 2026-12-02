@@ -41,7 +41,12 @@ _BACKOFF_START, _BACKOFF_CAP, _MIN_WAIT = 2.0, 60.0, 1.0
 
 
 class LLMUnavailable(Exception):
-    """The provider could not be reached or returned an error."""
+    """The provider could not be reached or returned an error. ``retry_after_s``: the
+    provider's own hint for when to retry, when it gave one."""
+
+    def __init__(self, *args: object, retry_after_s: float | None = None) -> None:
+        super().__init__(*args)
+        self.retry_after_s = retry_after_s
 
 
 class ReplayMiss(LLMUnavailable):
@@ -176,7 +181,8 @@ class OpenAICompatProvider:
             ):
                 raise LLMUnavailable(
                     f"rate limited: HTTP {resp.status_code}{_limit_kind(resp)}; retry-after {hint:g}s exceeds the "
-                    f"{self.max_retry_wait_s:g}s wait budget (provider quota?)"
+                    f"{self.max_retry_wait_s:g}s wait budget (provider quota?)",
+                    retry_after_s=hint,
                 )
             if attempt >= self.max_retry_attempts or elapsed + wait > self.max_retry_wait_s:
                 raise LLMUnavailable(

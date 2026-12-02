@@ -10,10 +10,12 @@ while it runs; acceptable in Phase 1.)
 from __future__ import annotations
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from keystone_agent.host import Host
+from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss
 from keystone_agent.mcp._errors import tool_call
 from keystone_agent.runtime.explain import Explanation, Refusal
 from keystone_agent.runtime.policy import PolicyRecord
@@ -32,6 +34,10 @@ class SimStatus(BaseModel):
     done: bool
     restarts: int
     stopped: str | None = None  # why the latest sim_advance stopped
+    # set when the model provider was unavailable: the action itself took effect, only the
+    # model call failed; Keystone retries in an hour of sim time (call sim_advance later)
+    provider_unavailable: str | None = None
+    retry_after_s: float | None = None  # the provider's own retry hint, if it gave one
 
 
 class ScenarioList(BaseModel):
@@ -50,6 +56,8 @@ class ScenarioLoaded(BaseModel):
 class JobStarted(BaseModel):
     job_id: str
     status: SimStatus
+    provider_unavailable: str | None = None  # the job exists; its first wake could not run
+    retry_after_s: float | None = None
 
 
 class JobStatus(BaseModel):
@@ -158,6 +166,9 @@ def build_keystone_server(host: Host) -> MCPServer:
     def status() -> SimStatus:
         return SimStatus(**host.status())
 
+    def outage(exc: LLMUnavailable) -> dict:
+        return {"provider_unavailable": str(exc), "retry_after_s": exc.retry_after_s}
+
     @mcp.tool()
     async def sim_list_scenarios() -> ScenarioList:
         """List the scenario ids that sim_load_scenario accepts (e.g. "A3")."""
@@ -175,9 +186,19 @@ def build_keystone_server(host: Host) -> MCPServer:
     async def start_job(goal: str | None = None) -> JobStarted:
         """Start Keystone's job in the loaded scenario (the scenario's own goal if goal is
         omitted). Keystone plans, reads the submittal log and proposes vendor chases; the
-        emails wait for approval. Then call sim_advance."""
-        job_id = tool_call(lambda: host.start_job(goal))
-        return JobStarted(job_id=job_id, status=status())
+        emails wait for approval. Then call sim_advance. If the model provider is down the
+        job is still created: the result carries `provider_unavailable` (and
+        `retry_after_s`); do NOT call start_job again, call sim_advance later."""
+        try:
+            job_id = tool_call(lambda: host.start_job(goal))
+            return JobStarted(job_id=job_id, status=status())
+        except ToolError as exc:
+            cause = exc.__cause__
+            job_id = host.sim.job_id
+            if not isinstance(cause, LLMUnavailable) or isinstance(cause, ReplayMiss) or not job_id:
+                raise
+            info = outage(cause)  # the job exists; only its first wake failed (retry is scheduled)
+            return JobStarted(job_id=job_id, status=SimStatus(**host.status(), **info), **info)
 
     @mcp.tool()
     async def sim_advance(hours: float | None = None, until_quiet: bool = False) -> SimStatus:
@@ -187,10 +208,17 @@ def build_keystone_server(host: Host) -> MCPServer:
         it stopped: "awaiting_human" (Tier-2 approvals are pending: call list_approvals
         and approve or reject EACH before advancing again, or time will not move under
         until_quiet), "finished" (job done), "end" (scenario end reached), "idle"
-        (nothing left to happen by itself) or "until" (the requested hours elapsed). A
-        model outage returns a tool error; the job retries in an hour of sim time, so
-        just call sim_advance again."""
-        return SimStatus(**tool_call(lambda: host.advance(hours, until_quiet)))
+        (nothing left to happen by itself) or "until" (the requested hours elapsed) or
+        "provider_unavailable" (the model could not be reached: `provider_unavailable` holds
+        the message, `retry_after_s` the provider's hint; the job retries in an hour of sim
+        time, so wait, then call sim_advance again)."""
+        try:
+            return SimStatus(**tool_call(lambda: host.advance(hours, until_quiet)))
+        except ToolError as exc:
+            cause = exc.__cause__
+            if not isinstance(cause, LLMUnavailable) or isinstance(cause, ReplayMiss):
+                raise
+            return SimStatus(**{**host.status(), "stopped": "provider_unavailable"}, **outage(cause))
 
     @mcp.tool()
     async def sim_status() -> SimStatus:
