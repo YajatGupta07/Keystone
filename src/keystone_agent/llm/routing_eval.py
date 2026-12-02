@@ -11,6 +11,7 @@ if all k runs are correct.
 from __future__ import annotations
 
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +53,7 @@ class Run:
     calls: int = 0
     tokens: int | None = None
     correct: bool = False
+    error: str = ""  # why a run was unavailable (the provider's message, never a key)
 
 
 @dataclass
@@ -82,8 +84,8 @@ def _one(gateway: Gateway, store: WorldStore, playbooks: dict, goal: dict) -> Ru
     else:  # "rule" is decided in code (0 calls); "compile" costs the compile call
         try:
             res = resolve_job(gateway, store, goal["goal"], playbooks)
-        except (LLMUnavailable, LLMOutputInvalid):
-            run.verdict = "unavailable"
+        except (LLMUnavailable, LLMOutputInvalid) as exc:
+            run.verdict, run.error = "unavailable", str(exc)[:200]
             return run
         spec = res.spec
         run.calls = sum(1 + r.get("repairs", 0) for r in res.records)
@@ -143,6 +145,7 @@ def render_markdown(results: list[GoalResult], k: int, model: str) -> str:
         f"- Model calls used: {calls}",
         f"- Tokens (when the provider reports them): {sum(tokens) if tokens else 'n/a'}",
         f"- Unavailable runs (provider error): {sum(r.verdict == 'unavailable' for r in runs)}",
+        *(f"  - {n}x {msg}" for msg, n in Counter(r.error for r in runs if r.error).items()),
         "",
         "## Goals",
         "",

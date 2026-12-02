@@ -175,12 +175,12 @@ class OpenAICompatProvider:
                 elapsed + wait > self.max_retry_wait_s
             ):
                 raise LLMUnavailable(
-                    f"rate limited: HTTP {resp.status_code}; retry-after {hint:g}s exceeds the "
+                    f"rate limited: HTTP {resp.status_code}{_limit_kind(resp)}; retry-after {hint:g}s exceeds the "
                     f"{self.max_retry_wait_s:g}s wait budget (provider quota?)"
                 )
             if attempt >= self.max_retry_attempts or elapsed + wait > self.max_retry_wait_s:
                 raise LLMUnavailable(
-                    f"rate limited: HTTP {resp.status_code} still returned after "
+                    f"rate limited: HTTP {resp.status_code}{_limit_kind(resp)} still returned after "
                     f"{attempt} retries and {elapsed:.0f}s"
                 )
             if elapsed + wait > deadline_s:
@@ -254,6 +254,16 @@ def _provider_error(resp: httpx.Response) -> dict:
     except (ValueError, AttributeError):
         return {}
     return err if isinstance(err, dict) else {}
+
+
+_LIMIT = re.compile(r"\b(tokens|requests) per (second|minute|hour|day)\b", re.IGNORECASE)
+
+
+def _limit_kind(resp: httpx.Response) -> str:
+    """Which quota a 429 hit (e.g. " (tokens per day)"), from the provider's message; a daily
+    limit is why every key can need more than the wait budget."""
+    m = _LIMIT.search(str(_provider_error(resp).get("message", "")))
+    return f" ({m.group(0).lower()})" if m else ""
 
 
 def _failed_generation(resp: httpx.Response) -> str | None:

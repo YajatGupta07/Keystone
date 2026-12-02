@@ -608,3 +608,14 @@ def test_complete_json_shares_one_deadline_across_repairs():
     with pytest.raises(LLMOutputInvalid):
         Gateway(P(), "live", None, {}).complete_json("r", MSGS, Out)
     assert len(seen) == 3 and seen[0] <= 600 and seen[2] <= seen[0]
+
+
+def test_all_keys_on_a_daily_limit_fail_fast_and_name_the_limit():
+    body = {"error": {"message": "Rate limit reached on tokens per day (TPD): Limit 100000. Try again in 7m12s"}}
+    sleeps: list[float] = []
+    p, sleeps, seen = _rotating(
+        lambda k, n: httpx.Response(429, headers={"retry-after": "432"}, json=body), ["k_a", "k_b", "k_c"]
+    )
+    with pytest.raises(LLMUnavailable, match=r"\(tokens per day\).*exceeds the 300s wait budget"):
+        p.complete(MSGS, {}, 0.0)
+    assert seen == ["k_a", "k_b", "k_c"] and not sleeps  # every key tried once, no pointless wait
