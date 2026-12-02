@@ -128,6 +128,7 @@ def fold(events: list[LedgerEvent]) -> JobState:
     approvals: dict[str, str] = {}  # approval_id -> intent key
     last_decision = last_invalid_esc = -1
     plan_seq = -1
+    composed = False  # the live plan came from a composed JobSpec (its payload carries jobspec.steps)
     ran: set[str] = set()  # composed plan: "<cascade_id>:<step index>" of each logged step call
 
     def set_status(key: str, status: IntentStatus) -> None:
@@ -141,6 +142,7 @@ def fold(events: list[LedgerEvent]) -> JobState:
         elif kind in (EventKind.plan_proposed, EventKind.plan_diff):
             state.plan = Plan.model_validate(p["plan"])
             plan_seq = ev.seq
+            composed = (p.get("jobspec") or {}).get("steps") is not None
         elif kind is EventKind.decision:
             last_decision = idx
             state.waits = [WaitSpec.model_validate(w) for w in p["decision"].get("waits", [])]
@@ -192,11 +194,13 @@ def fold(events: list[LedgerEvent]) -> JobState:
         elif kind is EventKind.specialist_call and "cascade_id" in p and "key" in p:
             ran.add(f"{p['cascade_id']}:{p['key']}")
 
-    if state.plan is not None and all(x.id.startswith("step-") for x in state.plan.steps):
-        # a composed plan: a step is done once its call is logged (the report step, with the report)
-        for x in state.plan.steps:
-            n = int(x.id[5:]) - 1
-            if f"CAS-{plan_seq}:{n}" in ran or (x.description.startswith("report ") and state.report):
+    if state.plan is not None and composed:
+        # a composed plan: a step is done once its call is logged (the report step, with the report).
+        # A chase/collect_doc step logs its call at the start but is not done until a later step ran.
+        called = [f"CAS-{plan_seq}:{n}" in ran for n in range(len(state.plan.steps))]
+        for n, x in enumerate(state.plan.steps):
+            waits = x.description.startswith(("chase ", "collect_doc "))
+            if (bool(state.report) or any(called[n + 1:]) if waits else called[n]) or (x.description.startswith("report ") and state.report):
                 x.status = "done"
 
     state.status = _derive_status(state, last_decision, last_invalid_esc)

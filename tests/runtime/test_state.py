@@ -186,3 +186,26 @@ def test_fold_scope_override_clears_refused(ledger):
     # an out_of_scope escalation after the override does not re-refuse the job
     add(ledger, EventKind.escalation, {"escalation": {**refusal, "about": "x"}}, 3)
     assert not fold(ledger.events("j1")).refused
+
+
+def _plan_ev(ledger, ids, composed):
+    steps = [{"id": i, "description": d, "status": "todo"} for i, d in ids]
+    p = {"plan": {"steps": steps}}
+    if composed is not None:
+        p["jobspec"] = {"steps": composed}
+    add(ledger, EventKind.job_created, {"goal": "g"})
+    add(ledger, EventKind.plan_proposed, p)
+
+
+def test_fold_composed_chase_not_done_until_later_step_runs(ledger):
+    _plan_ev(ledger, [("step-1", "chase {}"), ("step-2", "report {}")], [{}, {}])
+    seq = ledger.events("j1")[-1].seq
+    add(ledger, EventKind.specialist_call, {"name": "chase", "cascade_id": f"CAS-{seq}", "key": "0"})
+    assert [s.status for s in fold(ledger.events("j1")).plan.steps] == ["todo", "todo"]
+    add(ledger, EventKind.specialist_call, {"name": "x", "cascade_id": f"CAS-{seq}", "key": "1"})
+    assert fold(ledger.events("j1")).plan.steps[0].status == "done"
+
+
+def test_fold_step_prefixed_ids_need_composed_marker(ledger):
+    _plan_ev(ledger, [("step-check-late", "x")], None)  # planner plan, no jobspec
+    assert fold(ledger.events("j1")).plan.steps[0].status == "todo"
