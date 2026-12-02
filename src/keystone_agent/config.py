@@ -17,9 +17,9 @@ class ProviderConfig(BaseModel):
     model: str
     api_key_env: str | None = None  # also reads <api_key_env>S, comma-separated (key rotation)
     reasoning_effort: Literal["low", "medium", "high"] | None = None  # gpt-oss on Groq
-    max_retry_wait_s: float = 300  # elapsed time spent waiting out HTTP 429/503 per call
-    max_retry_attempts: int = 20  # and the most retries per call
-    call_deadline_s: float = 600  # hard wall-clock cap per call (requests plus waits), any retry budget
+    max_retry_wait_s: float = Field(300, ge=0)  # elapsed time spent waiting out HTTP 429/503 per call
+    max_retry_attempts: int = Field(20, ge=0)  # and the most retries per call
+    call_deadline_s: float = Field(600, gt=0)  # hard wall-clock cap per call (requests plus waits), any retry budget
 
 
 class LLMConfig(BaseModel):

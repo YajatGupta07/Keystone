@@ -71,3 +71,10 @@ def test_default_profile_is_local_ollama(monkeypatch):
     monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
     assert load_config().llm.planner.api_key_env is None
     assert load_config().llm.planner.max_retry_wait_s == 300
+
+
+@pytest.mark.parametrize("field,bad", [("call_deadline_s", 0), ("call_deadline_s", -5),
+                                       ("max_retry_wait_s", -1), ("max_retry_attempts", -1)])
+def test_provider_config_rejects_bad_retry_and_deadline_values(field, bad):
+    with pytest.raises(ValidationError, match=field):
+        ProviderConfig(kind="openai_compat", base_url="http://x.test", model="m", **{field: bad})
