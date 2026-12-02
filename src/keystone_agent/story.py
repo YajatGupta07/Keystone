@@ -176,6 +176,12 @@ def _specialist(p: dict, parties: dict, docs: dict) -> tuple[str, str, str]:
         return str(pp.get("org") or pp.get("name") or pid or "the vendor")
 
     name, out = p.get("name", "?"), p.get("output") or {}
+    if name == "general_tools":  # R78: the general agent's read round
+        items = "".join(
+            f"<li>{e(c.get('tool'))} <span class=dim>{e(json.dumps(c.get('args') or {}))}</span></li>"
+            for c in p.get("calls") or [])
+        thought = f"<p>{e(p.get('thought'))}</p>" if p.get("thought") else ""
+        return f"Looked things up (round {e(p.get('round'))})", thought + f"<ul>{items}</ul>", ""
     if name == "scope_check":
         v = p.get("verdict") or {}
         return ("Checked the job is something I may do: yes" if v.get("in_scope")
@@ -373,6 +379,12 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                     if c.get("model"):
                         models[str(c["model"])] = None
             if k == "engine_note":
+                if p.get("general"):  # R78
+                    steps.append((day, _card("plan", seq, "No playbook fits: the general agent takes the job",
+                                             f"<p class=dim>{e(p['general'].get('why', ''))}</p>")))
+                elif p.get("general_gave_up"):
+                    steps.append((day, _card("bad", seq, "The agent says it cannot do this job",
+                                             f"<p class=big>{e(p['general_gave_up'].get('why', ''))}</p>")))
                 if p.get("wake_error"):
                     steps.append((day, _card("bad", seq, "The agent stopped here",
                                              f"<p class=big>The agent could not carry on.</p>"

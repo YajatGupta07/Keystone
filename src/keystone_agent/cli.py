@@ -45,7 +45,8 @@ from mcp.server import MCPServer
 
 from keystone_agent.config import PROFILE_ENV, PROFILES, Config, load_config
 from keystone_agent.harness.runner import RunResult, run_scenario
-from keystone_agent.harness.simulation import REPO_ROOT, CrashHook
+from keystone_agent.harness.scenario import Scenario
+from keystone_agent.harness.simulation import REPO_ROOT, CrashHook, Simulation
 from keystone_agent.host import Host, Mode, build_gateways, find_scenario
 from keystone_agent.llm import bench, routing_eval
 from keystone_agent.llm.cassette import CassetteCorrupt
@@ -53,6 +54,7 @@ from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
 from keystone_agent.mcp.keystone_server import build_keystone_server
 from keystone_agent.mcp.specialists_server import build_specialists_server
 from keystone_agent.mcp.world_server import build_world_server
+from keystone_agent.runtime.ledger import EventKind
 from keystone_agent.runtime.specialists_client import McpSpecialists
 from keystone_agent.story import HINT, RunMissing, load_run, render_story
 
@@ -135,7 +137,9 @@ def _unreachable_local(cfg: Config, error: Exception) -> list[str]:
 def _summary(scenario_id: str, mode: str, result: RunResult) -> list[str]:
     cp = result.checkpoints
     total = len(cp.passed) + len(cp.failed)
-    latency_s = sum(c["latency_ms"] for c in result.llm_calls) / 1000
+    per_call = sorted(c["latency_ms"] / 1000 for c in result.llm_calls)
+    latency_s = sum(per_call)
+    median = per_call[len(per_call) // 2] if per_call else 0.0
     costs = [c["cost_usd"] for c in result.llm_calls]
     cost = "n/a (unpriced)" if not costs or any(c is None for c in costs) else f"${sum(costs):.4f}"
     lines = [
@@ -147,7 +151,11 @@ def _summary(scenario_id: str, mode: str, result: RunResult) -> list[str]:
     lines.append(f"invariants: {len(violations)} violation(s)")
     lines += [f"  VIOLATION {v}" for v in violations]
     lines.append(f"restarts: {result.restarts}")
-    lines.append(f"llm calls: {len(result.llm_calls)}, latency {latency_s:.1f} s, cost {cost}")
+    # replay serves recorded calls instantly; the times shown are the recorded ones (recordings
+    # made before R78 also count free-tier rate-limit waits in them)
+    when = " (as recorded)" if mode == "replay" else ""
+    lines.append(f"llm calls: {len(result.llm_calls)}, latency{when} {latency_s:.1f} s "
+                 f"(median {median:.1f} s per call), cost {cost}")
     return lines
 
 
@@ -218,6 +226,95 @@ def run(
         typer.echo(line)
     ok = not result.checkpoints.failed and result.invariants.ok
     raise typer.Exit(0 if ok else 1)
+
+
+_JOB_SEEDS = ("data/alpha/base.json", "data/alpha/procure.json", "data/alpha/fat.json")
+
+
+def _job_lines(sim: Simulation) -> list[str]:
+    """What a ``keystone job`` run did, for a person: route, plan, reads, sends, questions,
+    the claim-checked report and the model calls."""
+    events = sim.ledger.events(sim.job_id)
+    state = sim.engine.state(sim.job_id)
+    route = next((e.payload["routed_by"] for e in events if e.kind is EventKind.specialist_call
+                  and e.payload.get("name") == "jobspec_validate"), None)
+    general = any(e.kind is EventKind.engine_note and "general" in e.payload for e in events)
+    lines = [f"job {sim.job_id}: {state.goal}",
+             f"route: {'general agent (no playbook fits)' if general else route or 'built-in path'}",
+             f"status: {state.status}"]
+    if state.plan:
+        lines += ["plan:", *(f"  [{s.status}] {s.description}" for s in state.plan.steps)]
+    for e in events:
+        if e.kind is EventKind.specialist_call and e.payload.get("name") == "general_tools":
+            for c in e.payload["calls"]:
+                lines.append(f"read: {c['tool']} {json.dumps(c['args'])}")
+    for i in state.intents.values():
+        a = i.action
+        what = a.args.get("subject") or a.args.get("text") or json.dumps(a.args)[:80]
+        to = a.target.get("party_id") or a.target.get("id") or ""
+        lines.append(f"action: {a.type} {to} \"{what}\" -> {i.status}"
+                     + (f" (approval {i.approval_id})" if i.status == "awaiting_approval" else ""))
+    for x in state.escalations:
+        lines.append(f"question for a person [{x.reason}]: {x.question}")
+    if state.report:
+        lines.append("report:")
+        for r in state.report.lines:
+            cites = ", ".join(f"{ev.kind}:{ev.id}" for ev in r.evidence)
+            lines.append(f"  - {r.text} (confidence {r.confidence:.2f}; evidence {cites})")
+    calls = [rec for e in events for rec in e.payload.get("llm", [])]
+    model_s = sum(c["latency_ms"] for c in calls) / 1000
+    lines.append(f"llm calls: {len(calls)}, model time {model_s:.1f} s")
+    return lines
+
+
+@app.command()
+def job(
+    goal: Annotated[str, typer.Argument(help="The job in plain English.")],
+    seed: Annotated[
+        list[Path] | None,
+        typer.Option(help="Seed JSON file(s): the first is the base, the rest overlays "
+                     "(default: Project Alpha with its procurement and FAT data)."),
+    ] = None,
+    start: Annotated[str, typer.Option(help="Simulated start time (ISO).")] = "2027-01-11T09:00:00",
+    days: Annotated[int, typer.Option(help="Simulated days to run.")] = 10,
+    auto_approve: Annotated[
+        bool, typer.Option(help="Simulation only: approve every action 2 h after it is asked.")
+    ] = False,
+    mode: Annotated[str, typer.Option(help="live or record.")] = "live",
+    workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/job).")] = None,
+    config: ConfigOpt = None,
+    profile: ProfileOpt = None,
+) -> None:
+    """Run any job against a project seed (Project Alpha, or your own JSON) and print what it
+    did. Without --auto-approve it stops at the first action that needs a person."""
+    if mode not in ("live", "record"):
+        raise typer.BadParameter("mode must be live or record")
+    seeds = [str(p.resolve()) for p in seed] if seed else list(_JOB_SEEDS)
+    try:
+        scenario = Scenario.model_validate({
+            "id": "job", "tier": "G", "seed_file": seeds[0], "seed_overlay": seeds[1:] or None,
+            "start": start, "job": goal, "end": f"day+{days}",
+            "approvals": {"mode": "auto_after" if auto_approve else "manual", "delay_hours": 2},
+        })
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    cfg = _load(config, profile, mode)
+    run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / "job"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    _remove_run_files(run_dir)
+    planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
+    sim = Simulation(scenario, run_dir, planner, extractor, repo_root=REPO_ROOT)
+    try:
+        sim.start_job()
+        sim.step_until(until_quiet=not auto_approve)
+        for line in _job_lines(sim):
+            typer.echo(line)
+    except LLMUnavailable as e:
+        typer.echo(NEEDS_KEY, err=True)
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    finally:
+        sim.close()
 
 
 @app.command()

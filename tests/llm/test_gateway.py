@@ -684,3 +684,21 @@ def test_gemini_profile_omits_seed_groq_keeps_it(monkeypatch):
         p.transport = httpx.MockTransport(handler)
         p.complete(MSGS, {}, 0.0)
     assert "seed" not in bodies["gemini"] and bodies["groq"]["seed"] == 0
+
+
+def test_latency_leaves_out_rate_limit_sleeps():
+    # R78: a free-tier 429 sleep is queueing, not model time
+    class Sleepy(FakeProvider):
+        waited_s = 0.0
+
+        def complete(self, messages, schema, temperature, **_):
+            self.waited_s += 30.0  # as if the provider slept 30 s on a 429
+            return super().complete(messages, schema, temperature)
+
+    g = Gateway(Sleepy(lambda m: '{"x": 1}'), mode="live", cassette=None, pricing={})
+
+    class X(BaseModel):
+        x: int
+
+    _, record = g.complete_json("planner", [{"role": "user", "content": "hi"}], X)
+    assert record.latency_ms == 0.0  # the 30 s "sleep" is far longer than the real call

@@ -129,13 +129,15 @@ def run_first_wake(tmp_path, sc, responder=a3_fake_responder):
     return sim
 
 
-def test_unsupported_goal_is_refused_once_with_the_capability_list(tmp_path):
+def test_unsupported_goal_goes_to_the_general_agent_which_gives_up_once(tmp_path):
+    # R78: the compiler's "unsupported" is no longer a refusal; the general agent searches the
+    # project, finds no crane slots on file and gives up, naming what it looked for
     sim = run_first_wake(tmp_path, scenario("find deliveries that clash with crane slots"))
     try:
         state = sim.engine.state(sim.job_id)
         assert state.status == "blocked_on_human" and state.refused
         (esc,) = state.escalations
-        assert esc.reason == "unsupported_job" and "chase_confirm" in esc.question
+        assert esc.reason == "cannot_do" and "crane" in esc.question
         events = sim.ledger.events(sim.job_id)
         (call,) = [e for e in events if e.kind is EventKind.specialist_call
                    and e.payload.get("name") == "jobspec_validate"]

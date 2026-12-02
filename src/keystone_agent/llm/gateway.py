@@ -94,6 +94,7 @@ class OpenAICompatProvider:
         self.max_retry_attempts = max_retry_attempts
         self.max_retry_wait_s = max_retry_wait_s
         self.sleep = sleep
+        self.waited_s = 0.0  # rate-limit sleeps so far; the gateway leaves them out of latency
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.keys = [api_key] if isinstance(api_key, str) else list(api_key or [])
@@ -197,6 +198,7 @@ class OpenAICompatProvider:
                     f"the {deadline_s:g}s call deadline"
                 )
             self.sleep(wait)
+            self.waited_s += wait
             self._cool[soonest] = 0.0  # the sleep covered it (also under a frozen test clock)
             attempt += 1
 
@@ -450,8 +452,11 @@ class Gateway:
                 kw["deadline_s"] = deadline_at - time.monotonic()
                 if kw["deadline_s"] <= 0:
                     raise LLMUnavailable("no answer within the call deadline (repairs included)")
+            waited = getattr(self.provider, "waited_s", 0.0)
             completion = self.provider.complete(messages, schema, PARAMS["temperature"], **kw)
-            latency_ms = (time.perf_counter() - start) * 1000
+            # model time only: rate-limit sleeps (free tier) are queueing, not response time
+            slept = getattr(self.provider, "waited_s", 0.0) - waited
+            latency_ms = max(0.0, (time.perf_counter() - start - slept) * 1000)
             if self.mode == "record":
                 assert self.cassette is not None and key is not None
                 self.cassette.put(key, completion, latency_ms)

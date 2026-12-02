@@ -396,3 +396,30 @@ def test_cli_demo_defaults_to_the_groq_cassette(monkeypatch):
     monkeypatch.setattr(cli, "run", lambda *a, **k: seen.update(k))
     runner.invoke(app, ["demo"])
     assert seen["profile"] == "groq" and seen["mode"] == "replay"
+
+
+def test_cli_job_runs_an_unseen_goal_through_the_general_agent(tmp_path):
+    # R78: any goal, no scenario file; the test-only model lists what it finds on file
+    result = runner.invoke(app, ["job", "Summarise the factory test of SWGR-2A",
+                                 "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path))])
+    assert result.exit_code == 0, result.output
+    assert "route: general agent" in result.output and "read: search" in result.output
+    assert "status: done" in result.output and "SWGR-2A is on file" in result.output
+
+
+def test_cli_job_gives_up_honestly_when_nothing_is_on_file(tmp_path):
+    result = runner.invoke(app, ["job", "Find deliveries that clash with crane slots",
+                                 "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path))])
+    assert result.exit_code == 0, result.output
+    assert "[cannot_do]" in result.output and "status: blocked_on_human" in result.output
+
+
+def test_cli_job_reads_a_users_own_seed(tmp_path):
+    seed = json.loads((REPO / "data" / "alpha" / "base.json").read_text(encoding="utf-8"))
+    seed["equipment"].append({"id": "CHLR-9", "kind": "chiller", "rating": "500 TR", "location": "Roof"})
+    path = tmp_path / "mine.json"
+    path.write_text(json.dumps(seed), encoding="utf-8")
+    result = runner.invoke(app, ["job", "List the chiller CHLR-9", "--seed", str(path),
+                                 "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path))])
+    assert result.exit_code == 0, result.output
+    assert "CHLR-9 is on file" in result.output

@@ -79,6 +79,7 @@ _PLAN_MARK = "Write a short plan"  # distinctive phrase of prompts/plan.md
 _COMPILE_MARK = "Compile it into one JobSpec"  # prompts/compile.md (R68)
 _ITEM_MARK = "answers to tracked items"  # prompts/item_answer.md (R68)
 _FAT_MARK = "factory acceptance test (FAT)"  # prompts/fat_read.md (R69)
+_GENERAL_MARK = "Keystone's general agent"  # prompts/general.md (R78)
 _PENDING = frozenset({"pending", "revise_resubmit"})
 _SETTLED = frozenset({"resubmit_promised", "submitted", "approved", "approved_as_noted"})
 LATE_DAYS = 7
@@ -91,6 +92,8 @@ def a3_fake_responder(messages: list[dict]) -> str:
     system = messages[0]["content"]
     if _COMPILE_MARK in system:
         return json.dumps(_compile(_last_card(messages)))
+    if _GENERAL_MARK in system:
+        return json.dumps(_general(user))
     if _ITEM_MARK in system:
         return json.dumps(_item_answers(user))
     if _FAT_MARK in system:
@@ -100,6 +103,36 @@ def a3_fake_responder(messages: list[dict]) -> str:
     if _PLAN_MARK in messages[0]["content"]:
         return json.dumps(_plan(user))
     return json.dumps(_decide(user))
+
+
+# ---- the general agent (R78), decided from the card it is given --------------------------
+
+_WANT_LISTING = re.compile(r"^\s*(?:report|list|show|summari[sz]e|which|what)\b", re.IGNORECASE)
+_HIT = re.compile(r"^(party|equipment|activity|submittal|po|item|package|spec|doc|policy) (\S+): ")
+
+
+def _general(card: str) -> dict:
+    """Round 1: search for the goal's words. Then: a goal that asks to list or report what is on
+    file gets one report line per record found (at most 5, each citing that record); anything
+    else, or nothing found, gives up naming what it searched for. Never sends anything."""
+    sec = _sections(card)
+    goal = " ".join(sec.get("GOAL", []))
+    base = {"thought": "", "plan": None, "tool_calls": [], "actions": [], "waits": [],
+            "escalations": [], "give_up": None, "done": False, "report": None}
+    results = sec.get("TOOL RESULTS (this wake)", [])
+    if not results:
+        return {**base, "thought": "search the project for the goal's words",
+                "plan": [{"id": "search", "description": "Search the records and mail", "status": "doing"},
+                         {"id": "answer", "description": "Report what is on file", "status": "todo"}],
+                "tool_calls": [{"tool": "search", "args": {"text": goal}}]}
+    hits = [(m.group(1), m.group(2)) for line in results if (m := _HIT.match(line))]
+    if hits and _WANT_LISTING.search(goal):
+        lines = [{"text": f"{rid} is on file ({kind})", "confidence": 0.9,
+                  "evidence": [{"kind": "record", "id": rid, "quote": None}]} for kind, rid in hits[:5]]
+        return {**base, "thought": "report the matching records", "done": True,
+                "report": {"lines": lines, "at_risk": []}}
+    what = "nothing on file matches the job" if not hits else "the job needs more than listing records"
+    return {**base, "thought": "cannot do this with what is on file", "give_up": f"{what} ({goal})"}
 
 
 # ---- job compiler and item answers (R68), decided from the text they are given ----------

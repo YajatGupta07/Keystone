@@ -769,6 +769,8 @@ REASONS = {
     "quote_overdue": None,  # R75b: a requested quote missed quotes_due
     "disagreement:ship_vs_freight": None,  # R77b: a question with both dates cited
     "unsupported_job": "scope_refusal",  # R68: the job compiler refused the goal
+    "cannot_do": "scope_refusal",  # R78: the general agent gave up, naming what is missing
+    "gate:duplicate_send": "gate_block",  # R78: same subject to the same party, any step id
     "jobspec_invalid": "scope_refusal",
     "plan_rejected": "plan_rejected",  # R72d: the PM rejected a composed plan
     "incomplete_done": None,
