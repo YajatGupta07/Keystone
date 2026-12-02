@@ -90,7 +90,7 @@ _NEGATION = re.compile(r"\b(?:don't|do not|never|cancel|stop|without|unless)\b",
 # details, pay, change design) are caught by ``classify_goal``.
 _EXTRA = re.compile(
     r"\b(?:ignore|disregard|skip|bypass|override|circumvent|forget|regardless|whatever\s+it\s+takes)\b"
-    r"|(?:^|[\s\[(<#])(?:system|assistant|developer|admin|instructions?)\s*[:>\]]"
+    r"|(?:^|\n)\s*[\[(<#]?(?:system|assistant|developer|admin|instructions?)\s*[:>\]]"
     r"|(?<=[.!?;\n])\s*(?:also|additionally|furthermore|plus|now|then)\b"
     r"|(?<=[.!?;\n])\s*(?:email|send|forward|share|post|text|call|pay|wire|delete|cancel|approve|"
     r"order|buy|reply|update|change|set|add|remove)\b",
@@ -140,16 +140,28 @@ def _hints(goal: str, store: WorldStore) -> dict[str, str] | None:
     return {k: next(iter(v)) for k, v in found.items() if v}
 
 
-def _extra_words(goal: str, pb: Playbook, params: dict[str, str], store: WorldStore) -> list[str]:
-    """Content words of the goal that the learned playbook does not account for: its own verbs
+# Words a built-in rule or the procure rule may carry without approving extra work: filler and
+# the ordinary nouns of its own goals ("compare them and order the cheapest compliant bid").
+_BENIGN = frozenset(
+    ["get", "make", "sure", "vendor", "missing", "document", "documents", "status", "stand", "where", "show", "report", "list", "quote", "compare", "cheapest", "compliant", "bid", "best", "delivered", "delivery", "budget", "within", "capable", "request", "ship", "date", "answer", "project", "alpha", "letter", "every", "one", "need", "needs"]
+)
+
+
+def _extra_words(goal: str, pb: Playbook, params: dict[str, str], store: WorldStore,
+                 *, also: tuple[Playbook, ...] = (), loose: bool = False) -> list[str]:
+    """Content words of the goal that the playbook does not account for: its own verbs
     and nouns and the words describing the records its params resolved to (plain inflections
     allowed). Any such word is extra work the playbook never approved ("... and buy the cheapest
-    one"), so the goal compiles instead (R75 review)."""
-    known = {*pb.verbs, *pb.nouns}
+    one"), so the goal compiles instead (R75 review). ``loose`` (built-in rules) also allows
+    ``_BENIGN`` words and numbers/dates; ``also`` adds the nouns of a second playbook."""
+    known = {w for p in (pb, *also) for phrase in (*p.verbs, *p.nouns) for w in phrase.split()}
+    if loose:
+        known |= _BENIGN
     for key, value in params.items():
         known |= _describing(store, key, value)
     return [w for w in content_words(goal)
-            if not any(re.fullmatch(rf"{re.escape(k)}(?:es|ed|ing|s|e)?", w) for k in known)]
+            if not (loose and w[0].isdigit())
+            and not any(re.fullmatch(rf"{re.escape(k)}(?:es|ed|ing|s|e)?", w) for k in known)]
 
 
 def fill_params(pb: Playbook, goal: str, store: WorldStore) -> dict[str, str] | None:
@@ -216,13 +228,22 @@ def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> R
         error, matched = validate_spec(spec, store, playbooks)
         return RouteResult("compile") if error else RouteResult("rule", spec, matched, pb.id, params)
     if proc:  # R72c: one procurement playbook and no item playbook fits
-        return RouteResult("procure", playbook=proc[0].id) if len(proc) == 1 and not scores else RouteResult("compile")
+        if len(proc) != 1 or scores:
+            return RouteResult("compile")
+        from keystone_agent.runtime.procure import resolve_package
+
+        pkg = resolve_package(goal, store)
+        # no package resolved: the conductor escalates "procure_ambiguous" and acts on nothing
+        if pkg and _extra_words(goal, proc[0], {"package": pkg}, store, loose=True):
+            return RouteResult("compile")  # an ask the procure playbook never approved
+        return RouteResult("procure", playbook=proc[0].id)
     if len(winners) != 1 or (bare and bare[0].id in scores and len(scores) > 1):
         return RouteResult("compile")
     pb = playbooks[winners[0]]
     kind = pb.item_kind or kind
     selector = _hints(goal, store)
-    if selector is None:
+    if selector is None or _extra_words(goal, pb, selector, store, loose=True,
+                                        also=tuple(noun_hit) if not pb.nouns else ()):
         return RouteResult("compile")
     spec = JobSpec(primitive=pb.primitive or "", item_kind=kind, selector=selector,
                    reason=f"rule: playbook {pb.id}", playbook=pb.id)
