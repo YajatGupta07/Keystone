@@ -69,6 +69,24 @@ class ClaimCheckResult(BaseModel):
     dropped: list[DroppedClaim] = Field(default_factory=list)
 
 
+_PAIR = re.compile(r'\s*"?(\w+)"?\s*[:=]\s*"?([^",{}]*?)"?\s*(?:,|$)')
+
+
+def field_quote_matches(quote: str, data: dict) -> bool:
+    """R80: a quote made only of ``field: value`` pairs (as the general agent's JSON tool
+    results show a record), each field a top-level key of the record with exactly that value."""
+    pairs, pos = [], 0
+    text = quote.strip().strip("{}")
+    while pos < len(text):
+        m = _PAIR.match(text, pos)
+        if not m or m.end() == pos:
+            return False
+        pairs.append(m.groups())
+        pos = m.end()
+    return bool(pairs) and all(k in data and data[k] is not None and str(data[k]) == v.strip()
+                               for k, v in pairs)
+
+
 def flatten_record(data: dict, include_history: bool = False) -> str:
     """Space-join ``str()`` of every scalar value, recursively (dict keys are not included).
     The ``history`` key is skipped unless ``include_history``."""
@@ -208,9 +226,9 @@ class EvidenceResolver:
                 return True
             if ref.kind == "record":  # the planner quotes the card's RECORDS line
                 data = self._record(ref.id)
-                return data is not None and card_quote_matches(
+                return data is not None and (card_quote_matches(
                     quote, ref.id, data, self._outbound_times(ref.id, quote)
-                )
+                ) or field_quote_matches(quote, data))
             # the planner quotes the card's COMMS line (R63) or NEW FACTS line (R67)
             msg = self.world.mail_read(ref.id)
             return comms_quote_matches(quote, ref.id, self._msg_fact) or facts_quote_matches(

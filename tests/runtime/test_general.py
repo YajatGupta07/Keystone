@@ -244,3 +244,16 @@ def test_a_report_citing_a_tool_computation_is_kept(tmp_path):
         assert rep.payload["report"]["lines"][0]["text"].startswith("Setting GEN-2A")
     finally:
         sim.close()
+
+
+@pytest.mark.parametrize("quote, ok", [
+    ("vendor_id: V-DYNAGEN", True), ('"vendor_id": "V-DYNAGEN"', True),
+    ("vendor_id: V-DYNAGEN, equipment_id: GEN-2A", True), ("vendor_id: V-VOLTA", False),
+    ("vendor_id: V-DYNAGEN and more", False), ("issued: None", False), ("", False),
+])
+def test_a_field_value_quote_must_match_the_record_exactly(quote, ok):
+    # R80: the general tools show records as JSON, so "field: value" quotes are checked per field
+    from keystone_agent.runtime.claims import field_quote_matches
+
+    assert field_quote_matches(quote, {"id": "PO-2603", "vendor_id": "V-DYNAGEN",
+                                       "equipment_id": "GEN-2A", "issued": None}) is ok
