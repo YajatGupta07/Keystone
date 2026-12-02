@@ -7,7 +7,7 @@ The card lists the tracked item kinds, the item fields you may select on, and th
 primitive is one of:
 - chase_confirm: ask each item's holder to acknowledge a purchase order, and chase until answered. item_kind must be po_ack.
 - collect_doc: ask each item's holder for a closeout document, and chase until it arrives. item_kind must be closeout_doc.
-- report_only: only for a job that asks to list or report the status of tracked items. No email is sent. item_kind may be null for every kind. It is not a fallback for a vague or unrelated goal.
+- report_only: only for a job that asks to list or report the status of tracked items. No email is sent. item_kind may be null for every kind. It is not a fallback for a vague or unrelated goal, and not for a question about facts (which vendor, what PO number, what date, what rating): such a question is unsupported, and Keystone's general agent answers it.
 - unsupported: the job needs something Keystone can do with none of the above and none of the COMPOSE STEPS. Say why in "reason". Never pick a nearby primitive to make an unsupported job fit.
 
 Decide in this order, and stop at the first that fits: (1) a PLAYBOOKS entry fits: use it. (2) One primitive fits: use it. (3) Otherwise, if the job can be done with the COMPOSE STEPS on the card (comparing bids, checking quotes against a spec, finding vendors, chasing items, collecting documents, reporting): compose. (4) Only then unsupported (for example a budget, a schedule, or a noun with no action).

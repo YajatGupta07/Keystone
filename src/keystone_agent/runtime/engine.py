@@ -1362,6 +1362,18 @@ class Engine:
         store = self.world.store
         return {str(r["id"]) for e in ("po", "item", "package", "spec", "doc", "policy") for r in store.query(e)}
 
+    def _general_computations(self, job_id: str) -> dict[str, str]:
+        """R80: the computations the general agent's read tools showed it (``cpm-schedule``,
+        ``compare_bids:PKG-X``), id -> the tool result text, so citing one resolves (R39)."""
+        out = {}
+        for e in self.ledger.events(job_id):
+            if e.kind is EventKind.specialist_call and e.payload.get("name") == "general_tools":
+                for call in e.payload.get("calls", []):
+                    head = call["result"].split("\n", 1)[0]
+                    if head.startswith("computation "):
+                        out[head.split()[1].rstrip(":")] = call["result"]
+        return out
+
     def _run_general(self, ctx: _Wake) -> None:
         job = ctx.job_id
         ctx.events = None
@@ -1473,7 +1485,8 @@ class Engine:
             self._stalled(ctx)
         if decision.done and not pending:
             risk = risk_cache[0] if risk_cache else []
-            checked = self._claim_check(job, decision.report or Report(), risk, self._general_ids())
+            checked = self._claim_check(job, decision.report or Report(), risk, self._general_ids(),
+                                        self._general_computations(job))
             self._append(ctx, EventKind.report, {
                 "report": checked.report.model_dump(mode="json"),
                 "claims_dropped": [d.model_dump() for d in checked.dropped],
@@ -4018,8 +4031,10 @@ class Engine:
             ):
                 self._block(ctx, action, "engine_owned_field")
                 return
+        general = self._general_computations(ctx.job_id)
         resolver = EvidenceResolver(
-            self.world, self.ledger, ctx.job_id, self._all_computation_ids()
+            self.world, self.ledger, ctx.job_id, self._all_computation_ids() | set(general),
+            computation_texts=general,
         )
         if action.type == "update_record" and not all(
             resolver.resolves(e) for e in action.evidence
@@ -4231,7 +4246,8 @@ class Engine:
                 self._close_out(ctx, record, "blocked_on_resubmit")
 
     def _claim_check(
-        self, job_id: str, report: Report, risk: list[RiskItem], extra_ids: Collection[str] = ()
+        self, job_id: str, report: Report, risk: list[RiskItem], extra_ids: Collection[str] = (),
+        computations: dict[str, str] | None = None,
     ) -> ClaimCheckResult:
         """Drop report lines whose evidence is unreal or does not contain what they claim
         (``runtime/claims.py``, ruling R39); ``at_risk`` comes from CPM."""
@@ -4239,12 +4255,12 @@ class Engine:
             self.world,
             self.ledger,
             job_id,
-            {f"cpm-risk:{r.submittal_id}" for r in risk},
+            {f"cpm-risk:{r.submittal_id}" for r in risk} | set(computations or {}),
             computation_texts={
-                f"cpm-risk:{r.submittal_id}": " ".join(
+                **{f"cpm-risk:{r.submittal_id}": " ".join(
                     str(v) for k, v in r.model_dump().items() if k != "evidence"
-                )
-                for r in risk
+                ) for r in risk},
+                **(computations or {}),
             },
         )
         entity_ids = {

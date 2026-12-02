@@ -16,7 +16,7 @@ plan: on the first round of a job, 2 to 8 steps [{"id": "short-slug", "descripti
 Action: {"type", "step_id", "target", "args", "evidence", "confidence", "rationale"}, using only the types in ACTIONS.
 - send_email goes to a party id from PARTIES, never an address or a name. args {"subject", "body", "about": [ids of the records the email is about]}. "about" must list at least one real record id. Name those ids in the subject too. The email waits for a human to approve it.
 - step_id: a short unique slug. A follow-up to the same party uses a new step_id ending in "-2".
-- evidence: [{"kind": "record"|"message"|"activity"|"computation", "id": "<id>", "quote": "<text copied exactly from that record or message, or null>"}]. Every action needs at least one item. Cite only ids you saw in TOOL RESULTS or on the card.
+- evidence: [{"kind": "record"|"message"|"activity"|"computation", "id": "<id>", "quote": "<text copied exactly from that record or message, or null>"}]. Every action needs at least one item. Cite only ids you saw in TOOL RESULTS or on the card. A computation's id is the word right after "computation" in TOOL RESULTS (for example cpm-schedule, or compare_bids:PKG-X); a schedule activity's id is its activity id (for example A100).
 - confidence: 0 to 1. rationale: one sentence.
 
 Wait: {"what", "until": "<ISO datetime without timezone, after NOW>", "on_party": "<party id or null>"}. Your waits replace the previous ones, so list every wait that should still hold.

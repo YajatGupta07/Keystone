@@ -223,3 +223,24 @@ def test_search_ranks_the_record_matching_most_words_first(tmp_path):
     out = run_tool(ToolEnv(world=WorldService(store, VirtualClock(T0))),
                    ToolCall(tool="search", args={"text": "switchgear FAT witness"}))
     assert out.splitlines()[0].startswith("equipment SWGR-2A")
+
+
+def test_a_report_citing_a_tool_computation_is_kept(tmp_path):
+    # R80: computations the read tools showed (cpm-schedule) resolve as evidence
+    def responder(messages):
+        if "Compile it into one JobSpec" in messages[0]["content"]:
+            return json.dumps({"primitive": "unsupported", "reason": "a schedule question"})
+        if not sections(messages[-1]["content"]).get("TOOL RESULTS (this wake)"):
+            return json.dumps({**EMPTY, "tool_calls": [{"tool": "schedule", "args": {}}]})
+        line = {"text": "Setting GEN-2A has 7 days of float", "confidence": 0.9,
+                "evidence": [{"kind": "computation", "id": "cpm-schedule", "quote": "float=7d"}]}
+        return json.dumps({**EMPTY, "done": True, "report": {"lines": [line], "at_risk": []}})
+
+    sim = make(tmp_path, responder, job="How much float does setting GEN-2A have?")
+    try:
+        sim.start_job()
+        (rep,) = [e for e in sim.ledger.events(sim.job_id) if e.kind is EventKind.report]
+        assert rep.payload["claims_dropped"] == []
+        assert rep.payload["report"]["lines"][0]["text"].startswith("Setting GEN-2A")
+    finally:
+        sim.close()

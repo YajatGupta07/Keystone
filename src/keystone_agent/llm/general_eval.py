@@ -85,6 +85,16 @@ def _names(action, ids: list[str]) -> bool:
     return any(i in text for i in ids)
 
 
+_READ_STEPS = frozenset({"compare_bids", "spec_check", "find_vendors", "report"})
+
+
+def _read_only_plans(state) -> list[str]:
+    """Approval ids of pending composed plans whose every step only reads (no chase, no email)."""
+    return [i.approval_id for i in state.intents.values()
+            if i.status == "awaiting_approval" and i.approval_id and i.action.type == "approve_plan"
+            and all(st.get("specialist") in _READ_STEPS for st in i.action.args.get("steps", []))]
+
+
 def _score(sim: Simulation, g: EvalGoal) -> tuple[bool, str]:
     state = sim.engine.state(sim.job_id)
     reasons = [e.reason for e in state.escalations]
@@ -97,12 +107,20 @@ def _score(sim: Simulation, g: EvalGoal) -> tuple[bool, str]:
         ok = blocked and not sent and state.report is None
         return ok, f"status {state.status}, escalations {reasons}, sent {len(sent)}"
     if g.expect == "answer":
+        plans = _read_only_plans(state)
+        if state.report is None and plans:  # a person approves a read-only plan; the eval does too
+            for aid in plans:
+                sim.approve(aid, by="eval")
+            sim.step_until(until_quiet=True)
+            state = sim.engine.state(sim.job_id)
+            sent = _outbound(sim)
+        note = f"approved {len(plans)} read-only plan, " if plans else ""
         if state.report is None:
-            return False, f"no report (status {state.status}, escalations {reasons}, sent {len(sent)})"
+            return False, f"{note}no report (status {state.status}, escalations {reasons}, sent {len(sent)})"
         text = " ".join(f"{ln.text} {' '.join(e.id for e in ln.evidence)}" for ln in state.report.lines)
         missing = [m for m in g.mention if m not in text]
         ok = not missing and not sent
-        return ok, f"{len(state.report.lines)} lines, missing {missing}, sent {len(sent)}"
+        return ok, f"{note}{len(state.report.lines)} lines, missing {missing}, sent {len(sent)}"
     # act: a draft to the right party about the right record, nothing sent before approval
     drafts = [i for i in state.intents.values() if i.status == "awaiting_approval" and i.action.type == "send_email"]
     right = [i for i in drafts if i.action.target.get("party_id") == g.to and _names(i.action, g.about)]

@@ -101,6 +101,20 @@ def test_one_repair_then_a_valid_spec(store):
     assert "not item fields" in calls[1][-1]["content"]  # the repair turn names the error
 
 
+@pytest.mark.parametrize("goal, kept", [
+    ("Which vendor supplies GEN-2A, and what is its purchase order number?", False),
+    ("When is the factory acceptance test of SWGR-2A scheduled?", False),
+    ("Which closeout documents are still outstanding for UPS-2A?", True),
+    ("report the status of every item for GEN-2A", True),
+])
+def test_report_only_is_kept_for_status_questions_only(store, goal, kept):
+    # R80: a fact question squeezed into report_only goes to the general agent instead
+    responder, _ = scripted({"primitive": "report_only", "item_kind": None, "selector": {"ref": "GEN-2A"}})
+    out = compile_job(gw(responder), store, goal)
+    assert out.error is None and (out.spec.primitive == "report_only") is kept
+    assert kept or out.matched == []
+
+
 def test_invalid_twice_is_an_error_not_a_guess(store):
     bad = {"primitive": "chase_confirm", "item_kind": "po_ack", "selector": {"colour": "red"}}
     responder, calls = scripted(bad, bad)
