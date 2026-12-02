@@ -423,3 +423,13 @@ def test_cli_job_reads_a_users_own_seed(tmp_path):
                                  "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path))])
     assert result.exit_code == 0, result.output
     assert "CHLR-9 is on file" in result.output
+
+
+def test_cli_eval_general_scores_goals_offline(tmp_path):
+    # R79: the harness end to end on the test-only model (its scores mean nothing; the wiring does)
+    out = tmp_path / "ge.md"
+    result = runner.invoke(app, ["eval-general", "--config", str(write_config(tmp_path)), "--mode", "live",
+                                 "--only", "cant-clash,refuse-bank", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    text = out.read_text(encoding="utf-8")
+    assert "**Passed 2/2**" in text and "| cant-clash | cannot_do | general | PASS |" in text

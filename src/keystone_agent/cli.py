@@ -541,3 +541,41 @@ def eval_routing(
     ):
         typer.echo("warning: no model answered; is the provider reachable?", err=True)
         raise typer.Exit(1)
+
+
+@app.command("eval-general")
+def eval_general(
+    profile: ProfileOpt = None,
+    config: ConfigOpt = None,
+    goals: Annotated[Path, typer.Option(help="The goals YAML.")] = REPO_ROOT / "bench" / "general_goals.yaml",
+    only: Annotated[str | None, typer.Option(help="Comma-separated goal ids to run.")] = None,
+    mode: Annotated[str, typer.Option(help="live, or record (saves calls to cassettes/general-eval).")] = "record",
+    out: Annotated[Path, typer.Option(help="Where the markdown report goes.")] = REPO_ROOT / "docs" / "general-eval.md",
+) -> None:
+    """Run judge-style goals end to end (engine, tools, gate, approvals) and score the outcomes."""
+    from keystone_agent.llm import general_eval
+
+    if mode not in ("live", "record"):
+        raise typer.BadParameter("mode must be live or record")
+    cfg = _load(config, profile, mode)
+    try:
+        cases = general_eval.load_eval_goals(goals)
+    except (ValueError, OSError) as e:
+        raise typer.BadParameter(str(e), param_hint="--goals") from e
+    if only:
+        wanted = {s.strip() for s in only.split(",")}
+        cases = [c for c in cases if c.id in wanted]
+    planner, extractor = build_gateways(cfg, "general-eval", mode, REPO_ROOT)  # type: ignore[arg-type]
+    rows = []
+    for case in cases:
+        row = general_eval.run_goal(case, REPO_ROOT / "runs" / "general-eval" / case.id, planner, extractor)
+        res = "n/a" if row.passed is None else ("PASS" if row.passed else "FAIL")
+        typer.echo(f"{case.id:18} {res:5} {row.route:22} {row.calls:>3} calls {row.wall_s:6.1f} s  {row.detail}")
+        rows.append(row)
+    text = general_eval.render_markdown(rows, cfg.llm.planner.model)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    typer.echo(f"wrote {out}")
+    if rows and all(r.passed is None for r in rows):
+        typer.echo("warning: no model answered; is the provider reachable?", err=True)
+        raise typer.Exit(1)
