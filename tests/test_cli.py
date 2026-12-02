@@ -278,6 +278,16 @@ def test_run_with_groq_profile_and_no_key_exits_2_before_any_call(tmp_path, monk
     assert "set GROQ_API_KEY" in result.output
 
 
+def test_run_with_gemini_profile_and_no_key_exits_2(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEYS", raising=False)
+    result = runner.invoke(
+        app, ["run", "A3", "--profile", "gemini", "--workdir", str(tmp_path / "w")]
+    )
+    assert result.exit_code == 2
+    assert "set GEMINI_API_KEY" in result.output
+
+
 def test_run_with_groq_profile_and_key_reaches_the_provider(tmp_path, monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     seen = {}

@@ -62,9 +62,10 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,  # tracebacks must never print API keys
 )
 
-GROQ_KEY_ENV = PROFILES["groq"]["planner"]["api_key_env"]
+_PROFILE_NAMES = " or ".join(PROFILES)
+_KEY_ENVS = " or ".join(p["planner"]["api_key_env"] for p in PROFILES.values())
 NEEDS_KEY = (
-    f"this job needs a model: set {GROQ_KEY_ENV} and pass --profile groq, "
+    f"this job needs a model: set {_KEY_ENVS} and pass --profile {_PROFILE_NAMES}, "
     "or run Ollama locally, or use --mode replay"
 )
 DEMO_SCENARIO = "A3-late-submittals"
@@ -81,7 +82,7 @@ ConfigOpt = Annotated[Path | None, typer.Option(help="Path to keystone.toml.")]
 ProfileOpt = Annotated[
     str | None,
     typer.Option(
-        help="Model profile, e.g. groq (default: $KEYSTONE_PROFILE, else keystone.toml). "
+        help=f"Model profile: {_PROFILE_NAMES} (default: $KEYSTONE_PROFILE, else keystone.toml). "
         "Replay with a profile needs a cassette recorded with that profile."
     ),
 ]
@@ -196,7 +197,7 @@ def run(
     except ReplayMiss as e:  # R67 F2b: not a missing key
         typer.echo(
             f"cassette missing or out of date for {scenario.id}: "
-            "re-record with --mode record --profile groq",
+            f"re-record with --mode record --profile {profile or 'groq'}",
             err=True,
         )
         typer.echo(str(e), err=True)
@@ -205,7 +206,7 @@ def run(
         typer.echo(NEEDS_KEY, err=True)
         typer.echo(str(e), err=True)
         for url in _unreachable_local(cfg, e):
-            typer.echo(f"no local Ollama at {url}; use --profile groq", err=True)
+            typer.echo(f"no local Ollama at {url}; use --profile {_PROFILE_NAMES}", err=True)
         raise typer.Exit(2) from None
     except CassetteCorrupt as e:
         typer.echo(f"the cassette is damaged: {e}", err=True)

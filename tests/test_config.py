@@ -59,6 +59,17 @@ def test_groq_profile_replaces_providers_only(monkeypatch):
     assert cfg.paths.cassette_dir == Path("cassettes")
 
 
+def test_gemini_profile(monkeypatch):
+    monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
+    cfg = load_config(profile="gemini")
+    assert cfg.llm.planner.model == "gemini-3.5-flash"
+    assert cfg.llm.extractor.model == "gemini-3.5-flash-lite"
+    for p in (cfg.llm.planner, cfg.llm.extractor):
+        assert p.kind == "openai_compat"
+        assert p.base_url == "https://generativelanguage.googleapis.com/v1beta/openai"
+        assert p.api_key_env == "GEMINI_API_KEY"
+
+
 def test_profile_from_environment_and_unknown_profile(monkeypatch):
     monkeypatch.setenv("KEYSTONE_PROFILE", "groq")
     assert load_config().llm.planner.api_key_env == "GROQ_API_KEY"

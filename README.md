@@ -70,6 +70,11 @@ free key; it sleeps only when every key is cooling. A 401/403 key is skipped for
 process. The extractor runs with `reasoning_effort = "low"` in the groq profile. Never commit or
 paste a key; cassettes do not depend on which key was used.
 
+**Gemini backup (`--profile gemini`).** Same flow with `GEMINI_API_KEY` (or `GEMINI_API_KEYS`):
+planner `gemini-3.5-flash`, extractor `gemini-3.5-flash-lite`. Its 429s carry the wait in the
+body (`retryDelay`) and name the quota (requests per day or per minute). Replay with it needs a
+cassette recorded with that profile.
+
 Each run prints its checkpoint score, invariant violations, restarts, LLM call count,
 total latency and cost. Exit codes: **0** all checkpoints pass with no violations,
 **1** something failed, **2** the run needed a model it could not reach.
@@ -81,9 +86,9 @@ uv run keystone demo     # replays the recorded model calls: no key, no network
 ```
 
 Until the A3 recording is committed, this exits with code 2 and the message
-`this job needs a model: set GROQ_API_KEY and pass --profile groq, or run Ollama locally, or use --mode replay`.
+`this job needs a model: set GROQ_API_KEY or GEMINI_API_KEY and pass --profile groq or gemini, or run Ollama locally, or use --mode replay`.
 If the default local endpoint is not running, a live run adds
-`no local Ollama at http://localhost:11434/v1; use --profile groq`.
+`no local Ollama at http://localhost:11434/v1; use --profile groq or gemini`.
 Keystone never falls back to canned answers.
 
 **See a run as a story.** `uv run keystone story A3` turns a finished run's ledger and world into

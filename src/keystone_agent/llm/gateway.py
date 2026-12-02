@@ -158,7 +158,7 @@ class OpenAICompatProvider:
             wait = min(_BACKOFF_CAP, _BACKOFF_START * 2 ** min(attempt, 6))
             hint = None
             try:
-                hinted = float(resp.headers["retry-after"])
+                hinted = float(resp.headers["retry-after"]) if "retry-after" in resp.headers else _body_retry_delay(resp)
                 if math.isfinite(hinted) and hinted >= 0:
                     wait = max(hinted, _MIN_WAIT)
                     hint = hinted
@@ -256,7 +256,10 @@ class OpenAICompatProvider:
 
 def _provider_error(resp: httpx.Response) -> dict:
     try:
-        err = resp.json().get("error")
+        body = resp.json()
+        if isinstance(body, list) and body:  # Gemini wraps the error object in a list
+            body = body[0]
+        err = body.get("error")
     except (ValueError, AttributeError):
         return {}
     return err if isinstance(err, dict) else {}
@@ -268,8 +271,32 @@ _LIMIT = re.compile(r"\b(tokens|requests) per (second|minute|hour|day)\b", re.IG
 def _limit_kind(resp: httpx.Response) -> str:
     """Which quota a 429 hit (e.g. " (tokens per day)"), from the provider's message; a daily
     limit is why every key can need more than the wait budget."""
-    m = _LIMIT.search(str(_provider_error(resp).get("message", "")))
-    return f" ({m.group(0).lower()})" if m else ""
+    err = _provider_error(resp)
+    m = _LIMIT.search(str(err.get("message", "")))
+    if m:
+        return f" ({m.group(0).lower()})"
+    for d in _details(err):  # Gemini: QuotaFailure.violations[].quotaId, e.g. ...RequestsPerDay...
+        for v in d.get("violations") or []:
+            q = _QUOTA_ID.search(str(v.get("quotaId", ""))) if isinstance(v, dict) else None
+            if q:
+                return f" ({q.group(1).lower()} per {q.group(2).lower()})"
+    return ""
+
+
+_QUOTA_ID = re.compile(r"(Requests|Tokens)Per(Second|Minute|Hour|Day)")
+
+
+def _details(err: dict) -> list[dict]:
+    d = err.get("details")
+    return [x for x in d if isinstance(x, dict)] if isinstance(d, list) else []
+
+
+def _body_retry_delay(resp: httpx.Response) -> float:
+    """Gemini's 429 has no retry-after header: RetryInfo.retryDelay (e.g. "37s") in the body."""
+    for d in _details(_provider_error(resp)):
+        if str(d.get("@type", "")).endswith("RetryInfo"):
+            return float(str(d.get("retryDelay", "")).removesuffix("s"))
+    raise KeyError("retry-after")
 
 
 def _failed_generation(resp: httpx.Response) -> str | None:

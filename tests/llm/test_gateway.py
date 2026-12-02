@@ -640,3 +640,28 @@ def test_deadline_hit_during_repair_is_invalid_output_not_unavailable():
 
     with pytest.raises(LLMUnavailable):
         Gateway(Never("x"), "live", None, {}).complete_json("r", MSGS, Out)
+
+
+def _gemini_429(delay="37s", quota="GenerateRequestsPerDayPerProjectPerModel-FreeTier"):
+    body = [{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota", "details": [
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay},
+        {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": quota}]},
+    ]}}]
+    return httpx.Response(429, json=body)
+
+
+def test_gemini_429_body_retry_delay_is_waited_out():
+    sleeps: list[float] = []
+    p, calls = _retrying([_gemini_429(), OK], sleeps)
+    assert p.complete(MSGS, {}, 0.0).text == "{}"
+    assert sleeps == [37.0] and len(calls) == 2
+
+
+def test_gemini_429_names_the_quota_and_ignores_extra_fields():
+    p, _ = _retrying([_gemini_429(delay="3600s")], [])
+    with pytest.raises(LLMUnavailable, match=r"\(requests per day\)") as e:
+        p.complete(MSGS, {}, 0.0)
+    assert e.value.retry_after_s == 3600
+    extra = {"choices": [{"message": {"content": "{}", "extra_content": {"google": {"thought_signature": "x"}}}}]}
+    p, _ = _retrying([httpx.Response(200, json=extra)], [])
+    assert p.complete(MSGS, {}, 0.0).text == "{}"

@@ -65,6 +65,20 @@ PROFILES: dict[str, dict[str, dict]] = {
             "reasoning_effort": "low",
         },
     },
+    "gemini": {  # backup to groq; free tier is capped per day and per minute
+        "planner": {
+            "kind": "openai_compat",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "model": "gemini-3.5-flash",
+            "api_key_env": "GEMINI_API_KEY",
+        },
+        "extractor": {
+            "kind": "openai_compat",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "model": "gemini-3.5-flash-lite",
+            "api_key_env": "GEMINI_API_KEY",
+        },
+    },
 }
 
 
