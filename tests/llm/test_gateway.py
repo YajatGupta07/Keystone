@@ -619,3 +619,24 @@ def test_all_keys_on_a_daily_limit_fail_fast_and_name_the_limit():
     with pytest.raises(LLMUnavailable, match=r"\(tokens per day\).*exceeds the 300s wait budget"):
         p.complete(MSGS, {}, 0.0)
     assert seen == ["k_a", "k_b", "k_c"] and not sleeps  # every key tried once, no pointless wait
+
+
+def test_deadline_hit_during_repair_is_invalid_output_not_unavailable():
+    import time
+
+    class Slow(Scripted):
+        deadline_s = 0.05
+
+        def complete(self, messages, schema, temperature, deadline_s=None):
+            time.sleep(0.06)  # slow and invalid: the deadline is gone before the repair
+            return super().complete(messages, schema, temperature)
+
+    with pytest.raises(LLMOutputInvalid) as ei:
+        Gateway(Slow("bad", '{"n": 1}'), "live", None, {}).complete_json("r", MSGS, Out)
+    assert ei.value.last_text == "bad" and ei.value.errors
+    # no completion yet: still unavailable
+    class Never(Slow):
+        deadline_s = 0
+
+    with pytest.raises(LLMUnavailable):
+        Gateway(Never("x"), "live", None, {}).complete_json("r", MSGS, Out)

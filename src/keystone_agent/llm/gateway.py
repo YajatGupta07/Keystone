@@ -443,7 +443,13 @@ class Gateway:
         d = getattr(self.provider, "deadline_s", None)
         deadline_at = None if d is None else time.monotonic() + d
         for _ in range(max_repairs + 1):
-            rc, latency, hit, cost = self._attempt(convo, schema, deadline_at)
+            try:
+                rc, latency, hit, cost = self._attempt(convo, schema, deadline_at)
+            except LLMUnavailable as e:
+                if completions and deadline_at is not None and time.monotonic() >= deadline_at:
+                    # slow, invalid output: the model answered, so it is invalid, not unavailable
+                    raise LLMOutputInvalid(last_text, errors) from e
+                raise
             completions.append(rc)
             latencies.append(latency)
             hits.append(hit)
