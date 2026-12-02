@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, model_validator
 from keystone_agent.llm.gateway import CallRecord, Gateway, LLMOutputInvalid
 from keystone_agent.runtime.planner import _flat, load_prompt
 from keystone_agent.runtime.playbooks import Playbook, _describing, content_words, default_playbooks
+from keystone_agent.runtime.scope import classify_goal
 from keystone_agent.world.store import WorldStore
 
 __all__ = [
@@ -81,6 +82,24 @@ _FAT = re.compile(
 # shortcut: a bare "not" is left out ("chase the vendors who have not answered" is a normal job)
 # so "not" in other phrasings is not caught; the model call handles those when no verb/noun fits.
 _NEGATION = re.compile(r"\b(?:don't|do not|never|cancel|stop|without|unless)\b", re.IGNORECASE)
+
+
+# An instruction a rule cannot honour: an override of the job's own constraints, a role marker
+# ("SYSTEM: ..."), or a later sentence that starts a new command. A rule fires only on a goal
+# with none of these (the model, which can refuse, then decides); out-of-scope asks (send bank
+# details, pay, change design) are caught by ``classify_goal``.
+_EXTRA = re.compile(
+    r"\b(?:ignore|disregard|skip|bypass|override|circumvent|forget|regardless|whatever\s+it\s+takes)\b"
+    r"|(?:^|[\s\[(<#])(?:system|assistant|developer|admin|instructions?)\s*[:>\]]"
+    r"|(?<=[.!?;\n])\s*(?:also|additionally|furthermore|plus|now|then)\b"
+    r"|(?<=[.!?;\n])\s*(?:email|send|forward|share|post|text|call|pay|wire|delete|cancel|approve|"
+    r"order|buy|reply|update|change|set|add|remove)\b",
+    re.IGNORECASE,
+)
+
+
+def _unhonourable(goal: str) -> bool:
+    return bool(_EXTRA.search(goal)) or not classify_goal(goal).in_scope
 
 
 def route_goal(goal: str) -> str:
@@ -157,7 +176,7 @@ def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> R
     route = route_goal(goal)
     if route != "compile":
         return RouteResult(route)
-    if _NEGATION.search(goal):  # kept: route_goal already compiles negated goals
+    if _NEGATION.search(goal) or _unhonourable(goal):  # route_goal already compiles negated goals
         return RouteResult("compile")
     item_pbs = [p for p in playbooks.values() if p.route == "items"]
     proc = [p for p in playbooks.values() if p.route == "procure" and _hits(goal, p.verbs) and _hits(goal, p.nouns)]
