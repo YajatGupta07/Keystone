@@ -576,3 +576,35 @@ def test_each_request_gets_a_timeout_no_longer_than_the_time_left():
     p.deadline_s = 150
     p.complete(MSGS, {}, 0.0)
     assert calls[1].extensions["timeout"]["read"] == 50  # 150 s deadline minus the 100 s waited
+
+
+def test_deadline_is_a_hard_cap_on_a_slowly_trickling_body():
+    ticks = {"t": 0.0}
+
+    class Trickle(httpx.SyncByteStream):
+        def __iter__(self):
+            for b in b'{"choices":[]}':
+                ticks["t"] += 0.5  # each chunk arrives "in time", the whole body does not
+                yield bytes([b])
+
+    p = OpenAICompatProvider(
+        "http://x.test/v1", "m", "k", deadline_s=1.0, clock=lambda: ticks["t"],
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=Trickle())),
+    )  # fmt: skip
+    with pytest.raises(LLMUnavailable, match="deadline"):
+        p.complete(MSGS, {}, 0.0)
+
+
+def test_complete_json_shares_one_deadline_across_repairs():
+    seen: list[float] = []
+
+    class P:
+        name, model, deadline_s = "p", "m", 600
+
+        def complete(self, messages, schema, temperature, deadline_s=None):
+            seen.append(deadline_s)
+            return RawCompletion("not json", None, None)
+
+    with pytest.raises(LLMOutputInvalid):
+        Gateway(P(), "live", None, {}).complete_json("r", MSGS, Out)
+    assert len(seen) == 3 and seen[0] <= 600 and seen[2] <= seen[0]

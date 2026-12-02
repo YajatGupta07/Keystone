@@ -107,7 +107,9 @@ class OpenAICompatProvider:
                 return k
         return None
 
-    def _post_with_backoff(self, client: httpx.Client, body: dict) -> httpx.Response:
+    def _post_with_backoff(
+        self, client: httpx.Client, body: dict, deadline_s: float | None = None
+    ) -> httpx.Response:
         """POST, waiting out HTTP 429/503, within one ``complete()`` call (the gateway's repair
         loop may call it again, each with a fresh budget).
 
@@ -120,14 +122,15 @@ class OpenAICompatProvider:
         ``max_retry_attempts`` retries, or before a wait that would take the elapsed time
         (request time plus sleeps, on the monotonic clock) past ``max_retry_wait_s``.
         """
+        deadline_s = self.deadline_s if deadline_s is None else min(self.deadline_s, deadline_s)
         start = self.clock()
         attempt = 0
         keys = self.keys or [None]  # no key: one anonymous slot, no auth header
         n = len(keys)
         while True:
             now = self.clock()
-            if now - start >= self.deadline_s:
-                raise LLMUnavailable(f"no answer within the {self.deadline_s:g}s call deadline")
+            if now - start >= deadline_s:
+                raise LLMUnavailable(f"no answer within the {deadline_s:g}s call deadline")
             k = self._pick(now) if self.keys else 0
             if k is None and self.keys:
                 live = [i for i in range(n) if i not in self._dead]
@@ -139,7 +142,7 @@ class OpenAICompatProvider:
             idx = k if k is not None else 0
             key = keys[idx]
             headers = {"Authorization": f"Bearer {key}"} if key else {}
-            resp = self._post(client, body, headers, min(self.timeout, self.deadline_s - (now - start)))
+            resp = self._post(client, body, headers, min(self.timeout, deadline_s - (now - start)), start + deadline_s)
             if resp.status_code in (401, 403) and self.keys:
                 self._dead.add(idx)
                 if len(self._dead) < n:
@@ -180,21 +183,35 @@ class OpenAICompatProvider:
                     f"rate limited: HTTP {resp.status_code} still returned after "
                     f"{attempt} retries and {elapsed:.0f}s"
                 )
-            if elapsed + wait > self.deadline_s:
+            if elapsed + wait > deadline_s:
                 raise LLMUnavailable(
                     f"rate limited: HTTP {resp.status_code}; the next wait of {wait:g}s would pass "
-                    f"the {self.deadline_s:g}s call deadline"
+                    f"the {deadline_s:g}s call deadline"
                 )
             self.sleep(wait)
             self._cool[soonest] = 0.0  # the sleep covered it (also under a frozen test clock)
             attempt += 1
 
-    def _post(self, client: httpx.Client, body: dict, headers: dict, timeout: float) -> httpx.Response:
-        return client.post(
-            f"{self.base_url}/chat/completions", json=body, headers=headers, timeout=timeout
-        )
+    def _post(
+        self, client: httpx.Client, body: dict, headers: dict, timeout: float, deadline_at: float
+    ) -> httpx.Response:
+        """POST, reading the body in chunks so ``deadline_at`` (on ``self.clock``) is a hard cap:
+        httpx's timeout is per read, so a body trickling in byte by byte would never trip it."""
+        with client.stream(
+            "POST", f"{self.base_url}/chat/completions", json=body, headers=headers, timeout=timeout
+        ) as r:
+            chunks = []
+            for chunk in r.iter_bytes():
+                if self.clock() >= deadline_at:
+                    raise LLMUnavailable("no answer within the call deadline (response too slow)")
+                chunks.append(chunk)
+            return httpx.Response(
+                r.status_code, headers=r.headers, content=b"".join(chunks), request=r.request
+            )
 
-    def complete(self, messages: list[dict], schema: dict, temperature: float) -> RawCompletion:
+    def complete(
+        self, messages: list[dict], schema: dict, temperature: float, deadline_s: float | None = None
+    ) -> RawCompletion:
         body = {
             "model": self.model,
             "messages": messages,
@@ -209,7 +226,7 @@ class OpenAICompatProvider:
             body["reasoning_effort"] = self.reasoning_effort
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
-                resp = self._post_with_backoff(client, body)
+                resp = self._post_with_backoff(client, body, deadline_s)
             if not resp.is_success:
                 failed = _failed_generation(resp)
                 if failed is not None:  # the repair loop validates it and asks again
@@ -358,7 +375,7 @@ class Gateway:
         self.pricing = pricing
 
     def _attempt(
-        self, messages: list[dict], schema: dict
+        self, messages: list[dict], schema: dict, deadline_at: float | None = None
     ) -> tuple[RawCompletion, float, bool, float | None]:
         """One provider round. Returns (completion, latency_ms, cassette_hit, cost_usd)."""
         completion: RawCompletion | None = None
@@ -381,7 +398,12 @@ class Gateway:
                 raise ReplayMiss(f"no cassette entry for {self.provider.model} request {key[:12]}")
         if completion is None:
             start = time.perf_counter()
-            completion = self.provider.complete(messages, schema, PARAMS["temperature"])
+            kw = {}
+            if deadline_at is not None:  # one deadline for the whole complete_json, repairs included
+                kw["deadline_s"] = deadline_at - time.monotonic()
+                if kw["deadline_s"] <= 0:
+                    raise LLMUnavailable("no answer within the call deadline (repairs included)")
+            completion = self.provider.complete(messages, schema, PARAMS["temperature"], **kw)
             latency_ms = (time.perf_counter() - start) * 1000
             if self.mode == "record":
                 assert self.cassette is not None and key is not None
@@ -408,8 +430,10 @@ class Gateway:
         hits: list[bool] = []
         costs: list[float | None] = []
         last_text, errors = "", ""
+        d = getattr(self.provider, "deadline_s", None)
+        deadline_at = None if d is None else time.monotonic() + d
         for _ in range(max_repairs + 1):
-            rc, latency, hit, cost = self._attempt(convo, schema)
+            rc, latency, hit, cost = self._attempt(convo, schema, deadline_at)
             completions.append(rc)
             latencies.append(latency)
             hits.append(hit)
