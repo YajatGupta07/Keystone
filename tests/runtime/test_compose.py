@@ -258,3 +258,15 @@ def test_a_rerun_in_the_same_run_dir_starts_without_the_earlier_learned_playbook
         g, calls = gw()
         r = run_scenario(SC, workdir=tmp_path, planner=g, extractor=g)
         assert r.checkpoints.score == 1.0 and len(calls) == 1
+
+
+def test_compare_bids_report_shows_lead_times_and_names_the_shortest(store):
+    from keystone_agent.runtime.compose import package_lines
+
+    lines = package_lines(store, "PKG-SWGR-480", {"compare_bids"})
+    texts = [ln["text"] for ln in lines]
+    assert any("DOC-Q-VOLTA" in t and "lead time 16 weeks" in t for t in texts)
+    assert any("DOC-Q-ARCLINE" in t and "lead time 14 weeks" in t for t in texts)
+    assert "Shortest lead time for PKG-SWGR-480: DOC-Q-ARCLINE (14 weeks)" in texts
+    assert "rank 1, total" in next(t for t in texts if "DOC-Q-VOLTA" in t)  # price ranking unchanged
+

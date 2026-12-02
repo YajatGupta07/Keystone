@@ -83,6 +83,8 @@ class BidRow(BaseModel):
     stated_total: float | None
     flags: list[str]
     citations: list[Citation]
+    lead_weeks: float | None = None  # the quote's own "Delivery: N weeks" line; None = not stated
+    lead_quote: str | None = None
 
 
 class Check(BaseModel):
@@ -198,6 +200,7 @@ def compare_bids(store, package: str) -> list[BidRow]:
         rows.append(BidRow(
             rank=0, doc_id=doc["id"], party_id=doc["party_id"], computed_total=q.computed_total,
             stated_total=q.stated_total.value if q.stated_total else None, flags=flags, citations=cites,
+            lead_weeks=q.weeks.value if q.weeks else None, lead_quote=q.weeks.quote if q.weeks else None,
         ))
     rows.sort(key=lambda r: (r.computed_total is None, r.computed_total or 0.0, r.doc_id))
     return [r.model_copy(update={"rank": n}) for n, r in enumerate(rows, 1)]

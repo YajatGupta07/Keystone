@@ -89,11 +89,14 @@ def package_lines(store: WorldStore, pkg_id: str, names: set[str]) -> list[dict]
         for r in rows:
             q = parses.get(r.doc_id)
             if "compare_bids" in names:
+                lead = (f"lead time {r.lead_weeks:g} weeks" if r.lead_weeks is not None
+                        else "lead time not stated")
                 lines.append({
                     "text": f"Bid {r.doc_id} from {r.party_id} for {pkg_id}: rank {r.rank}, total "
-                    f"{r.computed_total:,.2f}" if r.computed_total is not None
+                    f"{r.computed_total:,.2f}, {lead}" if r.computed_total is not None
                     else f"Bid {r.doc_id} from {r.party_id} for {pkg_id} could not be verified",
-                    "evidence": [_rec(r.doc_id, q.stated_total.quote if q and q.stated_total else None)],
+                    "evidence": [_rec(r.doc_id, q.stated_total.quote if q and q.stated_total else None),
+                                 *([_rec(r.doc_id, r.lead_quote)] if r.lead_quote else [])],
                     "confidence": 1.0,
                 })
             if "spec_check" in names and r.doc_id in checks:
@@ -102,6 +105,16 @@ def package_lines(store: WorldStore, pkg_id: str, names: set[str]) -> list[dict]
                     + ", ".join(f"{c.requirement} {c.verdict}" for c in checks[r.doc_id]),
                     "evidence": [_rec(spec["id"]), *(_rec(r.doc_id, c.quote) for c in checks[r.doc_id] if c.quote)],
                     "confidence": 1.0,
+                })
+        if "compare_bids" in names:
+            timed = [r for r in rows if r.computed_total is not None and r.lead_weeks is not None]
+            if timed:
+                best = min(r.lead_weeks for r in timed)
+                fast = [r for r in timed if r.lead_weeks == best]
+                lines.append({
+                    "text": f"Shortest lead time for {pkg_id}: {', '.join(r.doc_id for r in fast)} "
+                    f"({best:g} weeks)",
+                    "evidence": [_rec(r.doc_id, r.lead_quote) for r in fast], "confidence": 1.0,
                 })
         if "spec_check" in names:
             ok = [d for d, cs in checks.items() if all(c.verdict == "pass" for c in cs)]
