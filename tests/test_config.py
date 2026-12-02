@@ -62,7 +62,7 @@ def test_groq_profile_replaces_providers_only(monkeypatch):
 def test_gemini_profile(monkeypatch):
     monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
     cfg = load_config(profile="gemini")
-    assert cfg.llm.planner.model == "gemini-3.5-flash"
+    assert cfg.llm.planner.model == "gemini-3-flash-preview"
     assert cfg.llm.extractor.model == "gemini-3.5-flash-lite"
     for p in (cfg.llm.planner, cfg.llm.extractor):
         assert p.kind == "openai_compat"

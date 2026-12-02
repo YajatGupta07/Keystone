@@ -70,7 +70,7 @@ PROFILES: dict[str, dict[str, dict]] = {
         "planner": {
             "kind": "openai_compat",
             "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-            "model": "gemini-3.5-flash",
+            "model": "gemini-3-flash-preview",  # 3.5-flash takes 30-80 s per call (measured 2026-12-02)
             "api_key_env": "GEMINI_API_KEY",
             "send_seed": False,
         },

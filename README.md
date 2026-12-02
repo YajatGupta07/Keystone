@@ -71,7 +71,7 @@ process. The extractor runs with `reasoning_effort = "low"` in the groq profile.
 paste a key; cassettes do not depend on which key was used.
 
 **Gemini backup (`--profile gemini`).** Same flow with `GEMINI_API_KEY` (or `GEMINI_API_KEYS`):
-planner `gemini-3.5-flash`, extractor `gemini-3.5-flash-lite`. Its 429s carry the wait in the
+planner `gemini-3-flash-preview`, extractor `gemini-3.5-flash-lite`. Its 429s carry the wait in the
 body (`retryDelay`) and name the quota (requests per day or per minute). Replay with it needs a
 cassette recorded with that profile.
 
