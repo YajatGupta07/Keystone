@@ -205,9 +205,9 @@ class OpenAICompatProvider:
                 if self.clock() >= deadline_at:
                     raise LLMUnavailable("no answer within the call deadline (response too slow)")
                 chunks.append(chunk)
-            return httpx.Response(
-                r.status_code, headers=r.headers, content=b"".join(chunks), request=r.request
-            )
+            # iter_bytes already gunzipped: drop Content-Encoding/-Length or Response decodes again
+            hdrs = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in ("content-encoding", "content-length")]
+            return httpx.Response(r.status_code, headers=hdrs, content=b"".join(chunks), request=r.request)
 
     def complete(
         self, messages: list[dict], schema: dict, temperature: float, deadline_s: float | None = None
