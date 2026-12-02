@@ -282,7 +282,7 @@ def test_run_with_groq_profile_and_key_reaches_the_provider(tmp_path, monkeypatc
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     seen = {}
 
-    def fake_complete(self, messages, schema, temperature):
+    def fake_complete(self, messages, schema, temperature, **_):
         seen["model"], seen["base_url"], seen["key"] = self.model, self.base_url, self.api_key
         raise cli.LLMUnavailable("stop here")
 
