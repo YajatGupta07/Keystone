@@ -129,3 +129,13 @@ def test_disagree_overlay_cheapest_fails_spec(tmp_path):
 def test_over_budget_overlay_all_bids_exceed_budget(tmp_path):
     s = make(tmp_path, "procure_over_budget.json")
     assert all(r.computed_total > spec_of(s)["budget"] for r in compare_bids(s, PKG))
+
+
+@pytest.mark.parametrize("line", ["Delivery: 12-14 weeks ARO",
+                                  "Delivery: 2 weeks after drawing approval, then 16 weeks fabrication"])
+def test_ambiguous_delivery_line_is_not_stated_and_spec_check_unknown(store, line):
+    doc = dict(store.get("doc", "DOC-Q-VOLTA"))
+    doc["text"] = doc["text"].replace("Delivery: 16 weeks from purchase order", line)
+    q = parse_quote(doc)
+    assert q.weeks is None
+    assert next(c for c in spec_check(q, {"voltage": 480, "min_ka": 65, "max_weeks": 20}) if c.spec_field == "max_weeks").verdict == "unknown"

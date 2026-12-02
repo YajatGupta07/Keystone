@@ -109,6 +109,13 @@ def _fact(rx: re.Pattern, text: str) -> Fact | None:
     return Fact(value=_num(m.group("v")), quote=m.group(0).strip()) if m else None
 
 
+def _weeks_fact(text: str) -> Fact | None:
+    """The delivery weeks, or None when the line holds more than one number (a range or phases):
+    a guessed value could be named shortest or pass the spec, so it is reported as not stated."""
+    f = _fact(_WEEKS, text)
+    return f if f and len(re.findall(r"\d+", f.quote)) == 1 else None
+
+
 def find_vendors(store, equipment_class: str) -> list[VendorHit]:
     ids = sorted(p["id"] for p in store.query("party") if equipment_class in p.get("capabilities", []))
     return [VendorHit(vendor_id=i, evidence=EvidenceRef(kind="record", id=i)) for i in ids]
@@ -131,7 +138,7 @@ def parse_quote(doc: dict) -> QuoteParse:
     parse = QuoteParse(
         doc_id=doc["id"], party_id=doc["party_id"], items=items,
         stated_total=_fact(_TOTAL, text), computed_total=round(sum(i.computed_total for i in items), 2),
-        voltage=_fact(_VOLTAGE, text), ka=_fact(_KA, text), weeks=_fact(_WEEKS, text),
+        voltage=_fact(_VOLTAGE, text), ka=_fact(_KA, text), weeks=_weeks_fact(text),
     )
     problems = verify_parse(parse, text)
     if problems:
