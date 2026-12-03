@@ -621,14 +621,20 @@ def test_all_keys_on_a_daily_limit_fail_fast_and_name_the_limit():
     assert seen == ["k_a", "k_b", "k_c"] and not sleeps  # every key tried once, no pointless wait
 
 
-def test_deadline_hit_during_repair_is_invalid_output_not_unavailable():
+def test_deadline_hit_during_repair_is_invalid_output_not_unavailable(monkeypatch):
     import time
+    import types
+
+    from keystone_agent.llm import gateway as gw
+
+    now = [0.0]  # fake monotonic clock: no real sleeps
+    monkeypatch.setattr(gw, "time", types.SimpleNamespace(monotonic=lambda: now[0], perf_counter=time.perf_counter))
 
     class Slow(Scripted):
         deadline_s = 0.05
 
         def complete(self, messages, schema, temperature, deadline_s=None):
-            time.sleep(0.06)  # slow and invalid: the deadline is gone before the repair
+            now[0] += 0.06  # slow and invalid: the deadline is gone before the repair
             return super().complete(messages, schema, temperature)
 
     with pytest.raises(LLMOutputInvalid) as ei:
