@@ -62,7 +62,7 @@ def test_groq_profile_replaces_providers_only(monkeypatch):
 def test_gemini_profile(monkeypatch):
     monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
     cfg = load_config(profile="gemini")
-    assert cfg.llm.planner.model == "gemini-3-flash-preview"
+    assert cfg.llm.planner.model == "gemini-3.5-flash-lite"
     assert cfg.llm.extractor.model == "gemini-3.5-flash-lite"
     for p in (cfg.llm.planner, cfg.llm.extractor):
         assert p.kind == "openai_compat"
@@ -109,3 +109,25 @@ def test_active_profile_prefers_arg_then_env_then_groq(monkeypatch):
     assert active_profile() == "groq" and active_profile("x") == "x"
     monkeypatch.setenv("KEYSTONE_PROFILE", "gemini")
     assert active_profile() == "gemini"
+
+
+def test_mix_profile_per_role_fallbacks_and_cassette_path(monkeypatch, capsys):
+    from pathlib import Path
+
+    from keystone_agent.llm.gateway import make_fallback
+
+    monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
+    cfg = load_config(profile="mix")
+    pl, ex = cfg.llm.planner, cfg.llm.extractor
+    assert (pl.model, pl.api_key_env) == ("openai/gpt-oss-120b", "GROQ_API_KEY")
+    assert (ex.model, ex.api_key_env, ex.send_seed) == ("gemini-3.5-flash-lite", "GEMINI_API_KEY", False)
+    assert pl.fallback.model == "gemini-3.5-flash-lite" and ex.fallback.model == "openai/gpt-oss-20b"
+    assert cfg.cassette_path("A3") == Path("cassettes/A3/mix/calls.jsonl")
+    both = load_config(profile="groq+gemini").llm
+    assert both.planner.fallback.model == both.extractor.fallback.model == "gemini-3.5-flash-lite"
+    # a missing fallback key disables only that fallback
+    for v in ("GROQ_API_KEY", "GROQ_API_KEYS"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    assert make_fallback(pl).model == "gemini-3.5-flash-lite" and make_fallback(ex) is None
+    assert "GROQ_API_KEY is not set" in capsys.readouterr().err

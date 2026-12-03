@@ -70,10 +70,21 @@ free key; it sleeps only when every key is cooling. A 401/403 key is skipped for
 process. The extractor runs with `reasoning_effort = "low"` in the groq profile. Never commit or
 paste a key; cassettes do not depend on which key was used.
 
-**Gemini backup (`--profile gemini`).** Same flow with `GEMINI_API_KEY` (or `GEMINI_API_KEYS`):
-planner `gemini-3-flash-preview`, extractor `gemini-3.5-flash-lite`. Its 429s carry the wait in the
-body (`retryDelay`) and name the quota (requests per day or per minute). Replay with it needs a
-cassette recorded with that profile.
+**Gemini and mixed profiles.** `--profile gemini` uses `GEMINI_API_KEY` (or `GEMINI_API_KEYS`) for both
+roles (`gemini-3.5-flash-lite`). `groq+gemini` is groq with a per-role gemini fallback. `mix` plans on
+groq `gpt-oss-120b` (fallback `gemini-3.5-flash-lite`) and extracts on `gemini-3.5-flash-lite` (fallback groq
+`gpt-oss-20b`); it needs both keys, and a missing fallback key only disables that fallback (warned once).
+Replay with `gemini` or `mix` needs a cassette recorded with that profile (`cassettes/<id>/<profile>/`).
+Live bench, 2026-12-03 (10 planner decisions + 10 extractions; 33 routing goals):
+
+| model | decide | extract | routing |
+|---|---|---|---|
+| groq gpt-oss-120b | 7/10 | 10/10 | 33/33 (slow under free-tier limits) |
+| groq gpt-oss-20b | 4/10 | 10/10 | - |
+| gemini-3.5-flash-lite | 7/10 | 10/10 | 30/33, p50 1.7 s |
+| gemini-3-flash-preview (dropped) | 1/10 | 5/10 | 6/20 unavailable |
+
+Its 429s carry the wait in the body (`retryDelay`) and name the quota.
 
 Each run prints its checkpoint score, invariant violations, restarts, LLM call count,
 total latency and cost. Exit codes: **0** all checkpoints pass with no violations,

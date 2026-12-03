@@ -84,11 +84,15 @@ PROFILES: dict[str, dict[str, dict]] = {
             "reasoning_effort": "low",
         },
     },
-    "gemini": {  # backup to groq; free tier is capped per day and per minute
+    # backup to groq; free tier is capped per day and per minute. Live bench 2026-12-03 (10 planner
+    # decisions + 10 extractions; 33 routing goals): 3.5-flash-lite decide 7/10, extract 10/10, p50 1.7 s,
+    # routing 30/33; gemini-3-flash-preview decide 1/10, extract 5/10, 6/20 unavailable -> dropped.
+    # groq gpt-oss-120b: decide 7/10, extract 10/10, routing 33/33 (slow under rate limits); 20b: 4/10, 10/10.
+    "gemini": {
         "planner": {
             "kind": "openai_compat",
             "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-            "model": "gemini-3-flash-preview",  # 3.5-flash takes 30-80 s per call (measured 2026-12-02)
+            "model": "gemini-3.5-flash-lite",
             "api_key_env": "GEMINI_API_KEY",
             "send_seed": False,
         },
@@ -101,9 +105,15 @@ PROFILES: dict[str, dict[str, dict]] = {
         },
     },
 }
-# groq first; a call groq refuses on quota is retried once on gemini (needs GEMINI_API_KEY, else no fallback)
+# Fallback is per role (ProviderConfig.fallback): a call a role's provider refuses on quota is retried
+# once on that role's own fallback; a fallback whose key variable is unset is skipped (warned once).
 PROFILES["groq+gemini"] = {
     role: {**PROFILES["groq"][role], "fallback": PROFILES["gemini"][role]} for role in ("planner", "extractor")
+}
+# mix: groq plans (needs GROQ_API_KEY), gemini extracts (needs GEMINI_API_KEY); each role falls back to the other vendor
+PROFILES["mix"] = {
+    "planner": {**PROFILES["groq"]["planner"], "fallback": PROFILES["gemini"]["extractor"]},
+    "extractor": {**PROFILES["gemini"]["extractor"], "fallback": PROFILES["groq"]["extractor"]},
 }
 
 
