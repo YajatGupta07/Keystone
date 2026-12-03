@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -29,6 +30,7 @@ __all__ = [
     "OpenAICompatProvider",
     "RawCompletion",
     "ReplayMiss",
+    "make_fallback",
     "make_provider",
     "read_keys",
 ]
@@ -55,9 +57,10 @@ class LLMUnavailable(Exception):
     """The provider could not be reached or returned an error. ``retry_after_s``: the
     provider's own hint for when to retry, when it gave one."""
 
-    def __init__(self, *args: object, retry_after_s: float | None = None) -> None:
+    def __init__(self, *args: object, retry_after_s: float | None = None, quota: bool = False) -> None:
         super().__init__(*args)
         self.retry_after_s = retry_after_s
+        self.quota = quota  # rate/daily limit: worth trying a fallback provider
 
 
 class ReplayMiss(LLMUnavailable):
@@ -229,16 +232,19 @@ class OpenAICompatProvider:
                     f"rate limited: HTTP {resp.status_code}{_limit_kind(resp)}; retry-after {hint:g}s exceeds the "
                     f"{self.max_retry_wait_s:g}s wait budget (provider quota?)",
                     retry_after_s=hint,
+                    quota=True,
                 )
             if attempt >= self.max_retry_attempts or elapsed + wait > self.max_retry_wait_s:
                 raise LLMUnavailable(
                     f"rate limited: HTTP {resp.status_code}{_limit_kind(resp)} still returned after "
-                    f"{attempt} retries and {elapsed:.0f}s"
+                    f"{attempt} retries and {elapsed:.0f}s",
+                    quota=True,
                 )
             if elapsed + wait > deadline_s:
                 raise LLMUnavailable(
                     f"rate limited: HTTP {resp.status_code}; the next wait of {wait:g}s would pass "
-                    f"the {deadline_s:g}s call deadline"
+                    f"the {deadline_s:g}s call deadline",
+                    quota=True,
                 )
             self.sleep(wait)
             self._cool[soonest] = 0.0  # the sleep covered it (also under a frozen test clock)
@@ -406,6 +412,23 @@ def make_provider(
     )
 
 
+_warned: set[str] = set()
+
+
+def make_fallback(cfg: ProviderConfig, need_key: bool = True) -> LLMProvider | None:
+    """The profile's fallback provider, or None (say so once, on stderr) if it has none or its
+    key variable is unset. Replay passes ``need_key=False``: it only reads the cassette."""
+    fb = cfg.fallback
+    if fb is None:
+        return None
+    if need_key and fb.api_key_env and not read_keys(fb.api_key_env):
+        if fb.api_key_env not in _warned:
+            _warned.add(fb.api_key_env)
+            print(f"no fallback for {cfg.model}: {fb.api_key_env} is not set", file=sys.stderr)
+        return None
+    return make_provider(fb)
+
+
 @dataclass(frozen=True)
 class CallRecord:
     role: str
@@ -457,6 +480,7 @@ class Gateway:
         mode: Literal["live", "record", "replay"],
         cassette: Cassette | None,
         pricing: dict[str, Price],
+        fallback: LLMProvider | None = None,
     ):
         if mode in ("record", "replay") and cassette is None:
             raise ValueError(f"mode {mode!r} requires a cassette")
@@ -464,11 +488,26 @@ class Gateway:
         self.mode = mode
         self.cassette = cassette
         self.pricing = pricing
+        self.fallback = fallback  # tried once for a call the primary refuses on quota
 
     def _attempt(
         self, messages: list[dict], schema: dict, deadline_at: float | None = None
-    ) -> tuple[RawCompletion, float, bool, float | None]:
-        """One provider round. Returns (completion, latency_ms, cassette_hit, cost_usd)."""
+    ) -> tuple[RawCompletion, float, bool, float | None, LLMProvider]:
+        """One provider round, on the fallback if the primary hit its quota (replay: if only the
+        fallback's recording has it). Returns (completion, latency_ms, cassette_hit, cost_usd, provider)."""
+        try:
+            return self._run(self.provider, messages, schema, deadline_at)
+        except ReplayMiss:
+            if self.fallback is None or self.mode != "replay":
+                raise
+        except LLMUnavailable as e:
+            if self.fallback is None or not e.quota or self.mode == "replay":
+                raise
+        return self._run(self.fallback, messages, schema, deadline_at)
+
+    def _run(
+        self, provider: LLMProvider, messages: list[dict], schema: dict, deadline_at: float | None
+    ) -> tuple[RawCompletion, float, bool, float | None, LLMProvider]:
         completion: RawCompletion | None = None
         latency_ms = 0.0
         hit = False
@@ -476,7 +515,7 @@ class Gateway:
         if self.mode != "live":
             assert self.cassette is not None
             key = self.cassette.key(
-                self.provider.name, self.provider.model, messages, schema, PARAMS
+                provider.name, provider.model, messages, schema, PARAMS
             )
             entry = self.cassette.get_entry(key)
             if entry is not None:
@@ -486,7 +525,7 @@ class Gateway:
                 latency_ms = float(entry["latency_ms"])
                 hit = True
             elif self.mode == "replay":
-                raise ReplayMiss(f"no cassette entry for {self.provider.model} request {key[:12]}")
+                raise ReplayMiss(f"no cassette entry for {provider.model} request {key[:12]}")
         if completion is None:
             start = time.perf_counter()
             kw = {}
@@ -494,15 +533,15 @@ class Gateway:
                 kw["deadline_s"] = deadline_at - time.monotonic()
                 if kw["deadline_s"] <= 0:
                     raise LLMUnavailable("no answer within the call deadline (repairs included)")
-            completion = self.provider.complete(messages, schema, PARAMS["temperature"], **kw)
+            completion = provider.complete(messages, schema, PARAMS["temperature"], **kw)
             latency_ms = (time.perf_counter() - start) * 1000
             if self.mode == "record":
                 assert self.cassette is not None and key is not None
                 self.cassette.put(key, completion, latency_ms)
-        return completion, latency_ms, hit, self._cost(completion)
+        return completion, latency_ms, hit, self._cost(completion, provider), provider
 
-    def _cost(self, rc: RawCompletion) -> float | None:
-        price = self.pricing.get(self.provider.model)
+    def _cost(self, rc: RawCompletion, provider: LLMProvider) -> float | None:
+        price = self.pricing.get(provider.model)
         if price is None or rc.input_tokens is None or rc.output_tokens is None:
             return None
         return (
@@ -525,7 +564,7 @@ class Gateway:
         deadline_at = None if d is None else time.monotonic() + d
         for _ in range(max_repairs + 1):
             try:
-                rc, latency, hit, cost = self._attempt(convo, schema, deadline_at)
+                rc, latency, hit, cost, used = self._attempt(convo, schema, deadline_at)
             except LLMUnavailable as e:
                 if completions and deadline_at is not None and time.monotonic() >= deadline_at:
                     # slow, invalid output: the model answered, so it is invalid, not unavailable
@@ -546,8 +585,8 @@ class Gateway:
             else:
                 record = CallRecord(
                     role=role,
-                    provider=self.provider.name,
-                    model=self.provider.model,
+                    provider=used.name,
+                    model=used.model,
                     input_tokens=_sum([c.input_tokens for c in completions]),
                     output_tokens=_sum([c.output_tokens for c in completions]),
                     latency_ms=sum(latencies),

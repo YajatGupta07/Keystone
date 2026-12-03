@@ -21,6 +21,10 @@ class ProviderConfig(BaseModel):
     max_retry_wait_s: float = Field(300, ge=0)  # elapsed time spent waiting out HTTP 429/503 per call
     max_retry_attempts: int = Field(20, ge=0)  # and the most retries per call
     call_deadline_s: float = Field(600, gt=0)  # hard wall-clock cap per call (requests plus waits), any retry budget
+    fallback: "ProviderConfig | None" = None  # tried once for a call this provider refuses on quota
+
+
+ProviderConfig.model_rebuild()
 
 
 class LLMConfig(BaseModel):
@@ -82,6 +86,10 @@ PROFILES: dict[str, dict[str, dict]] = {
             "send_seed": False,
         },
     },
+}
+# groq first; a call groq refuses on quota is retried once on gemini (needs GEMINI_API_KEY, else no fallback)
+PROFILES["groq+gemini"] = {
+    role: {**PROFILES["groq"][role], "fallback": PROFILES["gemini"][role]} for role in ("planner", "extractor")
 }
 
 

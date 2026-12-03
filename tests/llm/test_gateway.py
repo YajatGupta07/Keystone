@@ -740,3 +740,58 @@ def test_duration_parser():
     assert _duration_s("18.562s") == 18.562 and _duration_s("1m2.5s") == 62.5 and _duration_s("250ms") == 0.25
     with pytest.raises(ValueError):
         _duration_s("soon")
+
+
+class Quota:
+    name, model = "p", "primary"
+
+    def complete(self, messages, schema, temperature, deadline_s=None):
+        raise LLMUnavailable("rate limited: HTTP 429", quota=True)
+
+
+class Down(Quota):
+    def complete(self, messages, schema, temperature, deadline_s=None):
+        raise LLMUnavailable("provider returned HTTP 500")
+
+
+def _fb():
+    fb = Scripted('{"n": 2}')
+    fb.name, fb.model = "q", "backup"
+    return fb
+
+
+def test_quota_failure_retries_once_on_the_fallback_and_records_it():
+    fb = _fb()
+    out, rec = Gateway(Quota(), "live", None, {}, fallback=fb).complete_json("r", MSGS, Out)
+    assert out.n == 2 and (rec.provider, rec.model) == ("q", "backup") and len(fb.calls) == 1
+
+
+def test_non_quota_failure_does_not_fall_back():
+    fb = _fb()
+    with pytest.raises(LLMUnavailable):
+        Gateway(Down(), "live", None, {}, fallback=fb).complete_json("r", MSGS, Out)
+    assert fb.calls == []
+
+
+def test_fallback_call_is_recorded_under_its_own_model_and_replays(tmp_path):
+    cas = Cassette(tmp_path / "c.jsonl")
+    Gateway(Quota(), "record", cas, {}, fallback=_fb()).complete_json("r", MSGS, Out)
+    fb2 = _fb()
+    out, rec = Gateway(Quota(), "replay", Cassette(tmp_path / "c.jsonl"), {}, fallback=fb2).complete_json("r", MSGS, Out)
+    assert out.n == 2 and rec.model == "backup" and rec.cassette_hit and fb2.calls == []
+
+
+def test_profile_and_missing_fallback_key(monkeypatch, capsys):
+    from keystone_agent.config import PROFILES, load_config
+    from keystone_agent.llm.gateway import make_fallback
+
+    cfg = load_config(profile="groq+gemini")
+    assert cfg.llm.planner.model == PROFILES["groq"]["planner"]["model"]
+    assert cfg.llm.planner.fallback.api_key_env == "GEMINI_API_KEY"
+    assert load_config(profile="groq").llm.planner.fallback is None
+    for v in ("GEMINI_API_KEY", "GEMINI_API_KEYS"):
+        monkeypatch.delenv(v, raising=False)
+    assert make_fallback(cfg.llm.planner) is None and make_fallback(cfg.llm.extractor) is None
+    assert capsys.readouterr().err.count("GEMINI_API_KEY is not set") == 1  # said once
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    assert make_fallback(cfg.llm.planner).model == cfg.llm.planner.fallback.model

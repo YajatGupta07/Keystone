@@ -30,7 +30,7 @@ from keystone_agent.config import Config, ProviderConfig
 from keystone_agent.harness.scenario import Scenario, load_scenario
 from keystone_agent.harness.simulation import REPO_ROOT, Simulation
 from keystone_agent.llm.cassette import Cassette
-from keystone_agent.llm.gateway import Gateway, make_provider
+from keystone_agent.llm.gateway import Gateway, make_fallback, make_provider
 from keystone_agent.runtime.explain import Explainer, policy_records
 from keystone_agent.runtime.gate import TIER_BY_ACTION
 from keystone_agent.runtime.ledger import EventKind
@@ -80,7 +80,7 @@ def build_gateways(
 
             responder = fake_policy.a3_fake_responder
         provider = make_provider(cfg, responder=responder)
-        return Gateway(provider, mode, cassette, config.pricing)
+        return Gateway(provider, mode, cassette, config.pricing, make_fallback(cfg, need_key=mode != "replay"))
 
     return gateway(config.llm.planner), gateway(config.llm.extractor)
 

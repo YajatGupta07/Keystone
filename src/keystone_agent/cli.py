@@ -63,7 +63,7 @@ app = typer.Typer(
 )
 
 _PROFILE_NAMES = " or ".join(PROFILES)
-_KEY_ENVS = " or ".join(p["planner"]["api_key_env"] for p in PROFILES.values())
+_KEY_ENVS = " or ".join(dict.fromkeys(p["planner"]["api_key_env"] for p in PROFILES.values()))
 NEEDS_KEY = (
     f"this job needs a model: set {_KEY_ENVS} and pass --profile {_PROFILE_NAMES}, "
     "or run Ollama locally, or use --mode replay"
