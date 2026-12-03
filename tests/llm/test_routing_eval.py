@@ -117,3 +117,18 @@ def test_invalid_model_output_still_counts_its_calls():
     goal = next(g for g in load_goals(GOALS) if g["route"] == "compile")
     runs = [run for r in eval_routing(gw, [goal], ROOT) for run in r.runs]
     assert runs[0].verdict == "invalid" and runs[0].calls == 3  # 1 + 2 repairs
+
+
+def test_cli_does_not_exit_1_when_no_run_went_to_compile(tmp_path, monkeypatch):
+    from keystone_agent.llm import routing_eval as re_
+
+    goal = {"id": "g", "category": "seen", "goal": "x", "route": "compile"}
+    monkeypatch.setattr(re_, "eval_routing", lambda *a, **k: [re_.GoalResult(goal, [re_.Run(route="rule")])])
+    cfg = tmp_path / "fake.toml"
+    cfg.write_text(
+        '[llm.planner]\nkind = "fake"\nbase_url = ""\nmodel = "fake"\n'
+        '[llm.extractor]\nkind = "fake"\nbase_url = ""\nmodel = "fake"\n',
+        encoding="utf-8",
+    )
+    res = CliRunner().invoke(app, ["eval-routing", "--config", str(cfg), "--out", str(tmp_path / "o.md")])
+    assert res.exit_code == 0, res.output

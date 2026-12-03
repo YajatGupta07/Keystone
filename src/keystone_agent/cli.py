@@ -451,9 +451,7 @@ def eval_routing(
     out.write_text(text, encoding="utf-8")
     typer.echo(text.split("## Goals")[0].strip())
     typer.echo(f"wrote {out}")
-    runs = [r for g in results for r in g.runs]
-    if any(g.goal["route"] == "compile" for g in results) and all(
-        r.verdict == "unavailable" for r in runs if r.route == "compile"
-    ):
+    compiled = [r for g in results for r in g.runs if r.route == "compile"]
+    if compiled and all(r.verdict == "unavailable" for r in compiled):
         typer.echo("warning: no model answered; is the provider reachable?", err=True)
         raise typer.Exit(1)
