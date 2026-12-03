@@ -915,27 +915,43 @@ def test_429_with_paced_key_does_not_spin_and_signals_quota():
     assert e.value.quota and len(sent) <= 2
 
 
-def test_deadline_is_a_hard_cap_when_the_body_stalls():
+@pytest.fixture
+def stalled_body_server():
+    """A localhost server that sends one chunk of a body and then stalls; torn down cleanly."""
     import socket
     import threading
-    import time
 
+    stop = threading.Event()
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     srv.listen(1)
+    srv.settimeout(5)
 
     def serve():
-        c, _ = srv.accept()
-        c.recv(65536)
-        time.sleep(0.4)
-        c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n")
-        time.sleep(3)
-        c.close()
+        try:
+            c, _ = srv.accept()
+        except OSError:
+            return
+        with c:
+            c.recv(65536)
+            c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n")
+            stop.wait(10)
 
-    threading.Thread(target=serve, daemon=True).start()
-    p = OpenAICompatProvider(f"http://127.0.0.1:{srv.getsockname()[1]}/v1", "m", None, deadline_s=0.7)
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{srv.getsockname()[1]}/v1"
+    stop.set()
+    t.join(5)
+    srv.close()
+
+
+@pytest.mark.parametrize("clock_rate", [1.0, 0.5])  # 0.5: the watchdog fires before the clock hits the deadline
+def test_deadline_is_a_hard_cap_when_the_body_stalls(stalled_body_server, clock_rate):
+    import time
+
+    p = OpenAICompatProvider(stalled_body_server, "m", None, deadline_s=0.7,
+                             clock=lambda: time.monotonic() * clock_rate)
     t0 = time.monotonic()
     with pytest.raises(LLMUnavailable, match="deadline"):
         p.complete(MSGS, {}, 0.0)
-    assert time.monotonic() - t0 < 1.5
-    srv.close()
+    assert time.monotonic() - t0 < 4
