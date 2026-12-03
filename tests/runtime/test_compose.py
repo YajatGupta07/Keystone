@@ -302,3 +302,20 @@ def test_procure_job_with_a_plan_stays_procure_even_if_the_router_would_compile(
         assert not engine._is_procure_job(job)  # no plan yet: the router decides
     finally:
         sim.close()
+
+
+def test_report_only_composition_is_a_clean_refusal_not_a_crash_or_a_hang(tmp_path):
+    bad = comp(("report", {})).model_dump_json()
+    sim, calls = make(tmp_path, responder=lambda messages: bad)
+    try:
+        sim.start_job()
+        sim.step_until()
+        state = sim.engine.state(sim.job_id)
+        assert [e.reason for e in state.escalations] == ["jobspec_invalid"] and state.refused
+        assert state.status == "blocked_on_human" and len(calls) == 2  # one repair, then refused
+        assert sim.awaiting_approvals() == []  # no plan was put to the PM
+        kinds_ = kinds(sim)
+        assert "plan_approval_requested" not in kinds_ and "intent" not in kinds_
+        assert sim.engine.next_wake_at(sim.job_id) is None
+    finally:
+        sim.close()
