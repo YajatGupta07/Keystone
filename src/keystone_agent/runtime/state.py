@@ -69,6 +69,7 @@ IntentStatus = Literal[
     "failed",
     "rejected",
     "stale",
+    "closed",  # an unfinished engine update the engine abandoned (``_close_out``): no longer open
 ]
 APPROVAL_STALE = "approval_stale"  # effect_failed error of a voided approval (R45)
 
@@ -184,6 +185,9 @@ def fold(events: list[LedgerEvent]) -> JobState:
             if refusal and not state.scope_overridden:
                 state.refused = True
         elif kind is EventKind.engine_note:
+            if "outcome" in p and "key" in p and p["key"] in state.intents:
+                if state.intents[p["key"]].status in ("recorded", "approved"):
+                    state.intents[p["key"]].status = "closed"
             if "scope_override" in p:  # a human lifted the scope refusal (R43 review)
                 state.scope_overridden = True
                 state.refused = False

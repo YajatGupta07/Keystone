@@ -3682,7 +3682,8 @@ class Engine:
     def _close_out(self, ctx: _Wake, intent: IntentRecord | None, outcome: str) -> None:
         """Mark an unfinished engine update as abandoned, so it is no reason to wake again.
 
-        Logged as ``engine_note {key, outcome}`` (fold ignores it; ``next_wake_at`` reads it).
+        Logged as ``engine_note {key, outcome}``: ``fold`` settles a recorded or approved intent
+        to ``closed`` (so it blocks nothing: policy, busy checks), ``next_wake_at`` reads it.
         """
         if (
             intent is None

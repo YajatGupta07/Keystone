@@ -84,7 +84,7 @@ class Outbox:
         fresh = existing.fresh if existing is not None else None
         if existing is not None:
             if existing.status in (
-                "confirmed", "executed", "awaiting_approval", "rejected", "stale"
+                "confirmed", "executed", "awaiting_approval", "rejected", "stale", "closed"
             ):
                 return self._passive_outcome(existing)
             # recorded / approved / failed: continue without a new intent event, and from
@@ -122,7 +122,7 @@ class Outbox:
         state = fold(self.ledger.events(job_id))
         confirmed: list[str] = []
         for key, record in state.intents.items():
-            if record.status not in ("recorded", "approved", "executed", "failed"):
+            if record.status not in ("recorded", "approved", "executed", "failed", "closed"):
                 continue
             if record.action.type not in _WORLD_EFFECT_TYPES:
                 continue

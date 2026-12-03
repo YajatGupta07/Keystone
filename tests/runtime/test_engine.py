@@ -3320,3 +3320,46 @@ def test_crash_during_engine_follow_up_sends_it_once(tmp_path, where):
     engine.wake(job, "timer")
     to_vendor = [m for m in sent_by_keystone_agent(world) if m.to_party == "V-STEADY"]
     assert len(to_vendor) == 2  # chase 1 plus exactly one follow-up
+
+
+def test_a_closed_out_intent_stops_counting_as_open(tmp_path):
+    """Audit: a chase closed out after a crash must not block later chases (POL-CADENCE-2)."""
+    sid, vendor = "S-262300-01", "V-VOLTA"
+    calls = {"n": 0}
+
+    def decide(card):
+        calls["n"] += 1
+        step = "chase-a" if calls["n"] == 1 else f"chase-b{calls['n']}"
+        return {
+            "actions": [{
+                "type": "send_email", "step_id": step, "target": {"party_id": vendor},
+                "args": {"subject": f"Late submittal {sid} ({step})",
+                         "body": f"Please send a date for {sid}.", "about": [sid]},
+                "evidence": [{"kind": "record", "id": sid}], "confidence": 0.9, "rationale": "late",
+            }],
+            "waits": [{"what": "reply", "until": "2027-02-20T09:00:00"}],
+        }
+
+    env = Env(tmp_path, planner(decide))
+
+    def boom(point):
+        if point == "after_intent:send_email":
+            raise SimulatedCrash(point)
+
+    env.outbox.crash_hook = boom
+    job = env.engine.start_job(GOAL)
+    with pytest.raises(SimulatedCrash):
+        env.engine.wake(job, "start")
+    env.outbox.crash_hook = lambda p: None
+    env.store.append("entity_patch", {"entity": "submittal", "id": sid, "patch": {"ball_in_court": "ARCH"}}, env.clock.now())
+    env.engine._fold_cache.clear()
+    env.engine.wake(job, "restart")  # the resubmit is blocked: ball is not in the vendor's court
+    assert [i.status for i in env.engine.state(job).intents.values()] == ["closed"]
+    env.store.append("entity_patch", {"entity": "submittal", "id": sid, "patch": {"ball_in_court": vendor}}, env.clock.now())
+    env.clock.advance_to(datetime(2027, 2, 15, 9, 0))
+    env.engine.wake(job, "later")
+    blocked = [
+        v for e in env.events(job, EventKind.policy_eval)
+        for v in e.payload["verdicts"] if v["verdict"] == "block"
+    ]
+    assert blocked == []
