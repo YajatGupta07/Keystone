@@ -6,7 +6,6 @@ runs/
 .pytest_cache/
 .ruff_cache/
 *.db
-# secrets: never commit keys
 .env
 .env.*
 *.key
