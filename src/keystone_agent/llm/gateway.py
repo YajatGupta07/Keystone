@@ -172,6 +172,7 @@ class OpenAICompatProvider:
         deadline_s = self.deadline_s if deadline_s is None else min(self.deadline_s, deadline_s)
         start = self.clock()
         attempt = 0
+        limited = False  # a 429/503 came back in this call
         est = len(json.dumps(body)) / 4 + _OUT_GUESS  # rough tokens this request will use
         keys = self.keys or [None]  # no key: one anonymous slot, no auth header
         n = len(keys)
@@ -194,11 +195,13 @@ class OpenAICompatProvider:
                 if not live:  # all dead: let the provider's own auth error through
                     k = self._rr % n
                     self._dead.discard(k)
-                else:  # waiting would bust the budget: a request now is sure to 429, so let the fallback run
+                elif limited:  # waiting would bust the budget: a request now is sure to 429, so let the fallback run
                     raise LLMUnavailable(
                         f"every key is rate limited for another {min(ready.values()) - now:.0f}s, past the wait budget",
                         quota=True,
                     )
+                else:  # only header pacing says so (no 429 yet): send on the soonest key
+                    k = min(live, key=ready.get)
             idx = k if k is not None else 0
             key = keys[idx]
             headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -211,6 +214,7 @@ class OpenAICompatProvider:
                 return resp
             if resp.status_code not in _RETRY_STATUS:
                 return resp
+            limited = True
             wait = min(_BACKOFF_CAP, _BACKOFF_START * 2 ** min(attempt, 6))
             hint = None
             try:
