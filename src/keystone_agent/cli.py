@@ -380,12 +380,15 @@ def bench_models(
 ) -> None:
     """Benchmark candidate models on extraction and decision cases."""
     api_key = None
+    provider_kwargs: dict[str, dict] = {}
     if profile is not None or os.environ.get(PROFILE_ENV):
         cfg = _load(config, profile)
         planner = cfg.llm.planner
         base_url = base_url or planner.base_url
         if models is None:
             models = ",".join(dict.fromkeys([planner.model, cfg.llm.extractor.model]))
+        for p in (planner, cfg.llm.extractor):  # e.g. Gemini rejects "seed"; gpt-oss takes reasoning_effort
+            provider_kwargs[p.model] = {"send_seed": p.send_seed, "reasoning_effort": p.reasoning_effort}
         if planner.api_key_env:
             api_key = read_keys(planner.api_key_env)[0]  # _load checked one is set
     base_url = base_url or DEFAULT_BASE_URL
@@ -396,7 +399,7 @@ def bench_models(
         bench.load_cases(cases)
     except (ValueError, OSError) as e:
         raise typer.BadParameter(str(e), param_hint="--cases") from e
-    rows = bench.bench_models(names, cases, base_url, api_key=api_key)
+    rows = bench.bench_models(names, cases, base_url, api_key=api_key, provider_kwargs=provider_kwargs)
     header = (
         f"{'model':<24}{'cases':>6}{'valid_json':>12}{'accuracy':>10}{'p50_ms':>10}{'unavail':>9}"
     )

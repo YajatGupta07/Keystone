@@ -162,12 +162,14 @@ def bench_models(
     base_url: str,
     provider_factory: ProviderFactory = OpenAICompatProvider,
     api_key: str | None = None,
+    provider_kwargs: dict[str, dict] | None = None,
 ) -> list[BenchRow]:
-    """Run every case against every model and return one row per model."""
+    """Run every case against every model and return one row per model. ``provider_kwargs``:
+    per-model provider settings (``send_seed``, ``reasoning_effort``) passed to the factory."""
     cases = load_cases(cases_dir)
     rows = []
     for model in models:
-        gateway = Gateway(provider_factory(base_url, model, api_key), "live", None, {})
+        gateway = Gateway(provider_factory(base_url, model, api_key, **(provider_kwargs or {}).get(model, {})), "live", None, {})
         valid, unavailable = 0, 0
         scores: dict[str, float] = {}
         latencies: list[float] = []

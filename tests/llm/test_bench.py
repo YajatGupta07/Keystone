@@ -208,3 +208,14 @@ def test_api_key_reaches_the_provider_factory(tmp_path):
 
     bench_models(["m"], write_cases(tmp_path), "u", make, api_key="k1")
     assert seen == ["k1"]
+
+
+def test_provider_settings_reach_the_factory(tmp_path):
+    seen = []
+
+    def make(base_url, model, api_key, **kw):
+        seen.append((model, kw))
+        return FakeProvider(lambda m: "x", model=model)
+
+    bench_models(["g", "h"], write_cases(tmp_path), "u", make, provider_kwargs={"g": {"send_seed": False}})
+    assert seen == [("g", {"send_seed": False}), ("h", {})]
