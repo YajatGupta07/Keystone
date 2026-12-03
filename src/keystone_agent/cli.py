@@ -8,6 +8,9 @@
     keystone serve-world                               # the read-only "alpha-world" MCP server
     keystone serve-specialists                         # the read-only "specialists" MCP server
     keystone run C2-procure-switchgear --specialists mcp  # the conductor reaches them over MCP
+    keystone gen-world --seed 7 --out runs/gen7        # a fresh synthetic world + 3 graded scenarios
+    keystone run runs/gen7/GEN7-late.yaml --mode live  # run takes a scenario file path too
+    keystone eval-generated --seeds 1-20 --fake        # pass rate per family, no network
     keystone bench-models --models qwen3:14b,qwen3:8b  # which local model to use
     keystone eval-routing --profile groq --k 2         # routing + compile eval -> docs/routing-eval.md
 
@@ -219,6 +222,91 @@ def run(
         typer.echo(line)
     ok = not result.checkpoints.failed and result.invariants.ok
     raise typer.Exit(0 if ok else 1)
+
+
+@app.command("gen-world")
+def gen_world(
+    seed: Annotated[int, typer.Option(help="Generator seed; the same seed gives the same world.")],
+    out: Annotated[Path, typer.Option(help="Directory for the seed json and scenario yamls.")],
+    size: Annotated[str, typer.Option(help="small or medium.")] = "small",
+) -> None:
+    """Write a generated synthetic world and its late-submittal, PO-ack and procurement scenarios."""
+    from keystone_agent.harness.generate import write_world
+
+    try:
+        paths = write_world(seed, out, size, REPO_ROOT)
+    except ValueError as e:
+        raise typer.BadParameter(str(e), param_hint="--size") from e
+    for path in paths:
+        typer.echo(str(path))
+
+
+def _seed_list(spec: str) -> list[int]:
+    """``1-20``, ``5`` or ``1,4,9`` (ranges may mix with commas)."""
+    out: list[int] = []
+    for part in spec.split(","):
+        lo, _, hi = part.strip().partition("-")
+        out += range(int(lo), int(hi or lo) + 1)
+    return out
+
+
+@app.command("eval-generated")
+def eval_generated(
+    seeds: Annotated[str, typer.Option(help="Seeds: 1-20, 5 or 1,4,9.")] = "1-20",
+    size: Annotated[str, typer.Option(help="small or medium.")] = "small",
+    mode: ModeOpt = "live",
+    config: ConfigOpt = None,
+    profile: ProfileOpt = None,
+    fake: Annotated[
+        bool, typer.Option(help="TEST-ONLY scripted policy instead of a model (no network, no key).")
+    ] = False,
+) -> None:
+    """Run every generated scenario of the given seeds and print the pass rate per family."""
+    import tempfile
+
+    from keystone_agent.harness.generate import write_world
+    from keystone_agent.llm.gateway import FakeProvider, Gateway
+
+    try:
+        seed_ids = _seed_list(seeds)
+    except ValueError as e:
+        raise typer.BadParameter(str(e), param_hint="--seeds") from e
+    cfg = None if fake else _load(config, profile, mode)
+    rate: dict[str, list[int]] = {}
+    problems: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for seed in seed_ids:
+            try:
+                paths = write_world(seed, Path(tmp) / f"s{seed}", size)
+            except ValueError as e:
+                raise typer.BadParameter(str(e), param_hint="--size") from e
+            for path in paths:
+                scenario = find_scenario(REPO_ROOT, str(path))
+                family = scenario.id.rsplit("-", 1)[1]
+                passed, total = rate.setdefault(family, [0, 0])
+                rate[family][1] = total + 1
+                if fake:
+                    from keystone_agent.testing.fake_policy import a3_fake_responder
+
+                    planner = extractor = Gateway(FakeProvider(a3_fake_responder), mode="live", cassette=None, pricing={})
+                else:
+                    planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
+                try:
+                    result = run_scenario(scenario, workdir=Path(tmp) / f"r-{scenario.id}", planner=planner,
+                                          extractor=extractor, repo_root=REPO_ROOT)
+                except (ReplayMiss, LLMUnavailable, CassetteCorrupt) as e:
+                    problems.append(f"{scenario.id}: no model answer ({type(e).__name__})")
+                    continue
+                if result.checkpoints.failed or not result.invariants.ok:
+                    problems.append(f"{scenario.id}: " + "; ".join(
+                        [*result.checkpoints.failed, *map(str, result.invariants.violations)]))
+                else:
+                    rate[family][0] += 1
+    for family, (passed, total) in sorted(rate.items()):
+        typer.echo(f"{family:<8}{passed}/{total}  ({passed / total:.0%})")
+    for line in problems:
+        typer.echo(f"  FAIL {line}")
+    raise typer.Exit(0 if not problems else 1)
 
 
 @app.command()

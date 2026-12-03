@@ -48,6 +48,8 @@ Mode = Literal["live", "record", "replay"]
 def find_scenario(repo_root: Path, ident: str) -> Scenario:
     """The scenario under ``<repo_root>/scenarios`` whose id (``A3``) or file name stem
     (``A3-late-submittals``) is ``ident``. Raises ``ValueError`` naming the known ids."""
+    if ident.endswith((".yaml", ".yml")) and Path(ident).is_file():  # a generated scenario file
+        return load_scenario(Path(ident))
     scenarios = {}
     for path in sorted((Path(repo_root) / "scenarios").glob("*.yaml")):
         scenario = load_scenario(path)
