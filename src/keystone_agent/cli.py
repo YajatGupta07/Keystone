@@ -346,7 +346,8 @@ def serve_world(
     config: ConfigOpt = None,
 ) -> None:
     """Serve the "alpha-world" MCP server: the simulated project's read tools."""
-    host = _host(config, "live")
+    # no model is called here, so skip the live key check (mode "replay" in _load)
+    host = Host(_load(config, None, "replay"), REPO_ROOT / "runs" / "serve", "live", repo_root=REPO_ROOT)
     try:
         host.load_scenario(find_scenario(REPO_ROOT, scenario).id)
     except ValueError as e:
