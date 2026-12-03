@@ -48,9 +48,23 @@ class Config(BaseModel):
     llm: LLMConfig
     pricing: dict[str, Price] = Field(default_factory=dict)
     paths: PathsConfig = Field(default_factory=PathsConfig)
+    profile: str | None = None  # the named profile this config was loaded with, if any
+
+    def cassette_path(self, scenario_id: str) -> Path:
+        """``<cassette_dir>/<scenario>/calls.jsonl`` for the groq family (and no profile), so the
+        committed cassettes load unchanged; any other profile records under ``<scenario>/<profile>/``."""
+        sub = Path(scenario_id)
+        if self.profile not in (None, "groq", "groq+gemini"):
+            sub = sub / self.profile
+        return Path(self.paths.cassette_dir) / sub / "calls.jsonl"
 
 
 PROFILE_ENV = "KEYSTONE_PROFILE"
+
+
+def active_profile(profile: str | None = None) -> str:
+    """The profile name for hints: the given one, else $KEYSTONE_PROFILE, else groq."""
+    return profile or os.environ.get(PROFILE_ENV) or "groq"
 
 # Named model profiles. ``load_config(profile=...)`` (or KEYSTONE_PROFILE) replaces the
 # planner and extractor providers; everything else in keystone.toml stays.
@@ -112,4 +126,5 @@ def load_config(path: Path | None = None, profile: str | None = None) -> Config:
         if profile not in PROFILES:
             raise ValueError(f"unknown profile {profile!r}; known: {', '.join(PROFILES)}")
         data["llm"] = PROFILES[profile]
+        data["profile"] = profile
     return Config.model_validate(data)

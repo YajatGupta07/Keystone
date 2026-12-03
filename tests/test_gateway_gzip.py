@@ -18,7 +18,7 @@ def test_gzip_encoded_bodies_decode_once_for_200_and_429():
             st["n"] += 1
             return httpx.Response(
                 429, headers={"content-encoding": "gzip", "retry-after": "1"},
-                content=gz({"error": {"message": "tokens per day (TPD) limit"}}),
+                content=gz({"error": {"message": "tokens per minute (TPM) limit"}}),
             )
         return httpx.Response(200, headers={"content-encoding": "gzip"}, content=gz(ok))
 

@@ -89,3 +89,23 @@ def test_default_profile_is_local_ollama(monkeypatch):
 def test_provider_config_rejects_bad_retry_and_deadline_values(field, bad):
     with pytest.raises(ValidationError, match=field):
         ProviderConfig(kind="openai_compat", base_url="http://x.test", model="m", **{field: bad})
+
+
+def test_cassette_path_keeps_groq_layout_and_splits_other_profiles():
+    from pathlib import Path
+
+    from keystone_agent.config import load_config
+
+    p = {n: load_config(profile=n).cassette_path("A3") for n in ("groq", "groq+gemini", "gemini")}
+    assert p["groq"] == p["groq+gemini"] == Path("cassettes/A3/calls.jsonl")
+    assert p["gemini"] == Path("cassettes/A3/gemini/calls.jsonl")
+    assert load_config().cassette_path("A3") == Path("cassettes/A3/calls.jsonl")
+
+
+def test_active_profile_prefers_arg_then_env_then_groq(monkeypatch):
+    from keystone_agent.config import active_profile
+
+    monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
+    assert active_profile() == "groq" and active_profile("x") == "x"
+    monkeypatch.setenv("KEYSTONE_PROFILE", "gemini")
+    assert active_profile() == "gemini"

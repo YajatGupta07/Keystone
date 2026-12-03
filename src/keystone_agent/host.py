@@ -68,10 +68,8 @@ def build_gateways(
     """
     cassette = None
     if mode != "live":
-        cassette_dir = Path(config.paths.cassette_dir)
-        if not cassette_dir.is_absolute():
-            cassette_dir = Path(repo_root) / cassette_dir
-        cassette = Cassette(cassette_dir / scenario_id / "calls.jsonl")
+        path = config.cassette_path(scenario_id)
+        cassette = Cassette(path if path.is_absolute() else Path(repo_root) / path)
 
     def gateway(cfg: ProviderConfig) -> Gateway:
         responder = None

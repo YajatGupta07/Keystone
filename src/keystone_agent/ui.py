@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
 from urllib.parse import urlsplit
 
+from keystone_agent.config import active_profile
 from keystone_agent.harness.scenario import load_scenario
 from keystone_agent.host import Host
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss
@@ -48,7 +49,7 @@ MAIN_JOBS = {  # id -> (title, one line)
                                 "The cheapest bid does not meet the spec: watch it say so."),
 }
 _REJECTED = "You rejected it. The agent stopped here and recorded your reason."
-_NOT_RECORDED = ("This step was not recorded. Restart the app with --mode live and a model profile (--profile NAME).")
+_NOT_RECORDED = "This step was not recorded. Restart the app with --mode live --profile {profile}."
 _MONEY = re.compile(r"\$[\d,]+(?:\.\d{2})?")
 
 
@@ -107,7 +108,7 @@ class UiApp:
             for sid, path in self.host._scenarios().items():
                 sc = load_scenario(path)
                 title, blurb = MAIN_JOBS.get(sid, (sid, "Not part of the main demo."))
-                cassette = self.host.repo_root / self.host.config.paths.cassette_dir / sid / "calls.jsonl"
+                cassette = self.host.repo_root / self.host.config.cassette_path(sid)
                 self._cache[sid] = {
                     "id": sid, "title": title, "blurb": blurb, "goal": " ".join(sc.job.split()),
                     "main": sid in MAIN_JOBS,
@@ -128,7 +129,7 @@ class UiApp:
         if sid not in self._catalog():
             raise UiError("I do not know that job.")
         if not self._catalog()[sid]["available"]:
-            raise UiError("This job was never recorded. Restart the app with --mode live and a model profile (--profile NAME).")
+            raise UiError(f"This job was never recorded. Restart the app with --mode live --profile {active_profile()}.")
         self.scenario_id, self.started = "", False  # half a load must not leave a half state
         self.host.load_scenario(sid, auto_approve=False)
         self.scenario_id, self.started = sid, False
@@ -221,7 +222,7 @@ class UiApp:
             if self.rejected:  # a rejection is a path no recording holds: end it kindly
                 self.halted, self.notice = True, _REJECTED
                 return
-            raise UiError(_NOT_RECORDED) from None
+            raise UiError(_NOT_RECORDED.format(profile=active_profile())) from None
         except LLMUnavailable:
             raise UiError("The model could not be reached. Check the key and the network, "
                           "then press the button again.") from None

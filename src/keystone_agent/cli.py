@@ -43,7 +43,7 @@ from typing import Annotated
 import typer
 from mcp.server import MCPServer
 
-from keystone_agent.config import PROFILE_ENV, PROFILES, Config, load_config
+from keystone_agent.config import PROFILE_ENV, PROFILES, Config, active_profile, load_config
 from keystone_agent.harness.runner import RunResult, run_scenario
 from keystone_agent.harness.simulation import REPO_ROOT, CrashHook
 from keystone_agent.host import Host, Mode, build_gateways, find_scenario
@@ -197,7 +197,7 @@ def run(
     except ReplayMiss as e:  # R67 F2b: not a missing key
         typer.echo(
             f"cassette missing or out of date for {scenario.id}: "
-            f"re-record with --mode record --profile {profile or 'groq'}",
+            f"re-record with --mode record --profile {active_profile(profile)}",
             err=True,
         )
         typer.echo(str(e), err=True)
@@ -238,7 +238,7 @@ def story(
     try:
         page = render_story(scenario.id, load_run(run_dir))
     except RunMissing as e:
-        typer.echo(f"{e}; {HINT.format(scenario=scenario_id)}", err=True)
+        typer.echo(f"{e}; {HINT.format(scenario=scenario_id, profile=active_profile())}", err=True)
         raise typer.Exit(2) from None
     path = out if out is not None else run_dir / "story.html"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -302,12 +302,14 @@ def ui(
     port: Annotated[int, typer.Option(help="Port (bound to 127.0.0.1 only).")] = 8765,
     mode: ModeOpt = "replay",
     config: ConfigOpt = None,
-    profile: ProfileOpt = "groq",
+    profile: ProfileOpt = None,
     no_open: Annotated[bool, typer.Option("--no-open", help="Do not open the browser.")] = False,
     specialists: SpecialistsOpt = "inproc",
 ) -> None:
     """The live demo page: pick a job, step the agent, approve or reject every external action."""
     from keystone_agent.ui import UiApp, make_server
+    profile = active_profile(profile)  # default groq; KEYSTONE_PROFILE or --profile picks another
+    os.environ[PROFILE_ENV] = profile  # so the page hints name the profile in use
 
     sp = _specialists(specialists)
     host = Host(
