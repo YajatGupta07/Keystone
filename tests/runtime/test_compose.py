@@ -54,6 +54,7 @@ def test_valid_composition_has_no_error_and_no_matched_items(store):
     ([("compare_bids", PKG)], "last step must be report"),
     ([("report", {}), ("compare_bids", PKG)], "last step must be report"),
     ([], "at least one step"),
+    ([("report", {})], "at least one record"),
 ])
 def test_invalid_compositions(store, steps, needle):
     error, matched = validate_spec(comp(*steps), store)

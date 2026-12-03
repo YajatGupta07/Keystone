@@ -432,6 +432,8 @@ def validate_composition(
             return f"step {n}: selector {step.slots!r} matches no item", []
         if name in _STEP_KIND:
             matched += [i for i in ids if i not in matched]
+    if all(s.specialist == "report" for s in steps):
+        return "a composition must read or chase at least one record besides report", []
     if [s.specialist for s in steps].count("report") != 1 or steps[-1].specialist != "report":
         return "the last step must be report, and report may only be the last step", []
     return None, matched
