@@ -37,7 +37,7 @@ class Scripted:
         self.calls: list[list[dict]] = []
         self.tokens = tokens
 
-    def complete(self, messages, schema, temperature):
+    def complete(self, messages, schema, temperature, deadline_s=None):
         self.calls.append(messages)
         return RawCompletion(self.texts.pop(0), *self.tokens)
 
@@ -850,3 +850,38 @@ def test_paced_key_and_cooling_key_waits_for_the_earlier_one_not_the_doomed_one(
     p._cool[1] = 105.0  # k1 frees at t=105
     p.complete(MSGS, {}, 0.0)
     assert used == ["Bearer k1"] and sleeps == [5.0]
+
+
+def test_exhausted_503_falls_back_but_connection_error_and_400_do_not():
+    def prov(handler):
+        t = [0.0]
+        return OpenAICompatProvider(
+            "http://x", "m", "k", transport=httpx.MockTransport(handler), max_retry_attempts=1,
+            sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],
+        )
+
+    def boom(req):
+        raise httpx.ConnectError("down")
+
+    fb = _fb()
+    out, rec = Gateway(prov(lambda r: httpx.Response(503)), "live", None, {}, fallback=fb).complete_json("r", MSGS, Out)
+    assert out.n == 2 and rec.model == "backup"  # overload falls back on purpose
+    for handler in (boom, lambda r: httpx.Response(400)):
+        fb = _fb()
+        with pytest.raises(LLMUnavailable):
+            Gateway(prov(handler), "live", None, {}, fallback=fb).complete_json("r", MSGS, Out)
+        assert fb.calls == []
+
+
+def test_repairs_stay_on_the_fallback_once_it_answered():
+    fb = Scripted("bad", '{"n": 3}')
+    fb.name, fb.model = "q", "backup"
+    primary_calls = []
+
+    class Busy(Quota):
+        def complete(self, messages, schema, temperature, deadline_s=None):
+            primary_calls.append(1)
+            raise LLMUnavailable("rate limited: HTTP 429", quota=True)
+
+    out, rec = Gateway(Busy(), "live", None, {}, fallback=fb).complete_json("r", MSGS, Out)
+    assert out.n == 3 and rec.repairs == 1 and len(fb.calls) == 2 and primary_calls == [1]

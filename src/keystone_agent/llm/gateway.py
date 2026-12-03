@@ -55,12 +55,15 @@ def _duration_s(text: str) -> float:
 
 class LLMUnavailable(Exception):
     """The provider could not be reached or returned an error. ``retry_after_s``: the
-    provider's own hint for when to retry, when it gave one."""
+    provider's own hint for when to retry, when it gave one. ``quota``: provider busy (quota
+    or overload), the one case the gateway retries on its fallback."""
 
     def __init__(self, *args: object, retry_after_s: float | None = None, quota: bool = False) -> None:
         super().__init__(*args)
         self.retry_after_s = retry_after_s
-        self.quota = quota  # rate/daily limit: worth trying a fallback provider
+        # provider busy: rate/daily quota, or overload (HTTP 503 still returned after the retries).
+        # Worth trying a fallback provider; connection errors and 4xx/5xx other than these are not.
+        self.quota = quota
 
 
 class ReplayMiss(LLMUnavailable):
@@ -503,10 +506,13 @@ class Gateway:
         self.fallback = fallback  # tried once for a call the primary refuses on quota
 
     def _attempt(
-        self, messages: list[dict], schema: dict, deadline_at: float | None = None
+        self, messages: list[dict], schema: dict, deadline_at: float | None = None, sticky: bool = False
     ) -> tuple[RawCompletion, float, bool, float | None, LLMProvider]:
         """One provider round, on the fallback if the primary hit its quota (replay: if only the
-        fallback's recording has it). Returns (completion, latency_ms, cassette_hit, cost_usd, provider)."""
+        fallback's recording has it). ``sticky``: go straight to the fallback (it already answered
+        this call). Returns (completion, latency_ms, cassette_hit, cost_usd, provider)."""
+        if sticky and self.fallback is not None:
+            return self._run(self.fallback, messages, schema, deadline_at)
         try:
             return self._run(self.provider, messages, schema, deadline_at)
         except ReplayMiss:
@@ -574,9 +580,11 @@ class Gateway:
         last_text, errors = "", ""
         d = getattr(self.provider, "deadline_s", None)
         deadline_at = None if d is None else time.monotonic() + d
+        on_fallback = False  # once the fallback answered, repairs stay there (the primary may be in backoff)
         for _ in range(max_repairs + 1):
             try:
-                rc, latency, hit, cost, used = self._attempt(convo, schema, deadline_at)
+                rc, latency, hit, cost, used = self._attempt(convo, schema, deadline_at, on_fallback)
+                on_fallback = used is self.fallback and self.fallback is not None
             except LLMUnavailable as e:
                 if completions and deadline_at is not None and time.monotonic() >= deadline_at:
                     # slow, invalid output: the model answered, so it is invalid, not unavailable
