@@ -186,8 +186,9 @@ def fold(events: list[LedgerEvent]) -> JobState:
                 state.refused = True
         elif kind is EventKind.engine_note:
             if "outcome" in p and "key" in p and p["key"] in state.intents:
-                if state.intents[p["key"]].status in ("recorded", "approved"):
-                    state.intents[p["key"]].status = "closed"
+                rec = state.intents[p["key"]]
+                if rec.status in ("recorded", "approved"):
+                    rec.status = "closed"
             if "scope_override" in p:  # a human lifted the scope refusal (R43 review)
                 state.scope_overridden = True
                 state.refused = False
