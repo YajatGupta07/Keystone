@@ -387,16 +387,22 @@ def make_server(app: UiApp, port: int = 8765) -> ThreadingHTTPServer:
                 size = -1
             raw = self.rfile.read(size) if 0 < size <= MAX_BODY else b""  # read it all, so a
             # refusal below never resets the connection under a client that is still sending
+            oversize = size < 0 or size > MAX_BODY  # the unread body can RST the reply: linger on any refusal
+
+            def refuse(code: int, message: str) -> None:
+                self._json(code, {"error": message})
+                if oversize:
+                    self._linger()
+
             if not self._local():
-                return self._json(400, {"error": "Bad host."})
+                return refuse(400, "Bad host.")
             method = app.ROUTES_POST.get(urlsplit(self.path).path)
             if method is None:
-                return self._json(404, {"error": "Not found."})
+                return refuse(404, "Not found.")
             if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
-                return self._json(400, {"error": "JSON only."})
-            if size < 0 or size > MAX_BODY:
-                self._json(400, {"error": "That request is too large."})
-                return self._linger()
+                return refuse(400, "JSON only.")
+            if oversize:
+                return refuse(400, "That request is too large.")
             try:
                 body = json.loads(raw or b"{}")
             except ValueError:

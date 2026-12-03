@@ -268,3 +268,13 @@ def test_oversize_body_refusal_survives_unread_body(ui):
     for _ in range(300):
         code, out = ui.post("/api/load", None, raw=b"x" * 100, headers={"Content-Length": "70000"})
         assert code == 400 and "too large" in out["error"]
+
+
+def test_oversize_body_with_a_wrong_content_type_or_route_still_answers(ui):
+    for path, hdrs, msg in (
+        ("/api/load", {"Content-Length": "70000", "Content-Type": "text/plain"}, "JSON only"),
+        ("/api/nope", {"Content-Length": "70000"}, "Not found"),
+    ):
+        for _ in range(100):
+            code, out = ui.post(path, None, raw=b"x" * 100, headers=hdrs)
+            assert code in (400, 404) and msg in out["error"]
