@@ -285,7 +285,7 @@ class OpenAICompatProvider:
             timeout=httpx.Timeout(max(timeout, 0.001)),
         ) as r:
             # watchdog: a read that stalls mid-body would outlast the deadline, so close the response at it
-            dog = threading.Timer(max(deadline_at - self.clock(), 0.0), r.close)
+            dog = threading.Timer(min(max(deadline_at - self.clock(), 0.0), 86400.0), r.close)
             dog.daemon = True
             dog.start()
             chunks = []
