@@ -207,7 +207,10 @@ class OpenAICompatProvider:
             wait = min(_BACKOFF_CAP, _BACKOFF_START * 2 ** min(attempt, 6))
             hint = None
             try:
-                hinted = float(resp.headers["retry-after"]) if "retry-after" in resp.headers else _body_retry_delay(resp)
+                try:
+                    hinted = float(resp.headers["retry-after"])
+                except (KeyError, ValueError):  # absent, or an HTTP-date: try the body's retryDelay
+                    hinted = _body_retry_delay(resp)
                 if math.isfinite(hinted) and hinted >= 0:
                     wait = max(hinted, _MIN_WAIT)
                     hint = hinted
@@ -219,6 +222,14 @@ class OpenAICompatProvider:
                 i not in self._dead and self._cool.get(i, 0.0) <= now for i in range(n)
             ):
                 continue  # another key is free: no sleep, no retry counted
+            kind = _limit_kind(resp)
+            if "per day" in kind:  # waiting cannot help within this run: fail now (the fallback takes over)
+                raise LLMUnavailable(
+                    f"rate limited: HTTP {resp.status_code}{kind}; daily limit"
+                    + (f", retry-after {hint:g}s" if hint is not None else ""),
+                    retry_after_s=hint,
+                    quota=True,
+                )
             live = [i for i in range(n) if i not in self._dead] or [idx]
             soonest = min(live, key=lambda i: self._cool.get(i, 0.0))
             wait = max(self._cool.get(soonest, 0.0) - now, _MIN_WAIT)

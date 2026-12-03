@@ -616,7 +616,7 @@ def test_all_keys_on_a_daily_limit_fail_fast_and_name_the_limit():
     p, sleeps, seen = _rotating(
         lambda k, n: httpx.Response(429, headers={"retry-after": "432"}, json=body), ["k_a", "k_b", "k_c"]
     )
-    with pytest.raises(LLMUnavailable, match=r"\(tokens per day\).*exceeds the 300s wait budget"):
+    with pytest.raises(LLMUnavailable, match=r"\(tokens per day\); daily limit, retry-after 432s"):
         p.complete(MSGS, {}, 0.0)
     assert seen == ["k_a", "k_b", "k_c"] and not sleeps  # every key tried once, no pointless wait
 
@@ -652,7 +652,7 @@ def _gemini_429(delay="37s", quota="GenerateRequestsPerDayPerProjectPerModel-Fre
 
 def test_gemini_429_body_retry_delay_is_waited_out():
     sleeps: list[float] = []
-    p, calls = _retrying([_gemini_429(), OK], sleeps)
+    p, calls = _retrying([_gemini_429(quota="GenerateRequestsPerMinutePerProjectPerModel-FreeTier"), OK], sleeps)
     assert p.complete(MSGS, {}, 0.0).text == "{}"
     assert sleeps == [37.0] and len(calls) == 2
 
@@ -795,3 +795,20 @@ def test_profile_and_missing_fallback_key(monkeypatch, capsys):
     assert capsys.readouterr().err.count("GEMINI_API_KEY is not set") == 1  # said once
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     assert make_fallback(cfg.llm.planner).model == cfg.llm.planner.fallback.model
+
+
+def test_daily_limit_with_a_short_retry_delay_fails_at_once_not_after_retries():
+    body = {"error": {"message": "Rate limit reached on tokens per day (TPD). Try again in 5s"}}
+    sleeps: list[float] = []
+    p, calls = _retrying([httpx.Response(429, headers={"retry-after": "5"}, json=body)], sleeps)
+    with pytest.raises(LLMUnavailable, match="daily limit") as ei:
+        p.complete(MSGS, {}, 0.0)
+    assert ei.value.quota and sleeps == [] and len(calls) == 1
+
+
+def test_http_date_retry_after_falls_back_to_the_body_retry_delay():
+    body = [{"error": {"details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "7s"}]}}]
+    sleeps: list[float] = []
+    p, _ = _retrying([httpx.Response(429, headers={"retry-after": "Wed, 21 Oct 2027 07:28:00 GMT"}, json=body), OK], sleeps)
+    p.complete(MSGS, {}, 0.0)
+    assert sleeps == [7.0]
