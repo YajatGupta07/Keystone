@@ -464,6 +464,8 @@ def compile_job(
             spec, record = gateway.complete_json("planner", messages, JobSpec)
         except LLMOutputInvalid as exc:
             out.error = f"model output invalid: {exc.errors}"
+            if exc.record is not None:
+                _log(out, exc.record)
             break
         _log(out, record)
         out.spec = spec

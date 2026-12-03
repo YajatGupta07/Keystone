@@ -74,10 +74,11 @@ class ReplayMiss(LLMUnavailable):
 class LLMOutputInvalid(Exception):
     """The model never produced schema-valid output within the repair budget."""
 
-    def __init__(self, last_text: str, errors: str):
+    def __init__(self, last_text: str, errors: str, record: "CallRecord | None" = None):
         super().__init__(f"LLM output invalid after repairs: {errors}")
         self.last_text = last_text
         self.errors = errors
+        self.record = record  # the calls and tokens spent, so callers still count them
 
 
 class LLMProvider(Protocol):
@@ -601,6 +602,21 @@ class Gateway:
         last_text, errors = "", ""
         d = getattr(self.provider, "deadline_s", None)
         deadline_at = None if d is None else time.monotonic() + d
+
+        def make_record(used: LLMProvider) -> CallRecord:
+            return CallRecord(
+                role=role,
+                provider=used.name,
+                model=used.model,
+                input_tokens=_sum([c.input_tokens for c in completions]),
+                output_tokens=_sum([c.output_tokens for c in completions]),
+                latency_ms=sum(latencies),
+                cost_usd=None if any(c is None for c in costs) else sum(costs),  # type: ignore[arg-type]
+                cassette_hit=all(hits),
+                repairs=len(completions) - 1,
+                provider_errors=[c.provider_error for c in completions if c.provider_error],
+            )
+
         on_fallback = False  # once the fallback answered, repairs stay there (the primary may be in backoff)
         for _ in range(max_repairs + 1):
             try:
@@ -609,7 +625,7 @@ class Gateway:
             except LLMUnavailable as e:
                 if completions and deadline_at is not None and time.monotonic() >= deadline_at:
                     # slow, invalid output: the model answered, so it is invalid, not unavailable
-                    raise LLMOutputInvalid(last_text, errors) from e
+                    raise LLMOutputInvalid(last_text, errors, make_record(self.provider)) from e
                 raise
             completions.append(rc)
             latencies.append(latency)
@@ -624,18 +640,7 @@ class Gateway:
                 )
                 _debug_log(rc, errors)
             else:
-                record = CallRecord(
-                    role=role,
-                    provider=used.name,
-                    model=used.model,
-                    input_tokens=_sum([c.input_tokens for c in completions]),
-                    output_tokens=_sum([c.output_tokens for c in completions]),
-                    latency_ms=sum(latencies),
-                    cost_usd=None if any(c is None for c in costs) else sum(costs),  # type: ignore[arg-type]
-                    cassette_hit=all(hits),
-                    repairs=len(completions) - 1,
-                    provider_errors=[c.provider_error for c in completions if c.provider_error],
-                )
+                record = make_record(used)
                 return parsed, record
             convo = convo + [
                 {"role": "assistant", "content": rc.text},
@@ -645,4 +650,4 @@ class Gateway:
                     "Return only JSON matching the schema.",
                 },
             ]
-        raise LLMOutputInvalid(last_text, errors)
+        raise LLMOutputInvalid(last_text, errors, make_record(self.fallback if on_fallback and self.fallback else self.provider))
