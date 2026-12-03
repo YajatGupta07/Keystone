@@ -313,3 +313,20 @@ def test_second_order_send_for_a_package_is_reported(env):
         deliver(store, f"M-000{n + 1}", subject=f"s{n}", body=f"b{n}", key=f"k{n}")
     violations = check_invariants(ledger, store).violations
     assert [v for v in violations if v.startswith("duplicate_order")] == ["duplicate_order:PKG-A"]
+
+
+def test_cpm_risk_ref_must_name_a_real_submittal_and_activity_quotes_are_checked(env):
+    ledger, store = env
+    report(
+        ledger,
+        [
+            {"kind": "computation", "id": "cpm-risk:S-262300-01"},
+            {"kind": "computation", "id": "cpm-risk:S-NOPE"},
+            {"kind": "activity", "id": "A100", "quote": "Hall 2 slab and cure"},
+            {"kind": "activity", "id": "A100", "quote": "Hall 9 roof"},
+        ],
+    )
+    assert check_invariants(ledger, store).violations == [
+        "unresolved_report_ref:computation:cpm-risk:S-NOPE",
+        "unverified_quote:activity:A100",
+    ]

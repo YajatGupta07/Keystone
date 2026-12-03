@@ -170,7 +170,7 @@ def _unresolved_report_refs(events: list[LedgerEvent], world: WorldStore) -> lis
         if kind == "activity":
             return world.get("activity", id_) is not None
         if kind == "computation":
-            return id_.startswith("cpm-risk:")
+            return id_.startswith("cpm-risk:") and world.get("submittal", id_[len("cpm-risk:"):]) is not None
         if kind == "human":
             return (job_id, id_) in humans
         return False  # document, or anything unknown
@@ -193,6 +193,9 @@ def _report_evidence_quality(events: list[LedgerEvent], world: WorldStore) -> li
         if kind == "message":
             m = world.get("message", id_)
             return None if m is None else normalize_text(m["body"])
+        if kind == "activity":
+            a = world.get("activity", id_)
+            return None if a is None else normalize_text(f"{id_} {a.get('name', '')}")
         for entity in sorted(ENTITIES):
             data = world.get(entity, id_)
             if data is not None:  # a quote may match the record at report time (history)
@@ -226,7 +229,7 @@ def _report_evidence_quality(events: list[LedgerEvent], world: WorldStore) -> li
                 out.append(f"report_line_without_evidence:{e.seq}:{index}")
             for ref in evidence:
                 quote = normalize_text(ref.get("quote") or "")
-                if not quote or ref["kind"] not in ("message", "record"):
+                if not quote or ref["kind"] not in ("message", "record", "activity"):
                     continue
                 text = target_text(ref["kind"], ref["id"])
                 cut = quote.rstrip("…").rstrip()
