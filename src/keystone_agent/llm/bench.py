@@ -165,11 +165,13 @@ def bench_models(
     provider_kwargs: dict[str, dict] | None = None,
 ) -> list[BenchRow]:
     """Run every case against every model and return one row per model. ``provider_kwargs``:
-    per-model provider settings (``send_seed``, ``reasoning_effort``) passed to the factory."""
+    per-model provider settings (``base_url``, ``api_key``, ``send_seed``, ``reasoning_effort``) passed to the factory."""
     cases = load_cases(cases_dir)
     rows = []
     for model in models:
-        gateway = Gateway(provider_factory(base_url, model, api_key, **(provider_kwargs or {}).get(model, {})), "live", None, {})
+        kw = dict((provider_kwargs or {}).get(model, {}))  # base_url / api_key here override the shared ones
+        url, key = kw.pop("base_url", base_url), kw.pop("api_key", api_key)
+        gateway = Gateway(provider_factory(url, model, key, **kw), "live", None, {})
         valid, unavailable = 0, 0
         scores: dict[str, float] = {}
         latencies: list[float] = []

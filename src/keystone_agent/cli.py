@@ -384,14 +384,19 @@ def bench_models(
     """Benchmark candidate models on extraction and decision cases."""
     api_key = None
     provider_kwargs: dict[str, dict] = {}
-    if profile is not None or os.environ.get(PROFILE_ENV):
+    if profile is not None or config is not None or os.environ.get(PROFILE_ENV):
         cfg = _load(config, profile)
         planner = cfg.llm.planner
         base_url = base_url or planner.base_url
         if models is None:
             models = ",".join(dict.fromkeys([planner.model, cfg.llm.extractor.model]))
-        for p in (planner, cfg.llm.extractor):  # e.g. Gemini rejects "seed"; gpt-oss takes reasoning_effort
-            provider_kwargs[p.model] = {"send_seed": p.send_seed, "reasoning_effort": p.reasoning_effort}
+        for p in (planner, cfg.llm.extractor):  # each model keeps its own endpoint, key and settings
+            provider_kwargs[p.model] = {
+                "base_url": p.base_url,
+                "api_key": read_keys(p.api_key_env) if p.api_key_env else None,
+                "send_seed": p.send_seed,
+                "reasoning_effort": p.reasoning_effort,
+            }
         if planner.api_key_env:
             api_key = read_keys(planner.api_key_env)[0]  # _load checked one is set
     base_url = base_url or DEFAULT_BASE_URL

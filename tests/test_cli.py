@@ -396,3 +396,30 @@ def test_cli_demo_defaults_to_the_groq_cassette(monkeypatch):
     monkeypatch.setattr(cli, "run", lambda *a, **k: seen.update(k))
     runner.invoke(app, ["demo"])
     assert seen["profile"] == "groq" and seen["mode"] == "replay"
+
+
+def test_bench_models_mix_uses_each_models_own_endpoint_and_key(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_bench(models, cases_dir, base_url, **kw):
+        seen.update(kw["provider_kwargs"])
+        return []
+
+    monkeypatch.setattr(cli.bench, "bench_models", fake_bench)
+    monkeypatch.setenv("GROQ_API_KEY", "gq")
+    monkeypatch.setenv("GEMINI_API_KEY", "gm")
+    runner.invoke(app, ["bench-models", "--profile", "mix", "--out-dir", str(tmp_path)])
+    cfg = load_config(None, "mix")
+    ext = seen[cfg.llm.extractor.model]
+    assert ext["base_url"] == cfg.llm.extractor.base_url != cfg.llm.planner.base_url
+    assert ext["api_key"] == ["gm"] and seen[cfg.llm.planner.model]["api_key"] == ["gq"]
+
+
+def test_bench_models_config_without_profile_is_loaded(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
+    monkeypatch.setattr(cli.bench, "bench_models", lambda models, cases_dir, base_url, **kw: seen.update(models=models) or [])
+    toml = tmp_path / "c.toml"
+    toml.write_text(FAKE_TOML.format(cassettes=tmp_path.as_posix()))
+    runner.invoke(app, ["bench-models", "--config", str(toml), "--out-dir", str(tmp_path)])
+    assert seen["models"] == ["fake"]
