@@ -38,6 +38,17 @@ T = TypeVar("T", bound=BaseModel)
 PARAMS = {"temperature": 0.0, "seed": 0}
 _RETRY_STATUS = (429, 503)
 _BACKOFF_START, _BACKOFF_CAP, _MIN_WAIT = 2.0, 60.0, 1.0
+_OUT_GUESS = 2000  # output tokens assumed per call when pacing (recorded planner calls use 1-2K)
+_DUR = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+_DUR_S = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def _duration_s(text: str) -> float:
+    """Groq reset headers: "18.562s", "1m2.5s", "250ms". Raises ValueError if unparseable."""
+    parts = _DUR.findall(text)
+    if not parts or "".join(a + u for a, u in parts) != text.strip():
+        raise ValueError(text)
+    return sum(float(a) * _DUR_S[u] for a, u in parts)
 
 
 class LLMUnavailable(Exception):
@@ -100,16 +111,39 @@ class OpenAICompatProvider:
         self.api_key = self.keys[0] if self.keys else None
         self._cool: dict[int, float] = {}  # key index -> clock time it may be used again
         self._dead: set[int] = set()  # keys the provider rejected with 401/403
+        self._pace: dict[int, dict[str, tuple[float, float]]] = {}  # key -> {"tokens"|"requests": (remaining, reset_at)}
         self._rr = 0
         self.timeout = timeout
         self.transport = transport
 
-    def _pick(self, now: float) -> int | None:
-        """Next live key (round-robin) that is not cooling; None if no key is free."""
+    def _note_limits(self, idx: int, resp: httpx.Response, now: float) -> None:
+        """Record the provider's per-key rate-limit headers (Groq's x-ratelimit-*); absent or
+        unparseable headers leave the key unpaced."""
+        for kind in ("tokens", "requests"):
+            try:
+                rem = float(resp.headers[f"x-ratelimit-remaining-{kind}"])
+                reset = _duration_s(resp.headers[f"x-ratelimit-reset-{kind}"])
+            except (KeyError, ValueError):
+                self._pace.get(idx, {}).pop(kind, None)
+                continue
+            self._pace.setdefault(idx, {})[kind] = (rem, now + reset)
+
+    def _pace_until(self, k: int, now: float, est: float) -> float:
+        """Clock time key ``k`` can take a request of ~``est`` tokens (0 if free now or unknown)."""
+        until = 0.0
+        for kind, need in (("tokens", est), ("requests", 1.0)):
+            rem, reset_at = self._pace.get(k, {}).get(kind, (math.inf, 0.0))
+            if rem < need and reset_at > now:
+                until = max(until, reset_at)
+        return until
+
+    def _pick(self, now: float, est: float = 0.0) -> int | None:
+        """Next live key (round-robin) that is not cooling and has room for ~``est`` tokens;
+        None if no key is free."""
         n = len(self.keys)
         for i in range(n):
             k = (self._rr + i) % n
-            if k not in self._dead and self._cool.get(k, 0.0) <= now:
+            if k not in self._dead and self._cool.get(k, 0.0) <= now and self._pace_until(k, now, est) <= now:
                 self._rr = (k + 1) % n
                 return k
         return None
@@ -132,15 +166,24 @@ class OpenAICompatProvider:
         deadline_s = self.deadline_s if deadline_s is None else min(self.deadline_s, deadline_s)
         start = self.clock()
         attempt = 0
+        est = len(json.dumps(body)) / 4 + _OUT_GUESS  # rough tokens this request will use
         keys = self.keys or [None]  # no key: one anonymous slot, no auth header
         n = len(keys)
         while True:
             now = self.clock()
             if now - start >= deadline_s:
                 raise LLMUnavailable(f"no answer within the {deadline_s:g}s call deadline")
-            k = self._pick(now) if self.keys else 0
+            k = self._pick(now, est) if self.keys else 0
             if k is None and self.keys:
                 live = [i for i in range(n) if i not in self._dead]
+                paced = {i: self._pace_until(i, now, est) for i in live}
+                if live and all(paced[i] > now for i in live):  # every key is out of quota: wait for the soonest
+                    soonest = min(live, key=lambda i: max(paced[i], self._cool.get(i, 0.0)))
+                    wait = max(paced[soonest], self._cool.get(soonest, 0.0)) - now
+                    if now - start + wait <= min(self.max_retry_wait_s, deadline_s):
+                        self.sleep(wait)
+                        self._pace.pop(soonest, None)  # the sleep covered it (also under a frozen test clock)
+                        continue
                 if not live:  # all dead: let the provider's own auth error through
                     k = self._rr % n
                     self._dead.discard(k)
@@ -150,6 +193,7 @@ class OpenAICompatProvider:
             key = keys[idx]
             headers = {"Authorization": f"Bearer {key}"} if key else {}
             resp = self._post(client, body, headers, min(self.timeout, deadline_s - (now - start)), start + deadline_s)
+            self._note_limits(idx, resp, self.clock())
             if resp.status_code in (401, 403) and self.keys:
                 self._dead.add(idx)
                 if len(self._dead) < n:

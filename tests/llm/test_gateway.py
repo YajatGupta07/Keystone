@@ -684,3 +684,59 @@ def test_gemini_profile_omits_seed_groq_keeps_it(monkeypatch):
         p.transport = httpx.MockTransport(handler)
         p.complete(MSGS, {}, 0.0)
     assert "seed" not in bodies["gemini"] and bodies["groq"]["seed"] == 0
+
+
+def _paced(handler_resps, keys, budget=300):
+    """Two-key provider on a fake clock; returns (provider, requests-by-key list, FakeTime)."""
+    ft, seen = FakeTime(), []
+
+    def handler(request):
+        seen.append(request.headers["authorization"].removeprefix("Bearer "))
+        return handler_resps[len(seen) - 1]
+
+    p = OpenAICompatProvider(
+        "http://x.test/v1", "m", keys, transport=httpx.MockTransport(handler),
+        max_retry_wait_s=budget, sleep=ft.sleep, clock=ft.clock, deadline_s=10**9,
+    )  # fmt: skip
+    return p, seen, ft
+
+
+def _ok(rem, reset):
+    return httpx.Response(
+        200, json={"choices": [{"message": {"content": "{}"}}]},
+        headers={"x-ratelimit-remaining-tokens": str(rem), "x-ratelimit-reset-tokens": reset},
+    )  # fmt: skip
+
+
+def test_pacing_skips_a_key_without_room_and_never_gets_a_429():
+    p, seen, ft = _paced([_ok(100, "30s"), _ok(7000, "1s"), _ok(7000, "1s")], ["a", "b"])
+    for _ in range(3):
+        p.complete(MSGS, {}, 0.0)
+    assert seen == ["a", "b", "b"] and ft.sleeps == []  # key a (100 left) is skipped until its reset
+
+
+def test_pacing_sleeps_to_the_soonest_reset_when_every_key_is_out():
+    p, seen, ft = _paced([_ok(0, "1m2.5s"), _ok(0, "20s"), _ok(5000, "1s")], ["a", "b"])
+    for _ in range(3):
+        p.complete(MSGS, {}, 0.0)
+    assert seen == ["a", "b", "b"] and ft.sleeps == [20.0]
+
+
+def test_pacing_ignored_without_headers_or_beyond_the_wait_budget():
+    p, seen, ft = _paced([OK, OK], ["a", "b"])
+    p.complete(MSGS, {}, 0.0)
+    p.complete(MSGS, {}, 0.0)
+    assert seen == ["a", "b"] and ft.sleeps == []
+    p, seen, ft = _paced([_ok(0, "10m"), _ok(0, "10m"), OK], ["a", "b"], budget=60)
+    p.complete(MSGS, {}, 0.0)
+    p.complete(MSGS, {}, 0.0)
+    p.complete(MSGS, {}, 0.0)  # waiting 10 min is over budget: send anyway, as before
+    assert ft.sleeps == [] and len(seen) == 3
+
+
+def test_duration_parser():
+    from keystone_agent.llm.gateway import _duration_s
+
+    assert _duration_s("18.562s") == 18.562 and _duration_s("1m2.5s") == 62.5 and _duration_s("250ms") == 0.25
+    with pytest.raises(ValueError):
+        _duration_s("soon")
