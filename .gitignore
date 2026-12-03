@@ -11,3 +11,4 @@ runs/
 .env.*
 *.key
 .groq_key
+.gemini_key
