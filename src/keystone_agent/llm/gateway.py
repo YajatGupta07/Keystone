@@ -286,6 +286,8 @@ class OpenAICompatProvider:
         ) as r:
             # watchdog: a read that stalls mid-body would outlast the deadline, so close the response at it
             fired = threading.Event()  # the timer can fire a tick before self.clock() reaches the deadline
+            # a read timeout derived from the remaining deadline is the deadline itself, a tick early
+            capped = timeout >= deadline_at - self.clock() - 0.05
 
             def expire() -> None:
                 fired.set()
@@ -301,7 +303,7 @@ class OpenAICompatProvider:
                         raise LLMUnavailable("no answer within the call deadline (response too slow)")
                     chunks.append(chunk)
             except (httpx.HTTPError, httpx.StreamError) as e:  # closed under us by the watchdog
-                if fired.is_set() or self.clock() >= deadline_at:
+                if fired.is_set() or self.clock() >= deadline_at or (capped and isinstance(e, httpx.TimeoutException)):
                     raise LLMUnavailable("no answer within the call deadline (response too slow)") from e
                 raise
             finally:

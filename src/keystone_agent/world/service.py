@@ -58,7 +58,7 @@ class WorldService:
     def store(self) -> WorldStore:
         return self._store
 
-    def unfaulted(self) -> "WorldService":
+    def unfaulted(self) -> WorldService:
         """The same world with no fault injection: scripted outages are for Keystone's own
         tool calls, never consumed by an observer."""
         view = copy.copy(self)
