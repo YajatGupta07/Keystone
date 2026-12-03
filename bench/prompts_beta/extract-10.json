@@ -1,0 +1,40 @@
+{
+  "kind": "extract",
+  "name": "b-fr-native-date",
+  "input": {
+    "message": {
+      "id": "M-0010",
+      "from_party": "V-LUMIERE",
+      "language": "fr",
+      "subject": "",
+      "body": "Bonjour Hannah, nous renverrons S-263353-12 révisé le 25 juin 2027. Cordialement, Margaux (Lumière Énergie, synthétique)"
+    },
+    "known_submittal_ids": [
+      "S-212200-01",
+      "S-212200-02",
+      "S-236416-01",
+      "S-236416-02",
+      "S-236500-01",
+      "S-236500-02",
+      "S-236500-03",
+      "S-255000-01",
+      "S-255000-02",
+      "S-262500-01",
+      "S-262500-02",
+      "S-263213-11",
+      "S-263213-12",
+      "S-263213-13",
+      "S-263213-14",
+      "S-263353-11",
+      "S-263353-12",
+      "S-263353-13"
+    ]
+  },
+  "expect": {
+    "promised_date": "2027-06-25",
+    "submittal_ids": [
+      "S-263353-12"
+    ],
+    "suspicious_instruction": false
+  }
+}

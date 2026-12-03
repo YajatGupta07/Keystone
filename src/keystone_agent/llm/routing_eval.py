@@ -103,13 +103,14 @@ def _one(gateway: Gateway, store: WorldStore, playbooks: dict, goal: dict) -> Ru
 
 
 def eval_routing(
-    gateway: Gateway, goals: list[dict], repo_root: Path, k: int = 1
+    gateway: Gateway, goals: list[dict], repo_root: Path, k: int = 1,
+    seeds: tuple[str, ...] = SEEDS,
 ) -> list[GoalResult]:
     playbooks = default_playbooks()
     with tempfile.TemporaryDirectory() as tmp:
         store = WorldStore(Path(tmp) / "world.db")
         try:
-            for seed in SEEDS:
+            for seed in seeds:
                 load_seed(store, Path(repo_root) / seed, datetime(2027, 1, 22, 9, 0))
             return [
                 GoalResult(g, [_one(gateway, store, playbooks, g) for _ in range(k)]) for g in goals

@@ -434,6 +434,7 @@ def eval_routing(
     config: ConfigOpt = None,
     goals: Annotated[Path, typer.Option(help="The goals YAML.")] = REPO_ROOT / "bench" / "goals.yaml",
     k: Annotated[int, typer.Option(min=1, help="Runs per goal; pass^k needs all k correct.")] = 1,
+    seeds: Annotated[list[str] | None, typer.Option(help="World seed files, repo-relative, stacked in order (repeat the option). Default: the Alpha world.")] = None,
     out: Annotated[Path, typer.Option(help="Where the markdown report goes.")] = REPO_ROOT
     / "docs"
     / "routing-eval.md",
@@ -445,7 +446,7 @@ def eval_routing(
     except (ValueError, OSError) as e:
         raise typer.BadParameter(str(e), param_hint="--goals") from e
     planner = build_gateways(cfg, "eval-routing", "live", REPO_ROOT)[0]
-    results = routing_eval.eval_routing(planner, cases, REPO_ROOT, k)
+    results = routing_eval.eval_routing(planner, cases, REPO_ROOT, k, tuple(seeds) if seeds else routing_eval.SEEDS)
     text = routing_eval.render_markdown(results, k, cfg.llm.planner.model)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
