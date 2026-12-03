@@ -310,6 +310,8 @@ def refusal_category(reason: str) -> str | None:
         return "low_confidence"
     if reason in _REFUSAL_EXACT:
         return _REFUSAL_EXACT[reason]
+    if reason.startswith("auto_reply:suspicious_instruction"):  # per-message suffix
+        return "suspicious_instruction"
     if reason.startswith("auto_reply:"):  # nothing from an auto-reply is ever applied
         return "not_applied"
     return None

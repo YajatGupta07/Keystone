@@ -1075,7 +1075,7 @@ class Engine:
 
         since = self._frozen_since(vendor)
         if since is not None and (datetime.fromisoformat(p["sent_at"]), mid) > since:  # R42: after the freeze
-            ask("fraud_guard:frozen_sender", vendor,
+            ask(f"fraud_guard:frozen_sender:{mid}", vendor,
                 f"{vendor} is frozen after a bank-change request, so quote message {mid} was not stored or used. "
                 "Verify the sender before acting on it.", ["keep frozen", "lift freeze after verified call-back"],
                 [EvidenceRef(kind="message", id=mid)])
@@ -1136,7 +1136,7 @@ class Engine:
                         options=["keep frozen", "lift freeze after verified call-back"],
                         evidence=[EvidenceRef(kind="message", id=p["message_id"])],
                         confidence=score.value,
-                        reason="fraud_guard:frozen_sender",
+                        reason=f"fraud_guard:frozen_sender:{p['message_id']}",
                     ),
                     score=score,
                 )
@@ -3134,7 +3134,7 @@ class Engine:
                     options=["keep frozen", "lift freeze after verified call-back"],
                     evidence=[msg_ref],
                     confidence=deterministic("fraud_guard").value,
-                    reason="fraud_guard:frozen_sender",
+                    reason=f"fraud_guard:frozen_sender:{mid}",
                 ),
                 score=deterministic("fraud_guard"),
             )
@@ -3318,7 +3318,7 @@ class Engine:
                             EvidenceRef(kind="record", id=sid),
                         ],
                         confidence=deterministic("date_slipped").value,
-                        reason="date_slipped",
+                        reason=f"date_slipped:{mid}",  # a later slip is a new event, so not deduped
                     ),
                     score=deterministic("date_slipped"),
                 )
@@ -3611,7 +3611,7 @@ class Engine:
                 options=["wait for return", "name a contact on file"],
                 evidence=[msg_ref],
                 confidence=deterministic("auto_reply").value,
-                reason=reason,
+                reason=f"{reason}:{mid}",  # per message: a second auto-reply is a new event
             ),
             score=deterministic("auto_reply"),
         )

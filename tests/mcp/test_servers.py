@@ -785,6 +785,8 @@ REASONS = {
     "sender_not_vendor": "not_applied",
     "conflicts_with_record": "not_applied",
     "date_slipped": None,  # applied, only reported
+    "fraud_guard:frozen_sender:M-0012": "fraud",
+    "auto_reply:suspicious_instruction:M-0012": "suspicious_instruction",
     "auto_reply:suspicious_instruction": "suspicious_instruction",
     "auto_reply:away": "not_applied",
     "auto_reply:no_delegate_on_file": "not_applied",

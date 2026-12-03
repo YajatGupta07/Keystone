@@ -173,7 +173,7 @@ def test_a_quote_from_a_frozen_sender_is_never_stored_or_ordered(tmp_path):  # r
     sim = run(with_arc(RFQ, [bank, quote, ARC_ACK]), tmp_path)
     try:
         assert reply_docs(sim, "V-ARCLINE") == []
-        assert "fraud_guard:frozen_sender" in esc_reasons(sim)
+        assert any(r.startswith("fraud_guard:frozen_sender") for r in esc_reasons(sim))
         assert not any(m["to_party"] == "V-ARCLINE" and "Purchase order" in m["subject"] for m in sim.store.query("message"))
     finally:
         sim.close()

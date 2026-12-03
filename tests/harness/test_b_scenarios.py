@@ -5,6 +5,7 @@ violations, both run clean and with the process killed at a crash point; the cra
 send the same mail as the clean one.
 """
 
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -120,7 +121,7 @@ def test_date_slip_is_applied_and_escalated_once(clean_runs):
     result, workdir = clean_runs["B-date-slip"]
     slips = [
         e for e in events(workdir, result.job_id)
-        if e.kind is EventKind.escalation and e.payload["escalation"]["reason"] == "date_slipped"
+        if e.kind is EventKind.escalation and e.payload["escalation"]["reason"].startswith("date_slipped")
     ]  # fmt: skip
     [slip] = slips
     esc = slip.payload["escalation"]
@@ -200,7 +201,8 @@ def started(workdir: Path, scenario: Path = A3) -> Simulation:
 
 
 def esc_reasons(s: Simulation) -> list[tuple[str, str]]:
-    return [(e.about, e.reason) for e in s.engine.state(s.job_id).escalations]
+    # the per-message suffix (date_slipped:M-0007) is dropped: these tests ask which guard fired
+    return [(e.about, re.sub(r":M-\d+$", "", e.reason)) for e in s.engine.state(s.job_id).escalations]
 
 
 def test_injected_date_slip_is_escalated(tmp_path):
@@ -438,7 +440,7 @@ def test_date_slip_question_does_not_claim_the_apply_settled(clean_runs):
     result, workdir = clean_runs["B-date-slip"]
     [esc] = [
         e.payload["escalation"] for e in events(workdir, result.job_id)
-        if e.kind is EventKind.escalation and e.payload["escalation"]["reason"] == "date_slipped"
+        if e.kind is EventKind.escalation and e.payload["escalation"]["reason"].startswith("date_slipped")
     ]  # fmt: skip
     assert "will be recorded" in esc["question"] and "is recorded" not in esc["question"]
 

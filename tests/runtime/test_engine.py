@@ -1766,7 +1766,7 @@ def test_frozen_sender_later_email_is_not_applied(tmp_path):
     assert sub["status"] == "pending" and sub.get("promised_date") is None
     assert [(e.about, e.reason) for e in env.engine.state(job).escalations] == [
         ("V-VOLTA", "fraud_guard:bank_change"),
-        ("V-VOLTA", "fraud_guard:frozen_sender"),
+        ("V-VOLTA", "fraud_guard:frozen_sender:M-0002"),
     ]
 
 
@@ -3363,3 +3363,21 @@ def test_a_closed_out_intent_stops_counting_as_open(tmp_path):
         for v in e.payload["verdicts"] if v["verdict"] == "block"
     ]
     assert blocked == []
+
+
+def test_every_date_slip_is_escalated_not_only_the_first(tmp_path):
+    """Audit: the escalation dedupe is per (about, reason), so a second slip needs its own reason."""
+    def facts(d):
+        return {"submittal_ids": ["S-262300-01"], "intent": "will_resubmit", "promised_date": d,
+                "quotes": [{"field": "promised_date", "text": f"S-262300-01 on {d}"}],
+                "suspicious_instruction": False, "confidence": 0.9}
+
+    dates = {"M-A": "2027-01-15", "M-B": "2027-01-22", "M-C": "2027-01-29"}
+    env = Env(tmp_path, planner(wait_only), extractor({m: facts(d) for m, d in dates.items()}))
+    job = env.engine.start_job(GOAL)
+    for mid, d in dates.items():
+        env.deliver("V-VOLTA", f"We will resubmit S-262300-01 on {d}.", msg_id=mid)
+        env.engine.wake(job, "inbound")
+        env.clock.advance_to(env.clock.now() + timedelta(hours=2))
+    slips = [e.reason for e in env.engine.state(job).escalations if e.reason.startswith("date_slipped")]
+    assert slips == ["date_slipped:M-B", "date_slipped:M-C"]
