@@ -616,3 +616,22 @@ def test_replayed_pre_reply_decision_is_not_rekeyed(tmp_path, monkeypatch):
         )
     finally:
         s.close()
+
+
+def test_a_spec_or_package_change_voids_an_order_approval(tmp_path):
+    """Audit: approvals went stale only for submittal, party and equipment records."""
+    store = WorldStore(tmp_path / "w.db")
+    load_seed(store, ROOT / "data" / "alpha" / "procure.json", START)
+    pkg = store.query("package")[0]
+    spec = store.get("spec", pkg["spec_id"])
+    order = Action(
+        type="send_email", step_id="order-x", target={"party_id": "V-VOLTA"},
+        args={"subject": "PO", "body": "b", "about": [pkg["id"]]},
+        evidence=[EvidenceRef(kind="record", id=spec["id"]), EvidenceRef(kind="record", id=pkg["id"])],
+        confidence=1, rationale="r",
+    )
+    fresh = snapshot(order, store)
+    assert stale_reasons(fresh, order, store) == []
+    store.append("entity_patch", {"entity": "spec", "id": spec["id"], "patch": {"budget": 1}}, START)
+    assert f"record_changed:{spec['id']}" in stale_reasons(fresh, order, store)
+    store.close()

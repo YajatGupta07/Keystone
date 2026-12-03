@@ -40,6 +40,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
+from keystone_agent.runtime.claims import RECORD_ENTITIES
 from keystone_agent.runtime.decisions import Action
 from keystone_agent.runtime.state import APPROVAL_STALE
 from keystone_agent.world.store import WorldStore
@@ -54,7 +55,8 @@ __all__ = [
 
 EXEMPT_STEPS = ("callback-",)
 _IGNORED_FIELDS = frozenset({"notes", "history"})
-_RECORD_ENTITIES = ("submittal", "party", "equipment")
+# every versioned record entity; messages are immutable and tracked by ``inbound:`` instead
+_RECORD_ENTITIES = tuple(e for e in RECORD_ENTITIES if e != "message")
 
 
 def _canonical(value: object) -> str:
