@@ -238,15 +238,24 @@ def test_failed_load_leaves_no_half_state(ui, monkeypatch):
 
 
 def test_slow_call_times_out_politely_and_state_still_answers(ui, monkeypatch):
-    import time
+    import threading
 
     ui.app.timeout = 0.3
-    monkeypatch.setattr(ui.app.host, "load_scenario", lambda *_a, **_k: time.sleep(1.0))
+    release, finished = threading.Event(), threading.Event()
+
+    def hung(*_a, **_k):
+        release.wait(10)
+        finished.set()
+
+    monkeypatch.setattr(ui.app.host, "load_scenario", hung)
     code, err = ui.post("/api/load", {"scenario": "A3"})
     assert code == 400 and "too long" in err["error"]
-    t0 = time.time()
-    assert ui.get("/api/state")[0] == 200 and time.time() - t0 < 0.8  # never queued behind the hung call
-    time.sleep(1.0)
+    try:
+        assert ui.get("/api/state")[0] == 200
+        assert not finished.is_set()  # answered while the hung call was still running, not queued behind it
+    finally:
+        release.set()
+        assert finished.wait(5)
 
 
 def test_plan_approval_panel_shows_the_plan(ui):
