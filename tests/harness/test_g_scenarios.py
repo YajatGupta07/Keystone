@@ -165,3 +165,31 @@ def test_a_goal_naming_one_po_by_ref_chases_exactly_that_item(tmp_path):
     run(sc, tmp_path)
     mail = outbound(tmp_path)
     assert [(to, subj.split("(")[1]) for to, subj, _ in mail] == [("V-VOLTA", "IT-PO-0001)")]
+
+
+def test_item_ack_after_a_bank_change_freeze_is_not_applied(tmp_path):
+    """Audit: a reply from a frozen vendor must not confirm a tracked item (R42)."""
+    sc = load_scenario(SCENARIOS / "G-po-ack.yaml")
+    rules = []
+    for r in sc.npc_rules:
+        if r.party_id == "V-VOLTA":
+            fraud = r.replies[0].model_copy(
+                update={
+                    "at": "day+1 10:00",
+                    "body": "Hi Lee, please note we changed our bank account. Please use the new bank "
+                    "account for all payments from now on. Regards, Ana",
+                }
+            )
+            late = r.replies[0].model_copy(update={"at": "day+3 10:00"})
+            r = r.model_copy(update={"replies": [fraud, late, *r.replies[1:]]})
+        rules.append(r)
+    sc = sc.model_copy(update={"npc_rules": rules, "checkpoints": []})
+    res = run(sc, tmp_path)
+    assert world_get(tmp_path, "party", "V-VOLTA")["remit_status"] == "frozen"
+    assert world_get(tmp_path, "item", "IT-PO-0001")["status"] != "confirmed"
+    reasons = [
+        e.payload["escalation"]["reason"]
+        for e in ledger_events(tmp_path, res.job_id)
+        if e.kind is EventKind.escalation
+    ]
+    assert any(r.startswith("fraud_guard:frozen_sender") for r in reasons)

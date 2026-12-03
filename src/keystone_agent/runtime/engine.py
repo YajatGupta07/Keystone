@@ -1124,6 +1124,23 @@ class Engine:
             sig = p.get("signals") or {}
             if sig.get("bank_change") or sig.get("auto_reply") or sig.get("price_change"):
                 continue
+            since = self._frozen_since(p["from_party"])
+            if since is not None and (datetime.fromisoformat(p["sent_at"]), p["message_id"]) > since:
+                score = deterministic("fraud_guard")  # R42: nothing after a freeze is applied
+                self._escalate(
+                    ctx,
+                    Escalation(
+                        about=p["from_party"],
+                        question=f"{p['from_party']} is frozen after a bank-change request, so message "
+                        f"{p['message_id']} was not applied. Verify the sender before acting on it.",
+                        options=["keep frozen", "lift freeze after verified call-back"],
+                        evidence=[EvidenceRef(kind="message", id=p["message_id"])],
+                        confidence=score.value,
+                        reason="fraud_guard:frozen_sender",
+                    ),
+                    score=score,
+                )
+                continue
             for a in p["item_answers"]:
                 item = items.get(a["item_id"])
                 if item is None and a.get("unmapped") and not a["ok"]:  # R70
