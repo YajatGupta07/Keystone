@@ -92,7 +92,7 @@ def package_lines(store: WorldStore, pkg_id: str, names: set[str]) -> list[dict]
                 lead = (f"lead time {r.lead_weeks:g} weeks" if r.lead_weeks is not None
                         else "lead time not stated")
                 lines.append({
-                    "text": f"Bid {r.doc_id} from {r.party_id} for {pkg_id}: rank {r.rank}, total "
+                    "text": f"Bid {r.doc_id} from {r.party_id} for {pkg_id}: rank {r.rank} by total price, total "
                     f"{r.computed_total:,.2f}, {lead}" if r.computed_total is not None
                     else f"Bid {r.doc_id} from {r.party_id} for {pkg_id} could not be verified",
                     "evidence": [_rec(r.doc_id, q.stated_total.quote if q and q.stated_total else None),

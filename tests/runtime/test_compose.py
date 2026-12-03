@@ -268,7 +268,7 @@ def test_compare_bids_report_shows_lead_times_and_names_the_shortest(store):
     assert any("DOC-Q-VOLTA" in t and "lead time 16 weeks" in t for t in texts)
     assert any("DOC-Q-ARCLINE" in t and "lead time 14 weeks" in t for t in texts)
     assert "Shortest lead time for PKG-SWGR-480: DOC-Q-ARCLINE (14 weeks)" in texts
-    assert "rank 1, total" in next(t for t in texts if "DOC-Q-VOLTA" in t)  # price ranking unchanged
+    assert "rank 1 by total price, total" in next(t for t in texts if "DOC-Q-VOLTA" in t)  # price ranking unchanged
 
 
 def test_composed_plan_steps_show_their_real_status(tmp_path):

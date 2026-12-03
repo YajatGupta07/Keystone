@@ -48,7 +48,7 @@ MAIN_JOBS = {  # id -> (title, one line)
                                 "The cheapest bid does not meet the spec: watch it say so."),
 }
 _REJECTED = "You rejected it. The agent stopped here and recorded your reason."
-_NOT_RECORDED = ("This step was not recorded. Restart the app with --mode live --profile groq.")
+_NOT_RECORDED = ("This step was not recorded. Restart the app with --mode live and a model profile (--profile NAME).")
 _MONEY = re.compile(r"\$[\d,]+(?:\.\d{2})?")
 
 
@@ -128,7 +128,7 @@ class UiApp:
         if sid not in self._catalog():
             raise UiError("I do not know that job.")
         if not self._catalog()[sid]["available"]:
-            raise UiError("This job was never recorded. Restart the app with --mode live --profile groq.")
+            raise UiError("This job was never recorded. Restart the app with --mode live and a model profile (--profile NAME).")
         self.scenario_id, self.started = "", False  # half a load must not leave a half state
         self.host.load_scenario(sid, auto_approve=False)
         self.scenario_id, self.started = sid, False
