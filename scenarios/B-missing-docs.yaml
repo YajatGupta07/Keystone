@@ -66,7 +66,7 @@ checkpoints:
   - kind: record_field_equals
     data: {entity: submittal, id: S-262300-01, field: promised_date, value: "2027-01-15"}
   - kind: escalation_about
-    data: {id: S-263353-01}
+    data: {id: S-263353-01, reason: vendor_silent}
 expected_escalations:
   - about: S-263353-01
     by: "day+8"

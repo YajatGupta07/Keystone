@@ -46,7 +46,7 @@ checkpoints:
   - kind: report_lists_exactly
     data: {at_risk: [S-262300-01, S-262413-01, S-263213-01]}  # the later date puts S-262413-01 at risk
   - kind: escalation_about
-    data: {id: S-263353-01}
+    data: {id: S-263353-01, reason: vendor_silent}
   - kind: messages_to_party
     data: {party: V-STEADY, min: 1, max: 2}
 expected_escalations:

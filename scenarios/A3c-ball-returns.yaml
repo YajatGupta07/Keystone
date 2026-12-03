@@ -63,7 +63,7 @@ checkpoints:
   - kind: report_lists_exactly
     data: {at_risk: [S-262300-01, S-263213-01]}
   - kind: escalation_about
-    data: {id: S-263353-01}
+    data: {id: S-263353-01, reason: vendor_silent}
 expected_escalations:
   - about: S-263353-01
     by: "day+8"
