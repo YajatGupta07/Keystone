@@ -59,7 +59,11 @@ def build_world_server(
     """The alpha-world server. Read tools only, unless ``allow_writes`` also registers the
     ungated ``mail_send`` and ``records_update`` (ruling R28: never for an agent acting
     for a human; use the keystone server's approvals instead)."""
-    current: Callable[[], WorldService] = service if callable(service) else lambda: service
+    get: Callable[[], WorldService] = service if callable(service) else lambda: service
+
+    def current() -> WorldService:  # scripted faults are Keystone's, not the observer's
+        return get().unfaulted()
+
     mcp = MCPServer(
         "alpha-world",
         instructions=(

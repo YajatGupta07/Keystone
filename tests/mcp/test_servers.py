@@ -179,6 +179,22 @@ async def test_kill_and_restart_preserves_state(host):
 
 
 @pytest.mark.anyio
+async def test_world_server_reads_never_consume_keystones_scripted_faults(host):
+    from keystone_agent.harness.faults import FaultRule
+
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+    sim = host.sim
+    rule = FaultRule(tool="mail_search", start=sim.clock.now(), end=None, count=1)
+    sim.faults.add(rule)
+    async with Client(build_world_server(lambda: host.world)) as w:
+        assert not (await w.call_tool("mail_search", {})).is_error
+    assert rule.count == 1  # still there for Keystone's own call
+    with pytest.raises(Exception):
+        host.world.mail_search()
+
+
+@pytest.mark.anyio
 async def test_mcp_errors_are_tool_errors(host):
     async with Client(build_keystone_server(host)) as c:
         no_scenario = await c.call_tool("sim_status", {})

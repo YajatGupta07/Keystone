@@ -12,6 +12,7 @@ recorded, and the call reports ``duplicate=True`` without acting again.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from datetime import datetime
 
@@ -56,6 +57,13 @@ class WorldService:
     @property
     def store(self) -> WorldStore:
         return self._store
+
+    def unfaulted(self) -> "WorldService":
+        """The same world with no fault injection: scripted outages are for Keystone's own
+        tool calls, never consumed by an observer."""
+        view = copy.copy(self)
+        view._faults = None
+        return view
 
     def _fault(self, tool: str) -> None:
         if self._faults is not None:
