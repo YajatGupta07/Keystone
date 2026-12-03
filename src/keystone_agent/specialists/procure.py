@@ -68,6 +68,7 @@ class QuoteParse(BaseModel):
     voltage: Fact | None
     ka: Fact | None
     weeks: Fact | None
+    other_totals: list[Fact] = []  # every further ``Total:`` line (a second figure is never ignored)
 
 
 class Citation(BaseModel):
@@ -109,11 +110,18 @@ def _fact(rx: re.Pattern, text: str) -> Fact | None:
     return Fact(value=_num(m.group("v")), quote=m.group(0).strip()) if m else None
 
 
+def _single_fact(rx: re.Pattern, text: str) -> Fact | None:
+    """The line's value, or None when a line holds more than one number (a range, phases,
+    "100 kA at 240 V, 42 kA at 480 V") or the document has two lines that differ: a guessed
+    value could pass the spec, so it is reported as not stated."""
+    found = [(m.group(0).strip(), _num(m.group("v"))) for m in rx.finditer(text)]
+    if len({v for _, v in found}) != 1 or any(len(re.findall(r"\d+", q)) != 1 for q, _ in found):
+        return None
+    return Fact(value=found[0][1], quote=found[0][0])
+
+
 def _weeks_fact(text: str) -> Fact | None:
-    """The delivery weeks, or None when the line holds more than one number (a range or phases):
-    a guessed value could be named shortest or pass the spec, so it is reported as not stated."""
-    f = _fact(_WEEKS, text)
-    return f if f and len(re.findall(r"\d+", f.quote)) == 1 else None
+    return _single_fact(_WEEKS, text)
 
 
 def find_vendors(store, equipment_class: str) -> list[VendorHit]:
@@ -138,7 +146,8 @@ def parse_quote(doc: dict) -> QuoteParse:
     parse = QuoteParse(
         doc_id=doc["id"], party_id=doc["party_id"], items=items,
         stated_total=_fact(_TOTAL, text), computed_total=round(sum(i.computed_total for i in items), 2),
-        voltage=_fact(_VOLTAGE, text), ka=_fact(_KA, text), weeks=_weeks_fact(text),
+        voltage=_single_fact(_VOLTAGE, text), ka=_single_fact(_KA, text), weeks=_weeks_fact(text),
+        other_totals=[Fact(value=_num(m.group('v')), quote=m.group(0).strip()) for m in _TOTAL.finditer(text)][1:],
     )
     problems = verify_parse(parse, text)
     if problems:
@@ -181,6 +190,8 @@ def verify_parse(parse: QuoteParse, text: str) -> list[str]:
         fact = getattr(parse, label)
         if fact is not None:
             check(label, fact.quote, [fact.value])
+    for fact in parse.other_totals:
+        check("other_total", fact.quote, [fact.value])
     return problems
 
 
@@ -198,12 +209,15 @@ def compare_bids(store, package: str) -> list[BidRow]:
         flags = []
         if q.stated_total is not None and abs(q.stated_total.value - q.computed_total) >= 0.005:
             flags.append("stated_total_mismatch")
+        if any(abs(t.value - (q.stated_total.value if q.stated_total else 0)) >= 0.005 for t in q.other_totals):
+            flags.append("multiple_totals")
         if any(i.line_total_stated is not None and abs(i.line_total_stated - i.computed_total) >= 0.005
                for i in q.items):
             flags.append("line_total_mismatch")
         cites = [Citation(ref=f"doc:{doc['id']}", quote=i.quote) for i in q.items]
         if q.stated_total is not None:
             cites.append(Citation(ref=f"doc:{doc['id']}", quote=q.stated_total.quote))
+        cites += [Citation(ref=f"doc:{doc['id']}", quote=t.quote) for t in q.other_totals]
         rows.append(BidRow(
             rank=0, doc_id=doc["id"], party_id=doc["party_id"], computed_total=q.computed_total,
             stated_total=q.stated_total.value if q.stated_total else None, flags=flags, citations=cites,

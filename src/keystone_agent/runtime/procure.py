@@ -178,13 +178,14 @@ def reconcile(
                 evidence=[_doc(r.doc_id)],
             ))
     for r in rows:
-        mismatch = [f for f in r.flags if f.endswith("_total_mismatch")]
+        mismatch = [f for f in r.flags if f.endswith("_total_mismatch") or f == "multiple_totals"]
         if not mismatch:
             continue
         excluded.add(r.doc_id)
         said = (
             f"states a total of {_money(r.stated_total)} but its line items add up to "
             f"{_money(r.computed_total)}" if "stated_total_mismatch" in mismatch else
+            "states more than one different total" if "multiple_totals" in mismatch else
             "states a line total that is not quantity x unit price"
         )
         findings.append(Finding(

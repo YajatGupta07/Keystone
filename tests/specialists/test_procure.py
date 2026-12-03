@@ -139,3 +139,33 @@ def test_ambiguous_delivery_line_is_not_stated_and_spec_check_unknown(store, lin
     q = parse_quote(doc)
     assert q.weeks is None
     assert next(c for c in spec_check(q, {"voltage": 480, "min_ka": 65, "max_weeks": 20}) if c.spec_field == "max_weeks").verdict == "unknown"
+
+
+@pytest.mark.parametrize("old,new", [
+    ("Short-circuit rating: 65 kA", "Short-circuit rating: 100 kA at 240 V, 42 kA at 480 V"),
+    ("Voltage: 480 V", "Voltage: 208 V / 480 V"),
+])
+def test_multi_number_ka_or_voltage_line_is_not_stated(store, old, new):
+    doc = dict(store.get("doc", "DOC-Q-VOLTA"))
+    doc["text"] = doc["text"].replace(old, new)
+    q = parse_quote(doc)
+    assert (q.ka if "kA" in old else q.voltage) is None
+    verdicts = {c.spec_field: c.verdict for c in spec_check(q, {"voltage": 208, "min_ka": 100, "max_weeks": 20})}
+    assert verdicts["min_ka" if "kA" in old else "voltage"] == "unknown"
+
+
+def test_second_different_total_is_flagged_and_bid_excluded(tmp_path):
+    from datetime import date
+
+    from keystone_agent.runtime.procure import checked_bids, reconcile
+
+    s = make(tmp_path)
+    doc = s.get("doc", "DOC-Q-ARCLINE")
+    doc["text"] = doc["text"].replace("Total: $165,200.00", "Total: $165,200.00\nTotal: $148,000.00")
+    s.append("entity_upsert", {"entity": "doc", "id": doc["id"], "data": doc}, T0)
+    rows = compare_bids(s, PKG)
+    assert "multiple_totals" in {r.doc_id: r for r in rows}["DOC-Q-ARCLINE"].flags
+    parses, checks = checked_bids(s, rows, spec_of(s))
+    out = reconcile(rows, parses, checks, spec_of(s), date(2027, 1, 12))
+    assert any(f.about == "DOC-Q-ARCLINE" for f in out.findings)
+    assert out.chosen != "DOC-Q-ARCLINE"
