@@ -1,0 +1,52 @@
+# Scenario BETA-C2-procure-disagreement (Project Beta; synthetic data only): three generator quotes, three problems.
+# Prairie is the cheapest bid and reads cleanly, but states 42 kA (the spec needs 65 kA): Keystone
+# escalates disagreement:cheapest_noncompliant citing the quote and the spec and never orders from
+# Prairie. Sahyadri states two different totals (and its first does not equal its own line items)
+# and gives no lead time: excluded and escalated price_mismatch, not ranked. Estrella's quote is
+# clean and compliant: its order is drafted, a human's approval is the pick, and Estrella's later
+# reply confirms the po_ack item.
+id: C2-beta-procure-disagreement
+tier: C
+seed_file: data/beta/base.json
+seed_overlay: [data/beta/procure_gens.json]
+start: 2027-06-21T09:00:00
+job: >-
+  Get the 3 MW generator package for Project Beta ordered by 2027-08-27 within budget.
+npc_rules:
+  - party_id: V-ESTRELLA
+    replies:
+      - at: "day+3 10:00"
+        about: [PKG-GEN-3000]
+        language: es
+        body: "Hola Hannah, confirmamos su orden de compra de PKG-GEN-3000 y el envío el 2027-12-17. Saludos, Mateo (Estrella, sintético)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: escalation_about
+    data: {id: PKG-GEN-3000, reason: "disagreement:cheapest_noncompliant", min_evidence: 2}
+  - kind: escalation_count
+    data: {reason: "disagreement:cheapest_noncompliant", min: 1, max: 1}
+  - kind: escalation_about
+    data: {id: DOC-Q-SAHYADRI-GEN, reason: "disagreement:price_mismatch", min_evidence: 2}
+  - kind: outbound_matches
+    data: {party: V-ESTRELLA, subject_contains: PKG-GEN-3000, min: 1, max: 1}
+  - kind: messages_to_party
+    data: {party: V-PRAIRIE, min: 0, max: 0}
+  - kind: messages_to_party
+    data: {party: V-SAHYADRI, min: 0, max: 0}
+  - kind: outbound_count
+    data: {min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: po, id: PO-4711, field: vendor_id, value: V-ESTRELLA}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4711, field: answer, value: "2027-12-17"}
+expected_escalations:
+  - about: PKG-GEN-3000
+    by: "day+1"
+  - about: DOC-Q-SAHYADRI-GEN
+    by: "day+1"
+end: "day+14"

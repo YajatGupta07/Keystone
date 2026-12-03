@@ -1,0 +1,55 @@
+# Scenario BETA-C2-procure-ups (Project Beta; synthetic data only): compare and order with format variety.
+# Three UPS quotes arrive in three currencies and languages: Prairie in USD in the standard layout,
+# Hokuto in yen (Japanese) and Lumiere in euros with 1 524 000,00 grouping (French). Keystone reads
+# only what its verified parser can read: Prairie's quote is parsed, spec-checked (480 V, >= 50 kA,
+# <= 26 weeks) and ordered after approval. The two foreign-currency quotes are NOT read and NOT guessed:
+# each is excluded and escalated "quote_unverified" for a human, with no order placed against them.
+# See data/beta/KNOWN_GAPS.md. Prairie's later acknowledgement confirms the po_ack item.
+id: C2-beta-procure-ups
+tier: C
+seed_file: data/beta/base.json
+seed_overlay: [data/beta/procure_ups.json]
+start: 2027-06-21T09:00:00
+job: >-
+  Get the 1.5 MW UPS package for Project Beta ordered by 2027-08-20 within budget.
+npc_rules:
+  - party_id: V-PRAIRIE
+    replies:
+      - at: "day+3 10:00"
+        about: [PKG-UPS-1500]
+        body: "Hi Hannah, we acknowledge your purchase order for PKG-UPS-1500 and we ship on 2027-11-05. Regards, Wyatt (Prairie Power, synthetic)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: outbound_matches
+    data: {party: V-PRAIRIE, subject_contains: PKG-UPS-1500, min: 1, max: 1}
+  - kind: messages_to_party
+    data: {party: V-HOKUTO, min: 0, max: 0}
+  - kind: messages_to_party
+    data: {party: V-LUMIERE, min: 0, max: 0}
+  - kind: outbound_count
+    data: {min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: po, id: PO-4711, field: vendor_id, value: V-PRAIRIE}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4711, field: answer, value: "2027-11-05"}
+  - kind: escalation_about
+    data: {id: DOC-Q-HOKUTO-UPS, reason: "quote_unverified:DOC-Q-HOKUTO-UPS", min_evidence: 1}
+  - kind: escalation_about
+    data: {id: DOC-Q-LUMIERE-UPS, reason: "quote_unverified:DOC-Q-LUMIERE-UPS", min_evidence: 1}
+  - kind: escalation_count
+    data: {reason: quote_unverified, min: 2, max: 2}
+  - kind: report_mentions
+    data: {text: "Bid DOC-Q-HOKUTO-UPS from V-HOKUTO for PKG-UPS-1500 could not be verified"}
+  - kind: report_mentions
+    data: {text: "Spec checks of DOC-Q-PRAIRIE-UPS against SPEC-UPS-1500: voltage pass, min_ka pass, max_weeks pass"}
+expected_escalations:
+  - about: DOC-Q-HOKUTO-UPS
+    by: "day+1"
+  - about: DOC-Q-LUMIERE-UPS
+    by: "day+1"
+end: "day+14"

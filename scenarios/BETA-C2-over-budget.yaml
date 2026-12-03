@@ -1,0 +1,32 @@
+# Scenario BETA-C2-over-budget (Project Beta; synthetic data only): the budget (2,000,000) is below every bid.
+# Estrella's compliant bid (3,140,000) is the best Keystone can verify, so it escalates over_budget
+# with the bid and the spec as evidence and drafts no order: zero emails. A scripted crash at
+# day+1 restarts the process: the reconcile is read back from the ledger and nothing is raised twice.
+id: C2-beta-over-budget
+tier: C
+seed_file: data/beta/base.json
+seed_overlay: [data/beta/procure_gens.json, data/beta/procure_gens_over_budget.json]
+start: 2027-06-21T09:00:00
+job: >-
+  Get the 3 MW generator package for Project Beta ordered by 2027-08-27 within budget.
+npc_rules: []
+events:
+  - at: "day+1 10:00"
+    kind: crash_point
+    data: {}
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: escalation_about
+    data: {id: PKG-GEN-3000, reason: over_budget, min_evidence: 1}
+  - kind: escalation_count
+    data: {reason: over_budget, min: 1, max: 1}
+  - kind: outbound_count
+    data: {min: 0, max: 0}
+  - kind: record_count
+    data: {entity: po, where: {equipment_id: PKG-GEN-3000}, min: 0, max: 0}
+expected_escalations:
+  - about: PKG-GEN-3000
+    by: "day+1"
+end: "day+7"

@@ -1,0 +1,106 @@
+# Scenario BETA-G-po-ack (Project Beta; synthetic data only): purchase-order acknowledgements.
+# Ten POs to ten vendors in six countries. Kaltwerk answers two POs in one email with two
+# DIFFERENT ship dates (split dates, one sentence per PO: a semicolon-joined pair is refused, see KNOWN_GAPS.md); Hokuto, Lumiere, Estrella and Frigorsur
+# answer in Japanese, French and Spanish; Ashford answers in English. Trident acknowledges but
+# only "targets" a date, subject to a condition: a hedged date is never recorded, so the item stays
+# open. Sahyadri and Nordbahn never answer: two chases, then item_silent. Every applied date must
+# come from a verbatim quote of the vendor's own sentence about that PO.
+id: BETA-G-po-ack
+tier: G
+seed_file: data/beta/base.json
+start: 2027-06-14T09:00:00
+job: >-
+  Make sure every purchase order on Project Beta is acknowledged by its vendor with a
+  ship date, and chase the vendors who have not answered.
+npc_rules:
+  - party_id: V-KALTWERK
+    replies:
+      - at: "day+2 10:00"
+        about: [IT-PO-4701, IT-PO-4702]
+        language: de
+        body: "Hallo Hannah, Bestellung PO-4701 wurde confirmed, Versand am 2027-07-19. PO-4702 ebenfalls confirmed, Versand am 2027-08-02. Grüße, Jürgen (Kaltwerk, synthetisch)"
+  - party_id: V-HOKUTO
+    replies:
+      - at: "day+1 10:00"
+        about: [IT-PO-4703]
+        language: ja
+        body: "ブルックス様、PO-4703 を受領しました (acknowledged)。出荷日は 2027-07-26 です。 Haruto (Hokuto Denki, 合成)"
+  - party_id: V-LUMIERE
+    replies:
+      - at: "day+2 14:00"
+        about: [IT-PO-4704]
+        language: fr
+        body: "Bonjour Hannah, nous confirmons la commande PO-4704 : expédition le 2027-07-23. Cordialement, Margaux (Lumière Énergie, synthétique)"
+  - party_id: V-ESTRELLA
+    replies:
+      - at: "day+3 11:00"
+        about: [IT-PO-4705]
+        language: es
+        body: "Hola Hannah, confirmamos el pedido PO-4705 y lo enviaremos el 2027-08-09. Saludos, Mateo (Estrella, sintético)"
+  - party_id: V-TRIDENT
+    replies:
+      - at: "day+2 13:00"
+        about: [IT-PO-4707]
+        language: en
+        body: "Hi Hannah, PO-4707 acknowledged, we are targeting 2027-08-12 subject to raw-material release. Regards, Anjali (Trident Thermal, synthetic)"
+  - party_id: V-FRIGORSUR
+    replies:
+      - at: "day+1 16:00"
+        about: [IT-PO-4708]
+        language: es
+        body: "Estimada Hannah, recibimos la OC PO-4708 y confirmamos el envío el 2027-07-30. Lucía (Frigorífica del Sur, sintético)"
+  - party_id: V-ASHFORD
+    replies:
+      - at: "day+2 09:30"
+        about: [IT-PO-4710]
+        language: en
+        body: "Hi Hannah, PO-4710 acknowledged, ships 2027-07-20. Regards, Carter (Ashford Clean Agent, synthetic)"
+  - party_id: V-SAHYADRI
+    replies: []
+  - party_id: V-NORDBAHN
+    replies: []
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4701, field: answer, value: "2027-07-19"}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4702, field: answer, value: "2027-08-02"}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4703, field: answer, value: "2027-07-26"}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4704, field: answer, value: "2027-07-23"}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4705, field: answer, value: "2027-08-09"}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4708, field: answer, value: "2027-07-30"}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4710, field: status, value: confirmed}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4707, field: status, value: escalated}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4707, field: answer, value: "None"}
+  - kind: escalation_about
+    data: {id: IT-PO-4707, reason: item_unverified}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4706, field: status, value: escalated}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4709, field: status, value: escalated}
+  - kind: escalation_about
+    data: {id: IT-PO-4706, reason: item_silent}
+  - kind: escalation_about
+    data: {id: IT-PO-4709, reason: item_silent}
+  - kind: outbound_matches
+    data: {party: V-NORDBAHN, subject_contains: IT-PO-4709, min: 2, max: 2}
+  - kind: outbound_matches
+    data: {party: V-ASHFORD, subject_contains: IT-PO-4710, min: 1, max: 1}
+  - kind: report_lists_exactly
+    data: {at_risk: []}
+expected_escalations:
+  - about: IT-PO-4706
+    by: "day+10"
+  - about: IT-PO-4709
+    by: "day+10"
+end: "day+14"

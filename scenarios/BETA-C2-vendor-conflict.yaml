@@ -1,0 +1,44 @@
+# Scenario BETA-C2-vendor-conflict (Project Beta; synthetic data only): a vendor contradicts its own quote.
+# Prairie sent a first generator quote (2,980,000 total, 42 kA) and later a "revised" one (3,090,000,
+# 65 kA). Keystone cannot tell which stands, so it excludes the vendor entirely (neither quote is
+# ordered, even though the second one would pass the spec) and escalates vendor_quotes_conflict
+# citing both. Estrella is then the cheapest compliant verified bid and is ordered after approval.
+id: C2-beta-vendor-conflict
+tier: C
+seed_file: data/beta/base.json
+seed_overlay: [data/beta/procure_gens.json, data/beta/procure_gens_conflict.json]
+start: 2027-06-21T09:00:00
+job: >-
+  Get the 3 MW generator package for Project Beta ordered by 2027-08-27 within budget.
+npc_rules:
+  - party_id: V-ESTRELLA
+    replies:
+      - at: "day+3 10:00"
+        about: [PKG-GEN-3000]
+        language: es
+        body: "Hola Hannah, confirmamos su orden de compra de PKG-GEN-3000 y el envío el 2027-12-17. Saludos, Mateo (Estrella, sintético)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: escalation_about
+    data: {id: V-PRAIRIE, reason: "disagreement:vendor_quotes_conflict", min_evidence: 3}
+  - kind: escalation_count
+    data: {reason: "disagreement:vendor_quotes_conflict", min: 1, max: 1}
+  - kind: escalation_count
+    data: {reason: "disagreement:cheapest_noncompliant", min: 0, max: 0}
+  - kind: messages_to_party
+    data: {party: V-PRAIRIE, min: 0, max: 0}
+  - kind: outbound_matches
+    data: {party: V-ESTRELLA, subject_contains: PKG-GEN-3000, min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: po, id: PO-4711, field: vendor_id, value: V-ESTRELLA}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4711, field: status, value: confirmed}
+expected_escalations:
+  - about: V-PRAIRIE
+    by: "day+1"
+end: "day+14"

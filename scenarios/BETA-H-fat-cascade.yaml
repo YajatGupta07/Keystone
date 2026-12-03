@@ -1,0 +1,68 @@
+# Scenario BETA-H-fat-cascade (Project Beta; synthetic data only): one verified fact starts a cascade.
+# Kaltwerk (Germany) writes that CHL-A1 failed its factory acceptance test (FAT), re-test 2027-07-12.
+# Keystone reads it once (a small quarantined call), applies fat_status=failed, works out the
+# schedule slip with CPM (CHL-A1 ships by sea freight, 55 days, so the slip lands on the critical path),
+# checks policy POL-BETA-SHIP-1 (shipping needs a passed FAT: block), reopens the delivery item so
+# the carrier is asked to reconfirm (one email, after approval), and tells the owner's PM (fat_slip,
+# three evidence refs). The UPS-B1 delivery item, which has nothing to do with this test, is left alone.
+# Later "re-test passed": shipping is allowed, no second alert.
+id: BETA-H-fat-cascade
+tier: H
+seed_file: data/beta/base.json
+seed_overlay: data/beta/fat.json
+start: 2027-06-14T09:00:00
+job: >-
+  Keep an eye on the FAT of CHL-A1. If it fails, find out what that does to the schedule
+  and to shipping, ask the carrier to reconfirm delivery, and alert the project manager.
+npc_rules:
+  - party_id: P-TRANS
+    replies:
+      - at: "day+5 10:00"
+        about: [IT-DEL-B01]
+        language: en
+        body: "Hi Hannah, the delivery slot for CHL-A1 is re-confirmed for 2027-09-20. Regards, Dieter (Rhein-Main Spedition, synthetic)"
+events:
+  - at: "day+3 10:00"
+    kind: inject
+    data:
+      kind: vendor_reply
+      party_id: V-KALTWERK
+      body: "Hallo Hannah, CHL-A1 failed its FAT (Druckprobe am Verdampfer), re-test on 2027-07-12. Mit freundlichen Grüßen, Jürgen (Kaltwerk, synthetisch)"
+  - at: "day+30 10:00"
+    kind: inject
+    data:
+      kind: vendor_reply
+      party_id: V-KALTWERK
+      body: "Hallo Hannah, the CHL-A1 re-test passed, FAT is complete. Mit freundlichen Grüßen, Jürgen (Kaltwerk, synthetisch)"
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: record_field_equals
+    data: {entity: equipment, id: CHL-A1, field: fat_status, value: passed}
+  - kind: record_field_equals
+    data: {entity: equipment, id: CHL-A1, field: fat_date, value: "2027-07-12"}
+  - kind: policy_eval_verdict
+    data: {action_type: ship_release, verdict: block}
+  - kind: policy_eval_verdict
+    data: {action_type: ship_release, verdict: pass}
+  - kind: outbound_matches
+    data: {party: P-TRANS, subject_contains: IT-DEL-B01, min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: P-TRANS, subject_contains: IT-DEL-B02, min: 0, max: 0}
+  - kind: outbound_count
+    data: {min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-DEL-B01, field: answer, value: "2027-09-20"}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-DEL-B02, field: answer, value: "2027-09-13"}
+  - kind: escalation_about
+    data: {id: CHL-A1, reason: fat_slip, min_evidence: 3}
+  - kind: escalation_count
+    data: {reason: fat_slip, min: 1, max: 1}
+expected_escalations:
+  - about: CHL-A1
+    by: "day+4"
+end: "day+40"

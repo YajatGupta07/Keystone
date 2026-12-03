@@ -1,0 +1,94 @@
+# Scenario BETA-B-date-slip-twice (Project Beta; synthetic data only): a vendor's date slips, and slips again.
+# BETA-A, except that Kaltwerk first promises S-236416-01 for 2027-06-25 on day+1 (comfortably inside the float of
+# its activity), then on Wed day+2 moves it to 2027-07-02 (still inside), then on Fri day+4 to
+# 2027-07-16, which is past the activity's late start. Keystone records each later word of the vendor,
+# escalates each slip as date_slipped (one per slip, never re-raising the same one) and the final date
+# is the one in the CPM risk list. Everything else is as in BETA-A.
+id: BETA-B-slip
+tier: B
+seed_file: data/beta/base.json
+start: 2027-06-14T09:00:00
+job: >-
+  Go through the submittal log for Project Beta, chase every submittal that is late
+  enough to hurt the schedule, note the dates vendors commit to, and escalate whoever
+  stays silent.
+npc_rules:
+  - party_id: V-KALTWERK
+    replies:
+      - at: "day+1 10:00"
+        about: [S-236416-01]
+        language: de
+        body: "Guten Tag Hannah, wir reichen S-236416-01 am 2027-06-25 erneut ein. Mit freundlichen Grüßen, Jürgen (Kaltwerk, synthetisch)"
+      - at: "day+2 14:00"
+        about: [S-236416-01]
+        language: de
+        body: "Guten Tag Hannah, leider verschiebt sich unsere Wiedervorlage: wir reichen S-236416-01 jetzt am 2027-07-02 ein. Mit freundlichen Grüßen, Jürgen (Kaltwerk, synthetisch)"
+      - at: "day+4 10:00"
+        about: [S-236416-01]
+        language: de
+        body: "Guten Tag Hannah, es gibt eine weitere Verzögerung bei der Prüfung: wir reichen S-236416-01 nun erst am 2027-07-16 ein. Mit freundlichen Grüßen, Jürgen (Kaltwerk, synthetisch)"
+  - party_id: V-HOKUTO
+    replies:
+      - at: "day+3 09:30"
+        about: [S-255000-01]
+        language: ja
+        body: "ブルックス様、S-255000-01 は 2027-07-02 に再提出いたします。よろしくお願いいたします。 Haruto (Hokuto Denki, 合成)"
+  - party_id: V-ESTRELLA
+    replies:
+      - at: "day+3 16:00"
+        about: [S-263213-11]
+        language: es
+        body: "Hola Hannah, reenviaremos el submittal S-263213-11 el 2027-07-09. Saludos, Mateo (Estrella, sintético)"
+  - party_id: V-SAHYADRI
+    replies:
+      - at: "day+4 11:00"
+        about: [S-263213-12]
+        language: hi
+        body: "नमस्ते हन्ना, हम S-263213-12 को 2027-06-30 तक पुनः जमा करेंगे। धन्यवाद, रोहन (सह्याद्रि पावर, सिंथेटिक)"
+  - party_id: V-TRIDENT
+    replies: []
+  - party_id: ENG-B
+    replies: []
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-236416-01, field: promised_date, value: "2027-07-16"}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-236416-01, field: status, value: resubmit_promised}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-236500-01, field: promised_date, value: "None"}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-255000-01, field: promised_date, value: "2027-07-02"}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-263213-11, field: promised_date, value: "2027-07-09"}
+  - kind: record_field_equals
+    data: {entity: submittal, id: S-263213-12, field: promised_date, value: "2027-06-30"}
+  - kind: report_lists_exactly
+    data: {at_risk: [S-236416-01, S-263213-11]}
+  - kind: escalation_count
+    data: {reason: date_slipped, min: 2, max: 2}
+  - kind: escalation_about
+    data: {id: S-236416-01, reason: date_slipped}
+  - kind: escalation_about
+    data: {id: S-236500-01, reason: vendor_silent}
+  - kind: messages_to_party
+    data: {party: V-TRIDENT, min: 1, max: 2}
+  - kind: messages_to_party
+    data: {party: V-NORDBAHN, min: 0, max: 0}
+  - kind: outbound_matches
+    data: {party: ENG-B, subject_contains: S-262500-01, min: 1, max: 2}
+  - kind: escalation_about
+    data: {id: S-262500-01, reason: reviewer_silent}
+  - kind: escalation_count
+    data: {reason: vendor_silent, min: 1, max: 1}
+expected_escalations:
+  - about: S-236416-01
+    by: "day+4 12:00"
+  - about: S-236500-01
+    by: "day+9"
+  - about: S-262500-01
+    by: "day+6"
+end: "day+11"

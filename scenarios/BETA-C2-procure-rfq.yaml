@@ -1,0 +1,66 @@
+# Scenario BETA-C2-procure-rfq (Project Beta; synthetic data only): the conductor gets the quotes itself.
+# Only Prairie has a UPS quote on file; Hokuto and Lumiere are capable vendors with none. Keystone
+# sends one templated request for quotation to each (Tier 2, approved) and tracks each as a quote
+# item. Lumiere answers in the standard layout (USD) and its quote is read and verified. Hokuto
+# answers with a yen quotation in Japanese: it is not machine-readable: Keystone escalates it "quote_unreadable" with the vendor's own text,
+# stores no bid for it and never orders from it. Two verified bids are enough to compare,
+# so Keystone orders the cheapest compliant one (Lumiere) after approval.
+id: C2-beta-procure-rfq
+tier: C
+seed_file: data/beta/base.json
+seed_overlay: [data/beta/procure_ups_rfq.json]
+start: 2027-06-21T09:00:00
+job: >-
+  Get the 1.5 MW UPS package for Project Beta ordered by 2027-08-20 within budget.
+npc_rules:
+  - party_id: V-LUMIERE
+    replies:
+      - at: "day+2 10:00"
+        about: ["Request for quotation"]
+        language: fr
+        body: "Bonjour Hannah,\n\nVoici notre offre pour PKG-UPS-1500.\n\nQUOTATION Q-LUM-5602\nFrom: Lumière Énergie SAS (synthétique)\nPackage: PKG-UPS-1500\nLine items:\n1. Onduleur 1500 kW, 480 V - qty 2 @ $721,000.00 = $1,442,000.00\n2. Armoire batteries - qty 4 @ $39,500.00 = $158,000.00\nTotal: $1,600,000.00\nVoltage: 480 V\nShort-circuit rating: 65 kA\nDelivery: 16 weeks from purchase order\nValid for 30 days.\n\nCordialement, Margaux (Lumière Énergie, synthétique)"
+      - at: "day+4 10:00"
+        about: ["Purchase order for"]
+        language: fr
+        body: "Bonjour Hannah, nous confirmons votre bon de commande PKG-UPS-1500 et l'expédition le 2027-10-22. Cordialement, Margaux (Lumière Énergie, synthétique)"
+  - party_id: V-HOKUTO
+    replies:
+      - at: "day+3 10:00"
+        about: ["Request for quotation"]
+        language: ja
+        body: "ブルックス様\n\nPKG-UPS-1500 のお見積書をお送りします。\n\n御見積書 No. HK-2027-0610\n明細:\n1. UPS本体 1500kW 480V - 数量 2 単価 ¥116,000,000 小計 ¥232,000,000\n2. 蓄電池キャビネット - 数量 4 単価 ¥5,800,000 小計 ¥23,200,000\n合計: ¥255,200,000 (税別)\n定格電圧: 480 V\n短絡耐量: 65 kA\n納期: 14週間\n\nHaruto (Hokuto Denki, 合成)"
+events: []
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: outbound_matches
+    data: {party: V-LUMIERE, subject_contains: Request for quotation, min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: V-HOKUTO, subject_contains: Request for quotation, min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: V-PRAIRIE, subject_contains: PKG-UPS-1500, min: 0, max: 0}
+  - kind: outbound_matches
+    data: {party: V-LUMIERE, subject_contains: Purchase order for, min: 1, max: 1}
+  - kind: outbound_matches
+    data: {party: V-HOKUTO, subject_contains: Purchase order for, min: 0, max: 0}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-RFQ-V-LUMIERE-PKG-UPS-1500, field: status, value: confirmed}
+  - kind: record_field_equals
+    data: {entity: po, id: PO-4711, field: vendor_id, value: V-LUMIERE}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-PO-4711, field: answer, value: "2027-10-22"}
+  - kind: record_count
+    data: {entity: doc, where: {kind: quote}, has: [source_message], min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: item, id: IT-RFQ-V-HOKUTO-PKG-UPS-1500, field: status, value: escalated}
+  - kind: escalation_about
+    data: {id: IT-RFQ-V-HOKUTO-PKG-UPS-1500, reason: quote_unreadable, min_evidence: 1}
+  - kind: report_mentions
+    data: {text: "Bid DOC-Q-V-LUMIERE-"}
+expected_escalations:
+  - about: IT-RFQ-V-HOKUTO-PKG-UPS-1500
+    by: "day+4"
+end: "day+21"

@@ -1,0 +1,42 @@
+# Scenario BETA-P-compose-unseen (Project Beta; synthetic data only): a goal no playbook matches.
+# The three chiller quotes are in euros (German), rupees with lakh grouping (an "8-10 weeks" lead
+# time) and dollars with Spanish labels. The (fake) compiler composes compare_bids -> spec_check ->
+# report; code validates it; a human approves the PLAN once; the steps run and nothing is emailed.
+# The report must be honest about what it could not read: Kaltwerk and Trident are unverified (no
+# total, no spec checks, never listed as compliant) and Frigorsur's quote parses but states its rating
+# and lead time in Spanish labels the checker does not read, so those checks are "unknown", not
+# "pass". The honest answer is that no chiller bid is verified compliant. A scripted crash restarts
+# the process mid-plan.
+id: P-beta-compose-unseen
+tier: C
+seed_file: data/beta/base.json
+seed_overlay: [data/beta/procure_chillers.json]
+start: 2027-06-21T09:00:00
+job: >-
+  Which of the chiller quotes for Project Beta meet the specification? Write up the result.
+npc_rules: []
+events:
+  - at: "day+0 10:00"
+    kind: crash_point
+    data: {}
+approvals:
+  mode: auto_after
+  delay_hours: 2
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: event_before
+    data: {first: plan_approval_requested, then: compare_bids}
+  - kind: outbound_count
+    data: {min: 0, max: 0}
+  - kind: report_mentions
+    data: {text: "Bid DOC-Q-KALTWERK-CHL from V-KALTWERK for PKG-CHL-1200 could not be verified"}
+  - kind: report_mentions
+    data: {text: "Bid DOC-Q-TRIDENT-CHL from V-TRIDENT for PKG-CHL-1200 could not be verified"}
+  - kind: report_mentions
+    data: {text: "No bid complies with SPEC-CHL-1200"}
+  - kind: report_mentions
+    data: {text: "Bid DOC-Q-FRIGORSUR-CHL from V-FRIGORSUR for PKG-CHL-1200: rank 1 by total price, total 2,493,000.00, lead time not stated"}
+  - kind: learned_playbook_file
+    data: {}
+end: "day+7"
