@@ -309,8 +309,9 @@ def ui(
 ) -> None:
     """The live demo page: pick a job, step the agent, approve or reject every external action."""
     from keystone_agent.ui import UiApp, make_server
-    profile = active_profile(profile)  # default groq; KEYSTONE_PROFILE or --profile picks another
-    os.environ[PROFILE_ENV] = profile  # so the page hints name the profile in use
+    profile = profile or (None if config else active_profile())  # a --config's own [llm] wins
+    if profile:
+        os.environ[PROFILE_ENV] = profile  # so the page hints name the profile in use
 
     sp = _specialists(specialists)
     host = Host(

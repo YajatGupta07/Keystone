@@ -423,3 +423,21 @@ def test_bench_models_config_without_profile_is_loaded(tmp_path, monkeypatch):
     toml.write_text(FAKE_TOML.format(cassettes=tmp_path.as_posix()))
     runner.invoke(app, ["bench-models", "--config", str(toml), "--out-dir", str(tmp_path)])
     assert seen["models"] == ["fake"]
+
+
+def _spy_load(monkeypatch):
+    seen = {}
+
+    def fake(config, profile, mode="live"):
+        seen.update(profile=profile, mode=mode)
+        raise cli.typer.Exit(0)
+
+    monkeypatch.setattr(cli, "_load", fake)
+    return seen
+
+
+def test_ui_with_config_does_not_force_a_profile(tmp_path, monkeypatch):
+    monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
+    seen = _spy_load(monkeypatch)
+    runner.invoke(app, ["ui", "--config", str(tmp_path / "c.toml"), "--no-open"])
+    assert seen["profile"] is None
