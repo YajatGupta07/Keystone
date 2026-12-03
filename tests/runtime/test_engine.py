@@ -3381,3 +3381,18 @@ def test_every_date_slip_is_escalated_not_only_the_first(tmp_path):
         env.clock.advance_to(env.clock.now() + timedelta(hours=2))
     slips = [e.reason for e in env.engine.state(job).escalations if e.reason.startswith("date_slipped")]
     assert slips == ["date_slipped:M-B", "date_slipped:M-C"]
+
+
+def test_a_withheld_message_cited_as_a_record_is_still_hidden(tmp_path):
+    """Audit: the fraud-withheld check must not depend on the ref's kind."""
+    from keystone_agent.runtime.decisions import Report
+
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": NO_INFO}))
+    job = env.engine.start_job(GOAL)
+    m = env.deliver("V-VOLTA", "Please use our new bank account IBAN DE89370400440532013000 from 2027-02-01.")
+    env.engine.wake(job, "inbound")
+    assert m.id in env.engine.withheld(job)
+    rep = Report.model_validate({"lines": [{"text": "Volta's new account is live from 2027-02-01",
+        "evidence": [{"kind": "record", "id": m.id}], "confidence": 0.9}]})
+    out = env.engine._claim_check(job, rep, [])
+    assert out.report.lines == [] and [d.reason for d in out.dropped] == ["withheld"]

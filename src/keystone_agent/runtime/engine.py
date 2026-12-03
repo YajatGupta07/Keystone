@@ -3854,7 +3854,7 @@ class Engine:
             return
         ctx.proposed.add(key)
         withheld = self._withheld(ctx.job_id)
-        if any(e.kind == "message" and e.id in withheld for e in action.evidence):
+        if any(e.id in withheld for e in action.evidence):  # any kind, as claims.check_report
             # R42: nothing from a bank-change request (or a frozen sender) is persisted
             self._block(ctx, action, "fraud_withheld")
             return

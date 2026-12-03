@@ -368,7 +368,7 @@ class Explainer:
         now = cited_content_sha256(self.world.store, refs)
         out = []
         for ref in refs:
-            withheld = ref.kind == "message" and ref.id in hidden
+            withheld = ref.id in hidden
             text = None if withheld else resolver.text_of(ref)
             if text is not None and len(text) > TEXT_LIMIT:
                 text = text[: TEXT_LIMIT - 3] + "..."

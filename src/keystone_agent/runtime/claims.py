@@ -233,7 +233,7 @@ def check_report(
     lines = []
     dropped: list[DroppedClaim] = []
     for line in report.lines:
-        hidden = [e for e in line.evidence if e.kind == "message" and e.id in withheld]
+        hidden = [e for e in line.evidence if e.id in withheld]  # any kind: a record ref to M-id leaks it too
         kept = [e for e in line.evidence if e not in hidden and resolver.resolves(e)]
         if not kept:
             reason = "withheld" if hidden else "no_evidence"
