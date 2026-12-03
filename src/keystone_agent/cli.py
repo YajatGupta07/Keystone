@@ -197,7 +197,8 @@ def run(
     except ReplayMiss as e:  # R67 F2b: not a missing key
         typer.echo(
             f"cassette missing or out of date for {scenario.id}: "
-            f"re-record with --mode record --profile {active_profile(profile)}",
+            f"re-record with --mode record"
+            + (f" --profile {cfg.profile}" if cfg.profile else f" --config {config}" if config else ""),
             err=True,
         )
         typer.echo(str(e), err=True)
