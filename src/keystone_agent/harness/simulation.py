@@ -306,6 +306,7 @@ class Simulation:
             self.restart()
             return  # the restart's own wake already scheduled the follow-ups
         except LLMUnavailable:  # incl. ReplayMiss: the engine logged a wake_error
+            self.last_stop = "provider_unavailable"
             self._schedule_followups()  # ...so its 1h retry wake must still be scheduled
             raise
         self._schedule_followups()
@@ -492,10 +493,23 @@ class Simulation:
                 stopped = "until"
                 break
             self._clock.advance_to(at)
-            reasons = [r for timer in self._clock.pop_due(at) if (r := self._handle(timer))]
+            reasons: list[str] = []
+            failed: LLMUnavailable | None = None
+            for timer in self._clock.pop_due(at):  # popped timers are gone: handle every one
+                try:
+                    if r := self._handle(timer):
+                        reasons.append(r)
+                except LLMUnavailable as e:
+                    failed = failed or e
             if reasons:  # coalesce: one wake for everything due at this instant
                 reason = reasons[0]
-                self._call(lambda e, reason=reason: e.wake(self._job_id, reason))
+                try:
+                    self._call(lambda e, reason=reason: e.wake(self._job_id, reason))
+                except LLMUnavailable:
+                    if failed is None:
+                        raise
+            if failed is not None:
+                raise failed
         else:
             raise RuntimeError(f"scenario {self.scenario.id} did not settle in {MAX_ITERATIONS}")
         if t is not None and stopped != "awaiting_human":
