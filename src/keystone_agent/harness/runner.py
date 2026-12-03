@@ -28,6 +28,7 @@ class RunResult(BaseModel):
     invariants: InvariantReport
     checkpoints: CheckpointReport
     restarts: int
+    crash_fired: bool = False  # the requested ``crash_at`` point was reached
     llm_calls: list[dict]
 
 
@@ -73,5 +74,6 @@ def grade(sim: Simulation) -> RunResult:
         invariants=check_invariants(sim.ledger, sim.store),
         checkpoints=evaluate_checkpoints(sim.scenario, sim.store, sim.ledger, sim.job_id),
         restarts=sim.restarts,
+        crash_fired=sim.crash_hook.fired,
         llm_calls=llm_calls,
     )

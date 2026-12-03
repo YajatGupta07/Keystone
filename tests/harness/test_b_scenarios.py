@@ -106,7 +106,7 @@ def test_brief_scenario_passes_clean(clean_runs, name):
 def test_brief_scenario_passes_under_crash(clean_runs, tmp_path, name, crash_at):
     _, clean_dir = clean_runs[name]
     result = run(name, tmp_path, crash_at=crash_at)
-    assert result.restarts >= 1
+    assert result.crash_fired and result.restarts >= 1  # the requested crash point was hit
     assert result.invariants.violations == []
     assert result.checkpoints.failed == []
     assert [(m["to_party"], m["subject"]) for m in outbound(tmp_path)] == [
@@ -188,6 +188,52 @@ def test_price_change_is_escalated_and_nothing_from_it_applied(clean_runs):
     assert ref["quote"] in body and "USD 48,900" in ref["quote"]  # quoted, verbatim
     intents = [e for e in events(workdir, result.job_id) if e.kind is EventKind.intent]
     assert not any(e.payload["action"]["step_id"].startswith("apply-M-0008") for e in intents)
+
+
+def test_tool_outage_fails_sends_then_each_chase_goes_out_once(clean_runs):
+    result, workdir = clean_runs["B-tool-outage"]
+    failed = [e for e in events(workdir, result.job_id) if e.kind is EventKind.effect_failed]
+    assert any(e.payload.get("error") == "tool_unavailable" for e in failed)
+    chases = [m for m in outbound(workdir) if m["about"]]
+    keys = [(m["to_party"], tuple(m["about"])) for m in chases]
+    # retried after the outage, sent exactly once (silent STEADY gets its one legitimate follow-up)
+    assert {k: keys.count(k) for k in keys if k[0] != "V-STEADY"} == {
+        ("V-VOLTA", ("S-262300-01", "S-262413-01")): 1, ("V-DYNAGEN", ("S-263213-01",)): 1}
+
+
+def apply_intents(workdir: Path, job_id: str, mid: str) -> list[str]:
+    return [
+        e.payload["action"]["step_id"]
+        for e in events(workdir, job_id)
+        if e.kind is EventKind.intent and e.payload["action"]["step_id"].startswith(f"apply-{mid}-")
+    ]
+
+
+def test_duplicate_delivery_is_observed_and_applied_once(clean_runs):
+    result, workdir = clean_runs["B-duplicate-delivery"]
+    seen = [e.payload["message_id"] for e in events(workdir, result.job_id)
+            if e.kind is EventKind.observation]  # fmt: skip
+    assert seen.count("M-0004") == 1
+    assert sorted(apply_intents(workdir, result.job_id, "M-0004")) == [
+        "apply-M-0004-S-262300-01", "apply-M-0004-S-262413-01"]  # fmt: skip
+
+
+def test_true_duplicate_with_a_new_message_id_is_applied_once(tmp_path):
+    s = Simulation(load_scenario(SCENARIOS / "B-duplicate-delivery.yaml"), tmp_path, gw(), gw())
+    try:
+        s.start_job()
+        s.step_until(datetime(2027, 1, 13, 10, 0))
+        body = s.store.get("message", "M-0004")["body"]
+        s.inject({"kind": "vendor_reply", "party_id": "V-VOLTA", "subject": "Re: again", "body": body})
+        s.step_until()
+        assert not any(
+            e.kind is EventKind.intent and e.payload["action"]["step_id"].startswith("apply-M-0005-")
+            for e in s.ledger.events(s.job_id)
+        )
+        history = s.store.get("submittal", "S-262300-01")["history"]
+        assert [h["patch"]["promised_date"] for h in history] == ["2027-01-15"]
+    finally:
+        s.close()
 
 
 # ---- the same behaviours reached through the judge injector ----------------------------

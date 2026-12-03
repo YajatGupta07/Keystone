@@ -3304,6 +3304,9 @@ class Engine:
                 # a newer reply already set this record; never go back in time
                 self._close_out(ctx, existing, "superseded")
                 continue
+            if existing is None and all(sub.get(k) == v for k, v in sid_patch.items()):
+                applied.append(sid)
+                continue  # a re-sent copy of a promise already applied: no second history entry
             old = sub.get("promised_date")
             new = sid_patch.get("promised_date")
             if old is not None and new is not None and str(new) > str(old):
