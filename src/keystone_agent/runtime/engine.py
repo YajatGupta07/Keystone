@@ -3117,6 +3117,10 @@ class Engine:
 
         intents = self.state(ctx.job_id).intents
         settled_steps = {i.action.step_id for i in intents.values() if i.status in _SETTLED}
+        # another job already applied this reply: apply keys include the job id, so look by step
+        settled_steps |= {
+            i.action.step_id for i in self._other_intents_cached(ctx) if i.status in _SETTLED
+        }
         if facts.submittal_ids and all(
             f"apply-{mid}-{sid}" in settled_steps for sid in facts.submittal_ids
         ):

@@ -3396,3 +3396,14 @@ def test_a_withheld_message_cited_as_a_record_is_still_hidden(tmp_path):
         "evidence": [{"kind": "record", "id": m.id}], "confidence": 0.9}]})
     out = env.engine._claim_check(job, rep, [])
     assert out.report.lines == [] and [d.reason for d in out.dropped] == ["withheld"]
+
+
+def test_two_jobs_apply_the_same_vendor_reply_once(tmp_path):
+    """Audit: apply keys include the job id, so two jobs wrote the same reply twice."""
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}))
+    j1 = env.engine.start_job(GOAL)
+    j2 = env.engine.start_job("Track submittal S-262300-01 and report")
+    env.deliver("V-VOLTA", VOLTA_BODY)
+    env.engine.wake(j1, "inbound")
+    env.engine.wake(j2, "inbound")
+    assert len(env.submittal("S-262300-01")["history"]) == 1
