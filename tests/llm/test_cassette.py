@@ -74,3 +74,10 @@ def test_malformed_middle_line_raises_corrupt(tmp_path: Path):
     c.put("b", RawCompletion("2", None, None))
     with pytest.raises(CassetteCorrupt, match="line 2"):
         c.get("b")
+
+
+def test_provider_error_round_trips_and_old_entries_load(tmp_path):
+    c = Cassette(tmp_path / "c.jsonl")
+    c.put("k", RawCompletion("t", 1, 2, "json_validate_failed"))
+    c.put("k2", RawCompletion("t", 1, 2))
+    assert c.get("k").provider_error == "json_validate_failed" and c.get("k2").provider_error is None

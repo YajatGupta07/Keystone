@@ -65,7 +65,7 @@ class Cassette:
         entry = self.get_entry(key)
         if entry is None:
             return None
-        return RawCompletion(entry["text"], entry["input_tokens"], entry["output_tokens"])
+        return RawCompletion(entry["text"], entry["input_tokens"], entry["output_tokens"], entry.get("provider_error"))
 
     def _drop_torn_tail(self) -> None:
         """Cut a torn final write (no trailing newline) before appending, so the next entry
@@ -80,16 +80,16 @@ class Cassette:
 
     def put(self, key: str, rc: RawCompletion, latency_ms: float = 0.0) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(
-            {
-                "key": key,
-                "text": rc.text,
-                "input_tokens": rc.input_tokens,
-                "output_tokens": rc.output_tokens,
-                "latency_ms": latency_ms,
-            },
-            ensure_ascii=False,
-        )
+        entry = {
+            "key": key,
+            "text": rc.text,
+            "input_tokens": rc.input_tokens,
+            "output_tokens": rc.output_tokens,
+            "latency_ms": latency_ms,
+        }
+        if rc.provider_error:  # absent in old cassettes and when empty
+            entry["provider_error"] = rc.provider_error
+        line = json.dumps(entry, ensure_ascii=False)
         self._drop_torn_tail()
         with self.path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")

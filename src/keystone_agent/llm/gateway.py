@@ -559,7 +559,7 @@ class Gateway:
             entry = self.cassette.get_entry(key)
             if entry is not None:
                 completion = RawCompletion(
-                    entry["text"], entry["input_tokens"], entry["output_tokens"]
+                    entry["text"], entry["input_tokens"], entry["output_tokens"], entry.get("provider_error")
                 )
                 latency_ms = float(entry["latency_ms"])
                 hit = True
