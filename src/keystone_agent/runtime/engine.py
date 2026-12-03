@@ -225,6 +225,7 @@ RETRY_AFTER = timedelta(hours=1)
 MAX_CASCADE_CALLS = 12  # R69: specialist calls per wake, across its cascades
 MAX_ATTEMPTS = 3  # R50: a failing engine apply or extraction is tried this often, then escalated
 WAKE_DIED = "died"  # wake outcome: no wake_end and no wake_error (ruling R24a)
+_SILENCE_WORDS = re.compile(r"silen|no reply|not (?:respond|answer)|unrespons|no response", re.IGNORECASE)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
 _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
@@ -735,8 +736,16 @@ class Engine:
 
         # 7. escalations first (an outage while submitting must not lose them), then
         #    every action through the engine guard, the gate and the outbox
+        silent = {sid: reason for sid, _, reason, _ in self._silent_items()}
         for esc in decision.escalations:
-            self._escalate(ctx, self._normalize_about(esc))
+            esc = self._normalize_about(esc)
+            was = esc.reason
+            if esc.about in silent and _SILENCE_WORDS.search(f"{was} {esc.question}"):
+                # the code's silence rule holds for this item: the model's escalation
+                # carries the canonical cycle reason (so the rule's own later escalation
+                # dedupes onto it); its text stays, the audit note keeps its own reason
+                esc = esc.model_copy(update={"reason": silent[esc.about]})
+            self._escalate(ctx, esc, model_reason=was if esc.reason != was else None)
         for action in decision.actions:
             self._submit_proposed(ctx, action)
         self._follow_up_guard(ctx)
@@ -4093,6 +4102,7 @@ class Engine:
         esc: Escalation,
         dedupe: bool = True,
         score: ConfidenceScore | None = None,
+        model_reason: str | None = None,
     ) -> None:
         """Append an escalation once per (about, reason). ``score`` is the computed or
         deterministic confidence behind it; its signals are logged with it (fold ignores
@@ -4102,6 +4112,8 @@ class Engine:
         payload: dict = {"escalation": esc.model_dump(mode="json")}
         if score is not None:
             payload["confidence_signals"] = score.signals
+        if model_reason is not None:  # the engine renamed the reason; keep what the model wrote
+            payload["model_reason"] = model_reason
         self._append(ctx, EventKind.escalation, payload)
         ctx.raised.add((esc.about, esc.reason))
         ctx.escalations += 1

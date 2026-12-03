@@ -2944,6 +2944,58 @@ def test_party_silent_after_two_chases_is_escalated_by_the_engine(tmp_path):
     assert esc.about == "S-263353-01"
 
 
+def test_model_silence_escalation_takes_the_canonical_reason_once(tmp_path):
+    """Live A3 (groq, mix): the model escalated a twice-chased silent vendor first, with a
+    free-text reason. The escalation carries ``vendor_silent:<cycle>`` (its text and its own
+    reason kept in the ledger), and the engine's later silence escalation dedupes onto it."""
+
+    def escalate(card):
+        return {
+            "waits": [{"what": "vendor replies", "until": "2027-01-14T09:00:00"}],
+            "escalations": [
+                {
+                    "about": "S-263353-01",
+                    "question": "V-STEADY has not replied to two chases; how to proceed?",
+                    "options": ["call", "accept"],
+                    "evidence": [{"kind": "record", "id": "S-263353-01"}],
+                    "confidence": 0.9,
+                    "reason": "Vendor silent after max chases; need escalation per policy.",
+                },
+                {  # not about a silent item: left as the model wrote it
+                    "about": "S-262300-01",
+                    "question": "Vendor silent?",
+                    "options": ["a", "b"],
+                    "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                    "confidence": 0.9,
+                    "reason": "silent",
+                },
+            ],
+        }
+
+    env = Env(tmp_path, planner(escalate))
+    job = env.engine.start_job(GOAL)
+    for n in (1, 2):
+        env.world.mail_send(
+            "V-STEADY", f"Chase {n} S-263353-01", "Date?", None, f"k-{n}", about=["S-263353-01"]
+        )
+    env.engine.wake(job, "start")
+    mine = [e for e in env.engine.state(job).escalations if e.about == "S-263353-01"]
+    assert [e.reason.split(":")[0] for e in mine] == ["vendor_silent"]
+    assert "two chases" in mine[0].question
+    raw = [
+        ev.payload
+        for ev in env.engine.ledger.events(job)
+        if ev.kind is EventKind.escalation and ev.payload["escalation"]["about"] == "S-263353-01"
+    ]
+    assert raw[0]["model_reason"].startswith("Vendor silent after max chases")
+    other = [e for e in env.engine.state(job).escalations if e.about == "S-262300-01"]
+    assert [e.reason for e in other] == ["silent"]
+    env.clock.advance_to(add_business_days(env.clock.now(), 3))
+    env.engine.wake(job, "timer")
+    mine = [e for e in env.engine.state(job).escalations if e.about == "S-263353-01"]
+    assert len(mine) == 1
+
+
 def test_party_that_replied_after_the_last_chase_is_not_silent(tmp_path):
     env = Env(
         tmp_path, planner(wait_only), extractor({"V-STEADY": {**VOLTA_FACTS, "submittal_ids": []}})
