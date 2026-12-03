@@ -912,3 +912,29 @@ def test_429_with_paced_key_does_not_spin_and_signals_quota():
     with pytest.raises(LLMUnavailable) as e:
         p.complete(MSGS, {}, 0.0)
     assert e.value.quota and len(sent) <= 2
+
+
+def test_deadline_is_a_hard_cap_when_the_body_stalls():
+    import socket
+    import threading
+    import time
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def serve():
+        c, _ = srv.accept()
+        c.recv(65536)
+        time.sleep(0.4)
+        c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n")
+        time.sleep(3)
+        c.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    p = OpenAICompatProvider(f"http://127.0.0.1:{srv.getsockname()[1]}/v1", "m", None, deadline_s=0.7)
+    t0 = time.monotonic()
+    with pytest.raises(LLMUnavailable, match="deadline"):
+        p.complete(MSGS, {}, 0.0)
+    assert time.monotonic() - t0 < 1.5
+    srv.close()

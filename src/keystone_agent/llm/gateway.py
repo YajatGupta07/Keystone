@@ -8,6 +8,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -279,13 +280,25 @@ class OpenAICompatProvider:
         """POST, reading the body in chunks so ``deadline_at`` (on ``self.clock``) is a hard cap:
         httpx's timeout is per read, so a body trickling in byte by byte would never trip it."""
         with client.stream(
-            "POST", f"{self.base_url}/chat/completions", json=body, headers=headers, timeout=timeout
+            "POST", f"{self.base_url}/chat/completions", json=body, headers=headers,
+            timeout=httpx.Timeout(max(timeout, 0.001)),
         ) as r:
+            # watchdog: a read that stalls mid-body would outlast the deadline, so close the response at it
+            dog = threading.Timer(max(deadline_at - self.clock(), 0.0), r.close)
+            dog.daemon = True
+            dog.start()
             chunks = []
-            for chunk in r.iter_bytes():
+            try:
+                for chunk in r.iter_bytes():
+                    if self.clock() >= deadline_at:
+                        raise LLMUnavailable("no answer within the call deadline (response too slow)")
+                    chunks.append(chunk)
+            except httpx.HTTPError as e:
                 if self.clock() >= deadline_at:
-                    raise LLMUnavailable("no answer within the call deadline (response too slow)")
-                chunks.append(chunk)
+                    raise LLMUnavailable("no answer within the call deadline (response too slow)") from e
+                raise
+            finally:
+                dog.cancel()
             # iter_bytes already gunzipped: drop Content-Encoding/-Length or Response decodes again
             hdrs = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in ("content-encoding", "content-length")]
             return httpx.Response(r.status_code, headers=hdrs, content=b"".join(chunks), request=r.request)
