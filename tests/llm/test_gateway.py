@@ -830,3 +830,23 @@ def test_groq_replay_reads_a_gemini_entry_recorded_under_groq_gemini(tmp_path):
     planner, _ = build_gateways(cfg, "S", "replay", tmp_path)
     out, rec = planner.complete_json("r", MSGS, Out)
     assert out.n == 2 and rec.model == both.fallback.model and rec.cassette_hit
+
+
+def test_paced_key_and_cooling_key_waits_for_the_earlier_one_not_the_doomed_one():
+    now, used, sleeps = [100.0], [], []
+
+    def handler(req):
+        used.append(req.headers["authorization"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"n": 1}'}}], "usage": {}})
+
+    def sleep(s):
+        sleeps.append(s)
+        now[0] += s
+
+    p = OpenAICompatProvider(
+        "http://x", "m", ["k0", "k1"], transport=httpx.MockTransport(handler), sleep=sleep, clock=lambda: now[0]
+    )
+    p._pace[0] = {"tokens": (0.0, 130.0)}  # k0 is out of tokens until t=130
+    p._cool[1] = 105.0  # k1 frees at t=105
+    p.complete(MSGS, {}, 0.0)
+    assert used == ["Bearer k1"] and sleeps == [5.0]

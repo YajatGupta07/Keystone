@@ -179,19 +179,20 @@ class OpenAICompatProvider:
             k = self._pick(now, est) if self.keys else 0
             if k is None and self.keys:
                 live = [i for i in range(n) if i not in self._dead]
-                paced = {i: self._pace_until(i, now, est) for i in live}
-                if live and all(paced[i] > now for i in live):  # every key is out of quota: wait for the soonest
-                    soonest = min(live, key=lambda i: max(paced[i], self._cool.get(i, 0.0)))
-                    wait = max(paced[soonest], self._cool.get(soonest, 0.0)) - now
+                ready = {i: max(self._cool.get(i, 0.0), self._pace_until(i, now, est)) for i in live}
+                if live and all(r > now for r in ready.values()):  # no key is usable: wait for the soonest
+                    soonest = min(live, key=ready.get)
+                    wait = ready[soonest] - now
                     if now - start + wait <= min(self.max_retry_wait_s, deadline_s):
                         self.sleep(wait)
                         self._pace.pop(soonest, None)  # the sleep covered it (also under a frozen test clock)
+                        self._cool.pop(soonest, None)
                         continue
                 if not live:  # all dead: let the provider's own auth error through
                     k = self._rr % n
                     self._dead.discard(k)
-                else:
-                    k = min(live, key=lambda i: self._cool.get(i, 0.0))
+                else:  # waiting would bust the budget: send on the soonest key and let the 429 path decide
+                    k = min(live, key=ready.get)
             idx = k if k is not None else 0
             key = keys[idx]
             headers = {"Authorization": f"Bearer {key}"} if key else {}
