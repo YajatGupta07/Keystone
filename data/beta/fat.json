@@ -1,0 +1,97 @@
+{
+  "synthetic": true,
+  "_note": "Overlay for scenario BETA-H-fat-cascade: upserted over base.json so the shared seed stays untouched. CHL-A1 gets a factory acceptance test (FAT) and a long sea-freight shipping step after it; a carrier party, a shipping policy and two delivery items are added. All synthetic.",
+  "party": [
+    {
+      "id": "P-TRANS",
+      "org": "Rhein-Main Spedition GmbH (synthetic)",
+      "name": "Dieter Kraus",
+      "role": "carrier",
+      "email": "dieter.kraus@example.test",
+      "timezone": "Europe/Berlin",
+      "language": "de"
+    }
+  ],
+  "equipment": [
+    {
+      "id": "CHL-A1",
+      "kind": "chiller",
+      "rating": "1200 tons",
+      "location": "Plant yard north",
+      "fat_status": "scheduled",
+      "fat_date": "2027-07-05",
+      "fat_baseline": "2027-07-05"
+    }
+  ],
+  "activity": [
+    {
+      "id": "FAT-CHL-A1",
+      "name": "Factory acceptance test of CHL-A1",
+      "duration_days": 10,
+      "predecessors": []
+    },
+    {
+      "id": "SHIP-CHL-A1",
+      "name": "Ship CHL-A1 to site (sea freight and customs)",
+      "duration_days": 55,
+      "predecessors": [
+        "FAT-CHL-A1"
+      ]
+    },
+    {
+      "id": "B110",
+      "name": "Set CHL-A1 chiller",
+      "duration_days": 6,
+      "predecessors": [
+        "B100",
+        "SHIP-CHL-A1"
+      ]
+    }
+  ],
+  "policy": [
+    {
+      "id": "POL-BETA-SHIP-1",
+      "status": "active",
+      "source": "seed",
+      "text": "Equipment is released for shipping only after its factory acceptance test has passed.",
+      "rule": {
+        "kind": "require_before",
+        "id": "POL-BETA-SHIP-1",
+        "text": "Equipment is released for shipping only after its factory acceptance test has passed.",
+        "action": "ship_release",
+        "prerequisite": {
+          "entity": "equipment",
+          "id": "$target.id",
+          "field": "fat_status",
+          "equals": "passed"
+        }
+      }
+    }
+  ],
+  "item": [
+    {
+      "id": "IT-DEL-B01",
+      "kind": "delivery_confirm",
+      "ref": "CHL-A1",
+      "holder": "P-TRANS",
+      "ask": "Please reconfirm your delivery slot for CHL-A1 (PO-4701): its factory test needs a re-test, so the ship date is moving.",
+      "due": "2027-06-24",
+      "expects": "yes_no+date",
+      "status": "confirmed",
+      "answer": "2027-09-06",
+      "answer_quote": "Delivery slot for CHL-A1 confirmed for 2027-09-06"
+    },
+    {
+      "id": "IT-DEL-B02",
+      "kind": "delivery_confirm",
+      "ref": "UPS-B1",
+      "holder": "P-TRANS",
+      "ask": "Please confirm your delivery slot for UPS-B1 (PO-4703).",
+      "due": "2027-06-24",
+      "expects": "yes_no+date",
+      "status": "confirmed",
+      "answer": "2027-09-13",
+      "answer_quote": "Delivery slot for UPS-B1 confirmed for 2027-09-13"
+    }
+  ]
+}

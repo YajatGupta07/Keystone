@@ -1,0 +1,14 @@
+{
+  "synthetic": true,
+  "_note": "Variant stacked after procure_gens.json: Prairie sends a second, revised quote that disagrees with its first on both total and rating, so Keystone cannot tell which one stands.",
+  "doc": [
+    {
+      "id": "DOC-Q-PRAIRIE-GEN-R2",
+      "kind": "quote",
+      "party_id": "V-PRAIRIE",
+      "package": "PKG-GEN-3000",
+      "text": "QUOTATION PPS-Q-2231-R2\nFrom: Prairie Power Systems Inc (synthetic)\nPackage: PKG-GEN-3000\nLine items:\n1. 3000 kW diesel generator set, 480 V - qty 2 @ $1,440,000.00 = $2,880,000.00\n2. Sound-attenuated enclosure and 24 h tank - qty 2 @ $105,000.00 = $210,000.00\nTotal: $3,090,000.00\nVoltage: 480 V\nShort-circuit rating: 65 kA\nDelivery: 24 weeks from purchase order\nValid for 30 days.",
+      "received": "2027-06-21"
+    }
+  ]
+}

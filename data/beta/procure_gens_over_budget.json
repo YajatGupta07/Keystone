@@ -1,0 +1,15 @@
+{
+  "synthetic": true,
+  "_note": "Variant stacked after procure_gens.json: the budget is cut to 2,000,000, below every bid.",
+  "spec": [
+    {
+      "id": "SPEC-GEN-3000",
+      "package": "PKG-GEN-3000",
+      "voltage": 480,
+      "min_ka": 65,
+      "max_weeks": 30,
+      "need_by": "2027-08-27",
+      "budget": 2000000
+    }
+  ]
+}

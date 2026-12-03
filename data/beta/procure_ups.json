@@ -1,0 +1,49 @@
+{
+  "synthetic": true,
+  "_note": "Overlay: procurement of the 1.5 MW UPS package. Three quotes in three currencies and languages: only the USD one in the standard layout is machine-readable today (see KNOWN_GAPS.md). All synthetic.",
+  "package": [
+    {
+      "id": "PKG-UPS-1500",
+      "title": "1.5 MW UPS package for Project Beta (synthetic)",
+      "equipment_class": "ups",
+      "spec_id": "SPEC-UPS-1500"
+    }
+  ],
+  "spec": [
+    {
+      "id": "SPEC-UPS-1500",
+      "package": "PKG-UPS-1500",
+      "voltage": 480,
+      "min_ka": 50,
+      "max_weeks": 26,
+      "need_by": "2027-08-20",
+      "budget": 1800000
+    }
+  ],
+  "doc": [
+    {
+      "id": "DOC-Q-PRAIRIE-UPS",
+      "kind": "quote",
+      "party_id": "V-PRAIRIE",
+      "package": "PKG-UPS-1500",
+      "text": "QUOTATION PPS-Q-2209\nFrom: Prairie Power Systems Inc (synthetic)\nPackage: PKG-UPS-1500\nLine items:\n1. 1500 kW modular UPS frame, 480 V - qty 2 @ $742,500.00 = $1,485,000.00\n2. Battery cabinet string (VRLA, 10 min) - qty 4 @ $38,750.00 = $155,000.00\nTotal: $1,640,000.00\nVoltage: 480 V\nShort-circuit rating: 65 kA\nDelivery: 20 weeks from purchase order\nValid for 30 days.",
+      "received": "2027-06-17"
+    },
+    {
+      "id": "DOC-Q-HOKUTO-UPS",
+      "kind": "quote",
+      "party_id": "V-HOKUTO",
+      "package": "PKG-UPS-1500",
+      "text": "御見積書 No. HK-2027-0553\n発行: Hokuto Denki KK (synthetic)\n案件: PKG-UPS-1500\n明細:\n1. UPS本体 1500kW 480V - 数量 2 単価 ¥118,000,000 小計 ¥236,000,000\n2. 蓄電池キャビネット - 数量 4 単価 ¥5,900,000 小計 ¥23,600,000\n合計: ¥259,600,000 (税別)\n定格電圧: 480 V\n短絡耐量: 65 kA\n納期: 14週間\n有効期限: 30日",
+      "received": "2027-06-18"
+    },
+    {
+      "id": "DOC-Q-LUMIERE-UPS",
+      "kind": "quote",
+      "party_id": "V-LUMIERE",
+      "package": "PKG-UPS-1500",
+      "text": "OFFRE DE PRIX Q-LUM-5531\nDe : Lumière Énergie SAS (synthétique)\nProjet : PKG-UPS-1500\nPoste 1 : Onduleur 1500 kW, 480 V - quantité 2 à 689 000,00 € = 1 378 000,00 €\nPoste 2 : Armoire batteries - quantité 4 à 36 500,00 € = 146 000,00 €\nTotal HT : 1 524 000,00 €\nTension : 480 V\nPouvoir de coupure : 65 kA\nDélai de livraison : 16 semaines\nValidité : 30 jours",
+      "received": "2027-06-18"
+    }
+  ]
+}

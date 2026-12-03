@@ -1,0 +1,49 @@
+{
+  "synthetic": true,
+  "_note": "Overlay: procurement of the 1200-ton chiller package. EUR with 1.234.567,00 grouping (German), INR with 12,34,567 lakh grouping and an ambiguous lead time, USD with Spanish labels. See KNOWN_GAPS.md for what the parsers read. All synthetic.",
+  "package": [
+    {
+      "id": "PKG-CHL-1200",
+      "title": "1200-ton water-cooled chiller package for Project Beta (synthetic)",
+      "equipment_class": "chiller",
+      "spec_id": "SPEC-CHL-1200"
+    }
+  ],
+  "spec": [
+    {
+      "id": "SPEC-CHL-1200",
+      "package": "PKG-CHL-1200",
+      "voltage": 480,
+      "min_ka": 65,
+      "max_weeks": 22,
+      "need_by": "2027-08-13",
+      "budget": 2700000
+    }
+  ],
+  "doc": [
+    {
+      "id": "DOC-Q-KALTWERK-CHL",
+      "kind": "quote",
+      "party_id": "V-KALTWERK",
+      "package": "PKG-CHL-1200",
+      "text": "ANGEBOT A-KW-31877\nVon: Kaltwerk Kältetechnik GmbH (synthetisch)\nProjekt: PKG-CHL-1200\nPositionen:\nPos. 1: Wassergekühlter Kältesatz 1200 TR, 480 V - Menge 2 à 1.150.000,00 € = 2.300.000,00 €\nPos. 2: Schaltschrank mit Frequenzumrichter - Menge 2 à 24.750,00 € = 49.500,00 €\nGesamtsumme: 2.349.500,00 € (netto)\nSpannung: 480 V\nKurzschlussfestigkeit: 65 kA\nLieferzeit: 12 Wochen ab Bestellung\nGültig 30 Tage",
+      "received": "2027-06-16"
+    },
+    {
+      "id": "DOC-Q-TRIDENT-CHL",
+      "kind": "quote",
+      "party_id": "V-TRIDENT",
+      "package": "PKG-CHL-1200",
+      "text": "QUOTATION TTS/Q/2027/118\nFrom: Trident Thermal Systems Pvt Ltd (synthetic)\nPackage: PKG-CHL-1200\nLine items:\n1. Water-cooled centrifugal chiller 1200 TR, 480 V - qty 2 @ Rs 9,85,00,000.00 = Rs 19,70,00,000.00\n2. Control panel with VFD - qty 2 @ Rs 12,34,567.00 = Rs 24,69,134.00\nTotal: Rs 19,94,69,134.00 (INR, ex-GST)\nVoltage: 480 V\nShort-circuit rating: 65000 A\nDelivery: 8-10 weeks from purchase order\nValid for 30 days.",
+      "received": "2027-06-17"
+    },
+    {
+      "id": "DOC-Q-FRIGORSUR-CHL",
+      "kind": "quote",
+      "party_id": "V-FRIGORSUR",
+      "package": "PKG-CHL-1200",
+      "text": "COTIZACIÓN COT-FS-0877\nDe: Frigorífica del Sur S.A. de C.V. (sintético)\nPaquete: PKG-CHL-1200\nPartidas:\n1. Enfriador centrífugo 1200 toneladas, 480 V - qty 2 @ $1,185,000.00 = $2,370,000.00\n2. Panel de control y variador - qty 2 @ $61,500.00 = $123,000.00\nTotal: $2,493,000.00\nTensión: 480 V\nCapacidad de cortocircuito: 65 kA\nPlazo de entrega 10 semanas desde la orden de compra\nVálida por 30 días.",
+      "received": "2027-06-17"
+    }
+  ]
+}

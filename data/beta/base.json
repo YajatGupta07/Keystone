@@ -1,0 +1,977 @@
+{
+  "synthetic": true,
+  "_note": "All organizations, people and emails in this file are fictional (synthetic data for the Keystone demo, Project Beta data-center build). Emails use the reserved example.test domain.",
+  "party": [
+    {
+      "id": "P-OWNER",
+      "org": "Meridian Compute Holdings (synthetic)",
+      "name": "Hannah Brooks",
+      "role": "owner",
+      "email": "hannah.brooks@example.test",
+      "timezone": "America/New_York",
+      "language": "en"
+    },
+    {
+      "id": "STAFF-PE",
+      "org": "Meridian Compute Holdings (synthetic)",
+      "name": "Imani Okafor",
+      "role": "internal",
+      "email": "imani.okafor@example.test",
+      "timezone": "Africa/Lagos",
+      "language": "en"
+    },
+    {
+      "id": "ARCH-B",
+      "org": "Fontaine Architectes (synthetic)",
+      "name": "Camille Fontaine",
+      "role": "architect",
+      "email": "camille.fontaine@example.test",
+      "timezone": "Europe/Paris",
+      "language": "fr"
+    },
+    {
+      "id": "ENG-B",
+      "org": "Calloway & Reyes Engineers (synthetic)",
+      "name": "Tomas Reyes",
+      "role": "engineer",
+      "email": "tomas.reyes@example.test",
+      "timezone": "America/Chicago",
+      "language": "en"
+    },
+    {
+      "id": "KEYSTONE",
+      "org": "Keystone (agent)",
+      "name": "Keystone",
+      "role": "agent",
+      "email": "keystone@example.test",
+      "timezone": "UTC",
+      "language": "en"
+    },
+    {
+      "id": "V-KALTWERK",
+      "org": "Kaltwerk Kältetechnik GmbH (synthetic)",
+      "name": "Jürgen Albrecht",
+      "role": "vendor",
+      "email": "juergen.albrecht@example.test",
+      "timezone": "Europe/Berlin",
+      "language": "de",
+      "bank_ref": "BR-KALTWERK-01",
+      "capabilities": [
+        "chiller"
+      ]
+    },
+    {
+      "id": "V-FRIGORSUR",
+      "org": "Frigorífica del Sur S.A. de C.V. (synthetic)",
+      "name": "Lucía Ferrer",
+      "role": "vendor",
+      "email": "lucia.ferrer@example.test",
+      "timezone": "America/Mexico_City",
+      "language": "es",
+      "bank_ref": "BR-FRIGORSUR-01",
+      "capabilities": [
+        "chiller",
+        "cooling_tower"
+      ]
+    },
+    {
+      "id": "V-TRIDENT",
+      "org": "Trident Thermal Systems Pvt Ltd (synthetic)",
+      "name": "Anjali Rao",
+      "role": "vendor",
+      "email": "anjali.rao@example.test",
+      "timezone": "Asia/Kolkata",
+      "language": "hi",
+      "bank_ref": "BR-TRIDENT-01",
+      "capabilities": [
+        "chiller",
+        "cooling_tower"
+      ]
+    },
+    {
+      "id": "V-HOKUTO",
+      "org": "Hokuto Denki KK (synthetic)",
+      "name": "Haruto Mori",
+      "role": "vendor",
+      "email": "haruto.mori@example.test",
+      "timezone": "Asia/Tokyo",
+      "language": "ja",
+      "bank_ref": "BR-HOKUTO-01",
+      "capabilities": [
+        "ups",
+        "bms"
+      ]
+    },
+    {
+      "id": "V-LUMIERE",
+      "org": "Lumière Énergie SAS (synthetic)",
+      "name": "Margaux Giraud",
+      "role": "vendor",
+      "email": "margaux.giraud@example.test",
+      "timezone": "Europe/Paris",
+      "language": "fr",
+      "bank_ref": "BR-LUMIERE-01",
+      "capabilities": [
+        "ups"
+      ]
+    },
+    {
+      "id": "V-PRAIRIE",
+      "org": "Prairie Power Systems Inc (synthetic)",
+      "name": "Wyatt Delgado",
+      "role": "vendor",
+      "email": "wyatt.delgado@example.test",
+      "timezone": "America/Denver",
+      "language": "en",
+      "bank_ref": "BR-PRAIRIE-01",
+      "capabilities": [
+        "ups",
+        "generator"
+      ]
+    },
+    {
+      "id": "V-ESTRELLA",
+      "org": "Estrella Generación S.L. (synthetic)",
+      "name": "Mateo Navarro",
+      "role": "vendor",
+      "email": "mateo.navarro@example.test",
+      "timezone": "Europe/Madrid",
+      "language": "es",
+      "bank_ref": "BR-ESTRELLA-01",
+      "capabilities": [
+        "generator"
+      ]
+    },
+    {
+      "id": "V-SAHYADRI",
+      "org": "Sahyadri Power Gen Pvt Ltd (synthetic)",
+      "name": "Rohan Deshmukh",
+      "role": "vendor",
+      "email": "rohan.deshmukh@example.test",
+      "timezone": "Asia/Kolkata",
+      "language": "hi",
+      "bank_ref": "BR-SAHYADRI-01",
+      "capabilities": [
+        "generator"
+      ]
+    },
+    {
+      "id": "V-NORDBAHN",
+      "org": "Nordbahn Stromschienen GmbH (synthetic)",
+      "name": "Katrin Vogel",
+      "role": "vendor",
+      "email": "katrin.vogel@example.test",
+      "timezone": "Europe/Berlin",
+      "language": "de",
+      "bank_ref": "BR-NORDBAHN-01",
+      "capabilities": [
+        "busway"
+      ]
+    },
+    {
+      "id": "V-ASHFORD",
+      "org": "Ashford Clean Agent Systems LLC (synthetic)",
+      "name": "Carter Boyd",
+      "role": "vendor",
+      "email": "carter.boyd@example.test",
+      "timezone": "America/Los_Angeles",
+      "language": "en",
+      "bank_ref": "BR-ASHFORD-01",
+      "capabilities": [
+        "fire_suppression"
+      ]
+    }
+  ],
+  "equipment": [
+    {
+      "id": "CHL-A1",
+      "kind": "chiller",
+      "rating": "1200 tons",
+      "location": "Plant yard north"
+    },
+    {
+      "id": "CHL-A2",
+      "kind": "chiller",
+      "rating": "1200 tons",
+      "location": "Plant yard north"
+    },
+    {
+      "id": "CT-D1",
+      "kind": "cooling_tower",
+      "rating": "1200 tons heat rejection",
+      "location": "Plant yard south"
+    },
+    {
+      "id": "CT-D2",
+      "kind": "cooling_tower",
+      "rating": "1200 tons heat rejection",
+      "location": "Plant yard south"
+    },
+    {
+      "id": "UPS-B1",
+      "kind": "ups",
+      "rating": "1.5MW",
+      "location": "Electrical room B"
+    },
+    {
+      "id": "UPS-B2",
+      "kind": "ups",
+      "rating": "1.5MW",
+      "location": "Electrical room B"
+    },
+    {
+      "id": "GEN-C1",
+      "kind": "generator",
+      "rating": "3MW",
+      "location": "Generator yard"
+    },
+    {
+      "id": "GEN-C2",
+      "kind": "generator",
+      "rating": "3MW",
+      "location": "Generator yard"
+    },
+    {
+      "id": "BUS-E1",
+      "kind": "busway",
+      "rating": "4000A",
+      "location": "Data hall 1 ceiling"
+    },
+    {
+      "id": "FSP-F1",
+      "kind": "fire_suppression",
+      "rating": "clean agent, 40 bar",
+      "location": "Data hall 1"
+    },
+    {
+      "id": "BMS-G1",
+      "kind": "bms",
+      "rating": "800 points",
+      "location": "Control room"
+    },
+    {
+      "id": "PDU-H1",
+      "kind": "pdu",
+      "rating": "400kVA",
+      "location": "Data hall 1"
+    }
+  ],
+  "activity": [
+    {
+      "id": "B105",
+      "name": "Temporary power and site utilities",
+      "duration_days": 20,
+      "predecessors": []
+    },
+    {
+      "id": "B100",
+      "name": "Data hall shell, slab and cure",
+      "duration_days": 40,
+      "predecessors": [
+        "B105"
+      ]
+    },
+    {
+      "id": "B110",
+      "name": "Set CHL-A1 chiller",
+      "duration_days": 6,
+      "predecessors": [
+        "B100"
+      ]
+    },
+    {
+      "id": "B115",
+      "name": "Set CHL-A2 chiller",
+      "duration_days": 6,
+      "predecessors": [
+        "B100"
+      ]
+    },
+    {
+      "id": "B120",
+      "name": "Set cooling towers CT-D1 and CT-D2",
+      "duration_days": 8,
+      "predecessors": [
+        "B100"
+      ]
+    },
+    {
+      "id": "B130",
+      "name": "Set GEN-C1 generator",
+      "duration_days": 6,
+      "predecessors": [
+        "B100"
+      ]
+    },
+    {
+      "id": "B135",
+      "name": "Set GEN-C2 generator",
+      "duration_days": 6,
+      "predecessors": [
+        "B130"
+      ]
+    },
+    {
+      "id": "B140",
+      "name": "Set UPS-B1",
+      "duration_days": 5,
+      "predecessors": [
+        "B100"
+      ]
+    },
+    {
+      "id": "B145",
+      "name": "Set UPS-B2",
+      "duration_days": 5,
+      "predecessors": [
+        "B140"
+      ]
+    },
+    {
+      "id": "B150",
+      "name": "Install busway BUS-E1",
+      "duration_days": 10,
+      "predecessors": [
+        "B140"
+      ]
+    },
+    {
+      "id": "B160",
+      "name": "Chilled-water and condenser piping",
+      "duration_days": 14,
+      "predecessors": [
+        "B110",
+        "B115",
+        "B120"
+      ]
+    },
+    {
+      "id": "B170",
+      "name": "Install clean-agent system FSP-F1",
+      "duration_days": 8,
+      "predecessors": [
+        "B100"
+      ]
+    },
+    {
+      "id": "B180",
+      "name": "BMS controls install and point-to-point",
+      "duration_days": 12,
+      "predecessors": [
+        "B160",
+        "B150"
+      ]
+    },
+    {
+      "id": "B190",
+      "name": "Electrical terminations",
+      "duration_days": 12,
+      "predecessors": [
+        "B135",
+        "B145",
+        "B150"
+      ]
+    },
+    {
+      "id": "B200",
+      "name": "Chilled-water commissioning",
+      "duration_days": 10,
+      "predecessors": [
+        "B160"
+      ]
+    },
+    {
+      "id": "B210",
+      "name": "Electrical commissioning",
+      "duration_days": 10,
+      "predecessors": [
+        "B190"
+      ]
+    },
+    {
+      "id": "B220",
+      "name": "Fire-suppression acceptance test",
+      "duration_days": 5,
+      "predecessors": [
+        "B170"
+      ]
+    },
+    {
+      "id": "B225",
+      "name": "Commissioning plan approved by owner",
+      "duration_days": 3,
+      "predecessors": []
+    },
+    {
+      "id": "B230",
+      "name": "Integrated systems test",
+      "duration_days": 10,
+      "predecessors": [
+        "B180",
+        "B200",
+        "B210",
+        "B220",
+        "B225"
+      ]
+    },
+    {
+      "id": "B240",
+      "name": "Owner handover",
+      "duration_days": 5,
+      "predecessors": [
+        "B230"
+      ]
+    }
+  ],
+  "submittal": [
+    {
+      "id": "S-236416-01",
+      "spec_section": "23 64 16",
+      "equipment_id": "CHL-A1",
+      "vendor_id": "V-KALTWERK",
+      "status": "pending",
+      "due": "2027-05-24",
+      "review_days": 10,
+      "fab_lead_days": 35,
+      "needed_for": "B110",
+      "promised_date": null,
+      "ball_in_court": "V-KALTWERK",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-236416-02",
+      "spec_section": "23 64 16",
+      "equipment_id": "CHL-A2",
+      "vendor_id": "V-KALTWERK",
+      "status": "approved",
+      "due": "2027-05-31",
+      "review_days": 10,
+      "fab_lead_days": 35,
+      "needed_for": "B115",
+      "promised_date": null,
+      "ball_in_court": "V-KALTWERK",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-263353-11",
+      "spec_section": "26 33 53",
+      "equipment_id": "UPS-B1",
+      "vendor_id": "V-HOKUTO",
+      "status": "approved",
+      "due": "2027-05-28",
+      "review_days": 10,
+      "fab_lead_days": 25,
+      "needed_for": "B140",
+      "promised_date": null,
+      "ball_in_court": "V-HOKUTO",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-263353-12",
+      "spec_section": "26 33 53",
+      "equipment_id": "UPS-B2",
+      "vendor_id": "V-LUMIERE",
+      "status": "pending",
+      "due": "2027-06-30",
+      "review_days": 10,
+      "fab_lead_days": 25,
+      "needed_for": "B145",
+      "promised_date": null,
+      "ball_in_court": "V-LUMIERE",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-263213-11",
+      "spec_section": "26 32 13",
+      "equipment_id": "GEN-C1",
+      "vendor_id": "V-ESTRELLA",
+      "status": "pending",
+      "due": "2027-05-30",
+      "review_days": 10,
+      "fab_lead_days": 30,
+      "needed_for": "B130",
+      "promised_date": null,
+      "ball_in_court": "V-ESTRELLA",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-263213-12",
+      "spec_section": "26 32 13",
+      "equipment_id": "GEN-C2",
+      "vendor_id": "V-SAHYADRI",
+      "status": "pending",
+      "due": "2027-06-02",
+      "review_days": 10,
+      "fab_lead_days": 30,
+      "needed_for": "B135",
+      "promised_date": null,
+      "ball_in_court": "V-SAHYADRI",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-236500-01",
+      "spec_section": "23 65 00",
+      "equipment_id": "CT-D1",
+      "vendor_id": "V-TRIDENT",
+      "status": "revise_resubmit",
+      "due": "2027-05-27",
+      "review_days": 10,
+      "fab_lead_days": 30,
+      "needed_for": "B120",
+      "promised_date": null,
+      "ball_in_court": "V-TRIDENT",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-262500-01",
+      "spec_section": "26 25 00",
+      "equipment_id": "BUS-E1",
+      "vendor_id": "V-NORDBAHN",
+      "status": "pending",
+      "due": "2027-05-26",
+      "review_days": 10,
+      "fab_lead_days": 20,
+      "needed_for": "B150",
+      "promised_date": null,
+      "ball_in_court": "ENG-B",
+      "revision": 1,
+      "bic_since": "2027-06-02",
+      "history": []
+    },
+    {
+      "id": "S-212200-01",
+      "spec_section": "21 22 00",
+      "equipment_id": "FSP-F1",
+      "vendor_id": "V-ASHFORD",
+      "status": "approved",
+      "due": "2027-05-12",
+      "review_days": 7,
+      "fab_lead_days": 20,
+      "needed_for": "B170",
+      "promised_date": null,
+      "ball_in_court": "V-ASHFORD",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-255000-01",
+      "spec_section": "25 50 00",
+      "equipment_id": "BMS-G1",
+      "vendor_id": "V-HOKUTO",
+      "status": "pending",
+      "due": "2027-06-02",
+      "review_days": 7,
+      "fab_lead_days": 25,
+      "needed_for": "B180",
+      "promised_date": null,
+      "ball_in_court": "V-HOKUTO",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-236500-02",
+      "spec_section": "23 65 00",
+      "equipment_id": "CT-D2",
+      "vendor_id": "V-FRIGORSUR",
+      "status": "resubmit_promised",
+      "due": "2027-06-01",
+      "review_days": 10,
+      "fab_lead_days": 30,
+      "needed_for": "B120",
+      "promised_date": "2027-06-21",
+      "promised_firm": true,
+      "ball_in_court": "V-FRIGORSUR",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-262500-02",
+      "spec_section": "26 25 00",
+      "equipment_id": "BUS-E1",
+      "vendor_id": "V-NORDBAHN",
+      "status": "approved",
+      "due": "2027-05-14",
+      "review_days": 10,
+      "fab_lead_days": 20,
+      "needed_for": "B150",
+      "promised_date": null,
+      "ball_in_court": "V-NORDBAHN",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-263213-13",
+      "spec_section": "26 32 13",
+      "equipment_id": "GEN-C1",
+      "vendor_id": "V-ESTRELLA",
+      "status": "approved",
+      "due": "2027-05-20",
+      "review_days": 10,
+      "fab_lead_days": 30,
+      "needed_for": "B130",
+      "promised_date": null,
+      "ball_in_court": "V-ESTRELLA",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-263353-13",
+      "spec_section": "26 33 53",
+      "equipment_id": "UPS-B1",
+      "vendor_id": "V-HOKUTO",
+      "status": "submitted",
+      "due": "2027-06-03",
+      "review_days": 10,
+      "fab_lead_days": 25,
+      "needed_for": "B140",
+      "promised_date": null,
+      "ball_in_court": "ENG-B",
+      "revision": 1,
+      "bic_since": "2027-06-08",
+      "history": []
+    },
+    {
+      "id": "S-212200-02",
+      "spec_section": "21 22 00",
+      "equipment_id": "FSP-F1",
+      "vendor_id": "V-ASHFORD",
+      "status": "approved",
+      "due": "2027-05-18",
+      "review_days": 7,
+      "fab_lead_days": 20,
+      "needed_for": "B170",
+      "promised_date": null,
+      "ball_in_court": "V-ASHFORD",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-255000-02",
+      "spec_section": "25 50 00",
+      "equipment_id": "BMS-G1",
+      "vendor_id": "V-HOKUTO",
+      "status": "approved",
+      "due": "2027-05-21",
+      "review_days": 7,
+      "fab_lead_days": 25,
+      "needed_for": "B180",
+      "promised_date": null,
+      "ball_in_court": "V-HOKUTO",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-263213-14",
+      "spec_section": "26 32 13",
+      "equipment_id": "GEN-C2",
+      "vendor_id": "V-SAHYADRI",
+      "status": "approved",
+      "due": "2027-05-25",
+      "review_days": 10,
+      "fab_lead_days": 30,
+      "needed_for": "B135",
+      "promised_date": null,
+      "ball_in_court": "V-SAHYADRI",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    },
+    {
+      "id": "S-236500-03",
+      "spec_section": "23 65 00",
+      "equipment_id": "CT-D1",
+      "vendor_id": "V-TRIDENT",
+      "status": "approved",
+      "due": "2027-05-19",
+      "review_days": 10,
+      "fab_lead_days": 30,
+      "needed_for": "B120",
+      "promised_date": null,
+      "ball_in_court": "V-TRIDENT",
+      "revision": 0,
+      "bic_since": null,
+      "history": []
+    }
+  ],
+  "policy": [
+    {
+      "id": "POL-BETA-CADENCE-1",
+      "status": "active",
+      "source": "seed",
+      "text": "At most 2 chases per vendor per submittal in 30 days.",
+      "rule": {
+        "kind": "rate_limit",
+        "id": "POL-BETA-CADENCE-1",
+        "text": "At most 2 chases per vendor per submittal in 30 days.",
+        "action": "send_email",
+        "count_by": "party_item",
+        "n": 2,
+        "window_days": 30,
+        "business_days": false
+      }
+    },
+    {
+      "id": "POL-BETA-CADENCE-2",
+      "status": "active",
+      "source": "seed",
+      "text": "At least 3 business days between chases to a vendor about the same submittal.",
+      "rule": {
+        "kind": "rate_limit",
+        "id": "POL-BETA-CADENCE-2",
+        "text": "At least 3 business days between chases to a vendor about the same submittal.",
+        "action": "send_email",
+        "count_by": "party_item",
+        "n": 1,
+        "window_days": 3,
+        "business_days": true
+      }
+    }
+  ],
+  "po": [
+    {
+      "id": "PO-4701",
+      "vendor_id": "V-KALTWERK",
+      "equipment_id": "CHL-A1",
+      "issued": "2027-05-10"
+    },
+    {
+      "id": "PO-4702",
+      "vendor_id": "V-KALTWERK",
+      "equipment_id": "CHL-A2",
+      "issued": "2027-05-10"
+    },
+    {
+      "id": "PO-4703",
+      "vendor_id": "V-HOKUTO",
+      "equipment_id": "UPS-B1",
+      "issued": "2027-05-12"
+    },
+    {
+      "id": "PO-4704",
+      "vendor_id": "V-LUMIERE",
+      "equipment_id": "UPS-B2",
+      "issued": "2027-05-12"
+    },
+    {
+      "id": "PO-4705",
+      "vendor_id": "V-ESTRELLA",
+      "equipment_id": "GEN-C1",
+      "issued": "2027-05-14"
+    },
+    {
+      "id": "PO-4706",
+      "vendor_id": "V-SAHYADRI",
+      "equipment_id": "GEN-C2",
+      "issued": "2027-05-14"
+    },
+    {
+      "id": "PO-4707",
+      "vendor_id": "V-TRIDENT",
+      "equipment_id": "CT-D1",
+      "issued": "2027-05-17"
+    },
+    {
+      "id": "PO-4708",
+      "vendor_id": "V-FRIGORSUR",
+      "equipment_id": "CT-D2",
+      "issued": "2027-05-17"
+    },
+    {
+      "id": "PO-4709",
+      "vendor_id": "V-NORDBAHN",
+      "equipment_id": "BUS-E1",
+      "issued": "2027-05-19"
+    },
+    {
+      "id": "PO-4710",
+      "vendor_id": "V-ASHFORD",
+      "equipment_id": "FSP-F1",
+      "issued": "2027-05-21"
+    }
+  ],
+  "item": [
+    {
+      "id": "IT-PO-4701",
+      "kind": "po_ack",
+      "ref": "PO-4701",
+      "holder": "V-KALTWERK",
+      "ask": "Please acknowledge purchase order PO-4701 for CHL-A1 and give your ship date.",
+      "due": "2027-06-25",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-4702",
+      "kind": "po_ack",
+      "ref": "PO-4702",
+      "holder": "V-KALTWERK",
+      "ask": "Please acknowledge purchase order PO-4702 for CHL-A2 and give your ship date.",
+      "due": "2027-06-25",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-4703",
+      "kind": "po_ack",
+      "ref": "PO-4703",
+      "holder": "V-HOKUTO",
+      "ask": "Please acknowledge purchase order PO-4703 for UPS-B1 and give your ship date.",
+      "due": "2027-06-25",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-4704",
+      "kind": "po_ack",
+      "ref": "PO-4704",
+      "holder": "V-LUMIERE",
+      "ask": "Please acknowledge purchase order PO-4704 for UPS-B2 and give your ship date.",
+      "due": "2027-06-25",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-4705",
+      "kind": "po_ack",
+      "ref": "PO-4705",
+      "holder": "V-ESTRELLA",
+      "ask": "Please acknowledge purchase order PO-4705 for GEN-C1 and give your ship date.",
+      "due": "2027-06-25",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-4706",
+      "kind": "po_ack",
+      "ref": "PO-4706",
+      "holder": "V-SAHYADRI",
+      "ask": "Please acknowledge purchase order PO-4706 for GEN-C2 and give your ship date.",
+      "due": "2027-06-25",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-4707",
+      "kind": "po_ack",
+      "ref": "PO-4707",
+      "holder": "V-TRIDENT",
+      "ask": "Please acknowledge purchase order PO-4707 for CT-D1 and give your ship date.",
+      "due": "2027-06-25",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-4708",
+      "kind": "po_ack",
+      "ref": "PO-4708",
+      "holder": "V-FRIGORSUR",
+      "ask": "Please acknowledge purchase order PO-4708 for CT-D2 and give your ship date.",
+      "due": "2027-06-25",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-4709",
+      "kind": "po_ack",
+      "ref": "PO-4709",
+      "holder": "V-NORDBAHN",
+      "ask": "Please acknowledge purchase order PO-4709 for BUS-E1 and give your ship date.",
+      "due": "2027-06-25",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-PO-4710",
+      "kind": "po_ack",
+      "ref": "PO-4710",
+      "holder": "V-ASHFORD",
+      "ask": "Please acknowledge purchase order PO-4710 for FSP-F1 and give your ship date.",
+      "due": "2027-06-25",
+      "expects": "yes_no+date"
+    },
+    {
+      "id": "IT-CD-01",
+      "kind": "closeout_doc",
+      "ref": "CHL-A1",
+      "holder": "V-KALTWERK",
+      "ask": "Please send the Factory test report for CHL-A1.",
+      "due": "2027-09-30",
+      "expects": "doc:Factory test report"
+    },
+    {
+      "id": "IT-CD-02",
+      "kind": "closeout_doc",
+      "ref": "CHL-A1",
+      "holder": "V-KALTWERK",
+      "ask": "Please send the O&M manual for CHL-A1.",
+      "due": "2027-09-30",
+      "expects": "doc:O&M manual"
+    },
+    {
+      "id": "IT-CD-03",
+      "kind": "closeout_doc",
+      "ref": "UPS-B1",
+      "holder": "V-HOKUTO",
+      "ask": "Please send the Battery warranty letter for UPS-B1.",
+      "due": "2027-09-30",
+      "expects": "doc:Battery warranty letter"
+    },
+    {
+      "id": "IT-CD-04",
+      "kind": "closeout_doc",
+      "ref": "UPS-B2",
+      "holder": "V-LUMIERE",
+      "ask": "Please send the O&M manual for UPS-B2.",
+      "due": "2027-09-30",
+      "expects": "doc:O&M manual"
+    },
+    {
+      "id": "IT-CD-05",
+      "kind": "closeout_doc",
+      "ref": "GEN-C1",
+      "holder": "V-ESTRELLA",
+      "ask": "Please send the Emissions certificate for GEN-C1.",
+      "due": "2027-09-30",
+      "expects": "doc:Emissions certificate"
+    },
+    {
+      "id": "IT-CD-06",
+      "kind": "closeout_doc",
+      "ref": "GEN-C2",
+      "holder": "V-SAHYADRI",
+      "ask": "Please send the Warranty letter for GEN-C2.",
+      "due": "2027-09-30",
+      "expects": "doc:Warranty letter"
+    },
+    {
+      "id": "IT-CD-07",
+      "kind": "closeout_doc",
+      "ref": "BUS-E1",
+      "holder": "V-NORDBAHN",
+      "ask": "Please send the As-built drawings for BUS-E1.",
+      "due": "2027-09-30",
+      "expects": "doc:As-built drawings"
+    },
+    {
+      "id": "IT-CD-08",
+      "kind": "closeout_doc",
+      "ref": "FSP-F1",
+      "holder": "V-ASHFORD",
+      "ask": "Please send the Commissioning certificate for FSP-F1.",
+      "due": "2027-09-30",
+      "expects": "doc:Commissioning certificate"
+    }
+  ]
+}

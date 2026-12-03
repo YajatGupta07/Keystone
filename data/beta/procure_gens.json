@@ -1,0 +1,49 @@
+{
+  "synthetic": true,
+  "_note": "Overlay: procurement of the 3 MW generator package. Prairie is cheapest but states 42 kA (below the 65 kA minimum); Estrella is clean and compliant; Sahyadri states two different totals and no lead time. All synthetic.",
+  "package": [
+    {
+      "id": "PKG-GEN-3000",
+      "title": "3 MW standby generator package for Project Beta (synthetic)",
+      "equipment_class": "generator",
+      "spec_id": "SPEC-GEN-3000"
+    }
+  ],
+  "spec": [
+    {
+      "id": "SPEC-GEN-3000",
+      "package": "PKG-GEN-3000",
+      "voltage": 480,
+      "min_ka": 65,
+      "max_weeks": 30,
+      "need_by": "2027-08-27",
+      "budget": 3400000
+    }
+  ],
+  "doc": [
+    {
+      "id": "DOC-Q-PRAIRIE-GEN",
+      "kind": "quote",
+      "party_id": "V-PRAIRIE",
+      "package": "PKG-GEN-3000",
+      "text": "QUOTATION PPS-Q-2231\nFrom: Prairie Power Systems Inc (synthetic)\nPackage: PKG-GEN-3000\nLine items:\n1. 3000 kW diesel generator set, 480 V - qty 2 @ $1,385,000.00 = $2,770,000.00\n2. Sound-attenuated enclosure and 24 h tank - qty 2 @ $105,000.00 = $210,000.00\nTotal: $2,980,000.00\nVoltage: 480 V\nShort-circuit rating: 42 kA\nDelivery: 24 weeks from purchase order\nValid for 30 days.",
+      "received": "2027-06-17"
+    },
+    {
+      "id": "DOC-Q-ESTRELLA-GEN",
+      "kind": "quote",
+      "party_id": "V-ESTRELLA",
+      "package": "PKG-GEN-3000",
+      "text": "QUOTATION EST-2027-0415\nFrom: Estrella Generación S.L. (synthetic)\nPackage: PKG-GEN-3000\nLine items:\n1. 3000 kW diesel generator set, 480 V - qty 2 @ $1,462,500.00 = $2,925,000.00\n2. Paralleling controls and 24 h tank - qty 2 @ $107,500.00 = $215,000.00\nTotal: $3,140,000.00\nVoltage: 480 V\nShort-circuit rating: 65 kA\nDelivery: 26 weeks from purchase order\nValid for 30 days.",
+      "received": "2027-06-18"
+    },
+    {
+      "id": "DOC-Q-SAHYADRI-GEN",
+      "kind": "quote",
+      "party_id": "V-SAHYADRI",
+      "package": "PKG-GEN-3000",
+      "text": "QUOTATION SPG/2027/0612\nFrom: Sahyadri Power Gen Pvt Ltd (synthetic)\nPackage: PKG-GEN-3000\nLine items:\n1. 3000 kW diesel generator set, 480 V - qty 2 @ $1,402,500.00 = $2,805,000.00\n2. Enclosure and 24 h tank - qty 2 @ $150,000.00 = $300,000.00\nTotal: $3,055,000.00\nTotal: $3,105,000.00\nVoltage: 480 V\nShort-circuit rating: 65 kA\nValid for 30 days.",
+      "received": "2027-06-19"
+    }
+  ]
+}

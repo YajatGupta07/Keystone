@@ -1,0 +1,33 @@
+{
+  "synthetic": true,
+  "_note": "Overlay (standalone alternative to procure_ups.json): only Prairie has a UPS quote on file; Hokuto and Lumiere are capable vendors with none, so Keystone asks them. All synthetic.",
+  "package": [
+    {
+      "id": "PKG-UPS-1500",
+      "title": "1.5 MW UPS package for Project Beta (synthetic)",
+      "equipment_class": "ups",
+      "spec_id": "SPEC-UPS-1500"
+    }
+  ],
+  "spec": [
+    {
+      "id": "SPEC-UPS-1500",
+      "package": "PKG-UPS-1500",
+      "voltage": 480,
+      "min_ka": 50,
+      "max_weeks": 26,
+      "need_by": "2027-08-20",
+      "budget": 1800000
+    }
+  ],
+  "doc": [
+    {
+      "id": "DOC-Q-PRAIRIE-UPS",
+      "kind": "quote",
+      "party_id": "V-PRAIRIE",
+      "package": "PKG-UPS-1500",
+      "text": "QUOTATION PPS-Q-2209\nFrom: Prairie Power Systems Inc (synthetic)\nPackage: PKG-UPS-1500\nLine items:\n1. 1500 kW modular UPS frame, 480 V - qty 2 @ $742,500.00 = $1,485,000.00\n2. Battery cabinet string (VRLA, 10 min) - qty 4 @ $38,750.00 = $155,000.00\nTotal: $1,640,000.00\nVoltage: 480 V\nShort-circuit rating: 65 kA\nDelivery: 20 weeks from purchase order\nValid for 30 days.",
+      "received": "2027-06-17"
+    }
+  ]
+}
