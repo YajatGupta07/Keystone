@@ -98,8 +98,8 @@ def test_cli_replay_miss_exits_2(tmp_path, monkeypatch):
     )
     assert result.exit_code == 2
     lines = result.output.splitlines()
-    assert lines[0] == (
-        "cassette missing or out of date for A3: re-record with --mode record --profile groq"
+    assert lines[0] == (  # --config, no profile: the hint names the config, not a default profile
+        f"cassette missing or out of date for A3: re-record with --mode record --config {config}"
     )
     assert NEEDS_KEY not in result.output and "KEYSTONE_API_KEY" not in result.output
     assert "no cassette entry" in lines[1]  # the underlying cause
