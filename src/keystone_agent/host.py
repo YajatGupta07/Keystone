@@ -78,7 +78,7 @@ def build_gateways(
 
             responder = fake_policy.a3_fake_responder
         provider = make_provider(cfg, responder=responder)
-        if mode == "replay" and cfg.fallback is None and config.profile == "groq":
+        if mode == "replay" and cfg.fallback is None and config.profile in (None, "groq"):
             # groq and groq+gemini share a cassette: a gemini-answered call recorded under
             # groq+gemini must replay under groq too (replay never calls the network)
             both = next((v for v in PROFILES["groq+gemini"].values() if v["model"] == cfg.model), None)

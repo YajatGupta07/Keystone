@@ -820,7 +820,8 @@ def test_http_date_retry_after_falls_back_to_the_body_retry_delay():
     assert sleeps == [7.0]
 
 
-def test_groq_replay_reads_a_gemini_entry_recorded_under_groq_gemini(tmp_path):
+@pytest.mark.parametrize("profile", ["groq", None])
+def test_groq_replay_reads_a_gemini_entry_recorded_under_groq_gemini(tmp_path, profile):
     from keystone_agent.config import load_config
     from keystone_agent.host import build_gateways
 
@@ -832,7 +833,7 @@ def test_groq_replay_reads_a_gemini_entry_recorded_under_groq_gemini(tmp_path):
     rec_fb = FakeProvider(lambda m: '{"n": 2}', model=fb.model)
     rec_fb.name = fb.name
     Gateway(primary, "record", cas, {}, fallback=rec_fb).complete_json("r", MSGS, Out)
-    cfg = load_config(profile="groq")
+    cfg = load_config(profile="groq").model_copy(update={"profile": profile})  # None: a toml with the same models
     planner, _ = build_gateways(cfg, "S", "replay", tmp_path)
     out, rec = planner.complete_json("r", MSGS, Out)
     assert out.n == 2 and rec.model == both.fallback.model and rec.cassette_hit
