@@ -26,7 +26,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
-from keystone_agent.config import Config, ProviderConfig
+from keystone_agent.config import PROFILES, Config, ProviderConfig
 from keystone_agent.harness.scenario import Scenario, load_scenario
 from keystone_agent.harness.simulation import REPO_ROOT, Simulation
 from keystone_agent.llm.cassette import Cassette
@@ -78,6 +78,12 @@ def build_gateways(
 
             responder = fake_policy.a3_fake_responder
         provider = make_provider(cfg, responder=responder)
+        if mode == "replay" and cfg.fallback is None and config.profile == "groq":
+            # groq and groq+gemini share a cassette: a gemini-answered call recorded under
+            # groq+gemini must replay under groq too (replay never calls the network)
+            both = next((v for v in PROFILES["groq+gemini"].values() if v["model"] == cfg.model), None)
+            if both is not None:
+                cfg = cfg.model_copy(update={"fallback": ProviderConfig.model_validate(both["fallback"])})
         return Gateway(provider, mode, cassette, config.pricing, make_fallback(cfg, need_key=mode != "replay"))
 
     return gateway(config.llm.planner), gateway(config.llm.extractor)

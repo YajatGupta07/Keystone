@@ -812,3 +812,21 @@ def test_http_date_retry_after_falls_back_to_the_body_retry_delay():
     p, _ = _retrying([httpx.Response(429, headers={"retry-after": "Wed, 21 Oct 2027 07:28:00 GMT"}, json=body), OK], sleeps)
     p.complete(MSGS, {}, 0.0)
     assert sleeps == [7.0]
+
+
+def test_groq_replay_reads_a_gemini_entry_recorded_under_groq_gemini(tmp_path):
+    from keystone_agent.config import load_config
+    from keystone_agent.host import build_gateways
+
+    both = load_config(profile="groq+gemini").llm.planner
+    primary = Quota()
+    primary.name, primary.model = make_provider(both).name, both.model
+    fb = make_provider(both.fallback)
+    cas = Cassette(tmp_path / "cassettes" / "S" / "calls.jsonl")  # the path both profiles share
+    rec_fb = FakeProvider(lambda m: '{"n": 2}', model=fb.model)
+    rec_fb.name = fb.name
+    Gateway(primary, "record", cas, {}, fallback=rec_fb).complete_json("r", MSGS, Out)
+    cfg = load_config(profile="groq")
+    planner, _ = build_gateways(cfg, "S", "replay", tmp_path)
+    out, rec = planner.complete_json("r", MSGS, Out)
+    assert out.n == 2 and rec.model == both.fallback.model and rec.cassette_hit
