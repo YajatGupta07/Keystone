@@ -501,15 +501,11 @@ class Simulation:
                         reasons.append(r)
                 except LLMUnavailable as e:
                     failed = failed or e
+            if failed is not None:  # no merged wake: it would hit the same dead model; the retry wake covers it
+                raise failed
             if reasons:  # coalesce: one wake for everything due at this instant
                 reason = reasons[0]
-                try:
-                    self._call(lambda e, reason=reason: e.wake(self._job_id, reason))
-                except LLMUnavailable:
-                    if failed is None:
-                        raise
-            if failed is not None:
-                raise failed
+                self._call(lambda e, reason=reason: e.wake(self._job_id, reason))
         else:
             raise RuntimeError(f"scenario {self.scenario.id} did not settle in {MAX_ITERATIONS}")
         if t is not None and stopped != "awaiting_human":

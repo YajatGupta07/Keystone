@@ -200,3 +200,28 @@ def test_step_until_stops_at_the_scenario_end(tmp_path):
         assert s.step_until()["stopped"] == "end"  # the next timer lies beyond the end
     finally:
         s.close()
+
+
+def test_failed_timer_wake_skips_the_merged_wake_but_handles_every_timer(tmp_path):
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw())
+    try:
+        s.start_job()
+        at = s.clock.now() + timedelta(hours=1)
+        s.clock.schedule(at, {"kind": "boom"})
+        s.clock.schedule(at, {"kind": "wake"})
+        handled, wakes = [], []
+        real = s._handle
+
+        def handle(timer):
+            handled.append(timer.payload["kind"])
+            if timer.payload["kind"] == "boom":
+                raise LLMUnavailable("down")
+            return real(timer)
+
+        s._handle = handle
+        s._call = lambda fn: wakes.append(fn)
+        with pytest.raises(LLMUnavailable):
+            s.step_until(until_quiet=False)
+        assert handled == ["boom", "wake"] and wakes == []  # no timer lost, no second LLM call
+    finally:
+        s.close()
