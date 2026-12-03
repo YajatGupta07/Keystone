@@ -194,8 +194,11 @@ class OpenAICompatProvider:
                 if not live:  # all dead: let the provider's own auth error through
                     k = self._rr % n
                     self._dead.discard(k)
-                else:  # waiting would bust the budget: send on the soonest key and let the 429 path decide
-                    k = min(live, key=ready.get)
+                else:  # waiting would bust the budget: a request now is sure to 429, so let the fallback run
+                    raise LLMUnavailable(
+                        f"every key is rate limited for another {min(ready.values()) - now:.0f}s, past the wait budget",
+                        quota=True,
+                    )
             idx = k if k is not None else 0
             key = keys[idx]
             headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -223,7 +226,8 @@ class OpenAICompatProvider:
             now = self.clock()
             self._cool[idx] = now + wait
             if self.keys and any(
-                i not in self._dead and self._cool.get(i, 0.0) <= now for i in range(n)
+                i not in self._dead and self._cool.get(i, 0.0) <= now and self._pace_until(i, now, est) <= now
+                for i in range(n)
             ):
                 continue  # another key is free: no sleep, no retry counted
             kind = _limit_kind(resp)

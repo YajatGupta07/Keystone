@@ -891,3 +891,24 @@ def test_repairs_stay_on_the_fallback_once_it_answered():
 
     out, rec = Gateway(Busy(), "live", None, {}, fallback=fb).complete_json("r", MSGS, Out)
     assert out.n == 3 and rec.repairs == 1 and len(fb.calls) == 2 and primary_calls == [1]
+
+
+def test_429_with_paced_key_does_not_spin_and_signals_quota():
+    t = {"now": 0.0}
+
+    def clock():
+        t["now"] += 0.05
+        return t["now"]
+
+    sent = []
+
+    def h(req):
+        sent.append(1)
+        return httpx.Response(429, headers={"retry-after": "20"}, json={"error": {"message": "tokens per minute"}})
+
+    p = OpenAICompatProvider("http://x/v1", "m", ["k0", "k1"], transport=httpx.MockTransport(h),
+                             clock=clock, sleep=lambda s: None, max_retry_wait_s=10, deadline_s=60)
+    p._pace[1] = {"tokens": (0.0, 1000.0)}
+    with pytest.raises(LLMUnavailable) as e:
+        p.complete(MSGS, {}, 0.0)
+    assert e.value.quota and len(sent) <= 2
