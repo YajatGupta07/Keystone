@@ -1,7 +1,5 @@
 # Keystone
 
-Formerly Keystone, then Buzzers Blaster. (The GitHub repo, `YajatGupta07/Keystone`, keeps its old name.)
-
 **A construction job you hand off once, and it sees it through for weeks.**
 
 Keystone is a durable, job-owning agent for long-lead data-center equipment, built for the
