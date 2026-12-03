@@ -150,3 +150,9 @@ def test_a_cascade_entry_that_raises_is_rejected_and_escalated_not_fatal(tmp_pat
         reasons = [e.payload["escalation"]["reason"] for e in evs if e.kind is EventKind.escalation]
         assert any(r.startswith("cascade_error:") for r in reasons), name
         assert any(e.kind is EventKind.engine_note and "cascade_done" in e.payload for e in evs)
+
+
+@pytest.mark.parametrize("text", ["SWGR-2A did not fail its FAT, re-test on 2027-01-25",
+                                  "SWGR-2A has not failed its FAT, re-test on 2027-01-25"])
+def test_a_negated_failure_is_not_a_failed_test(text):
+    assert not check(read("failed", text, date(2027, 1, 25)), text)[0]

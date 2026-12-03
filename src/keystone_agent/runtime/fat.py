@@ -32,6 +32,7 @@ __all__ = ["FAT_CUE", "FAT_RESULT_CUE", "FatReading", "extract_fat", "unquoted",
 
 FAT_CUE = re.compile(r"\bFAT\b|factory[ -]acceptance|re-?test", re.IGNORECASE)
 _FAIL = re.compile(r"\bfail(?:ed|s|ure)?\b|did\s+not\s+pass|not\s+passed|unsuccessful", re.IGNORECASE)
+_NOT_FAIL = re.compile(r"(?:\b(?:not|never|no)|n't)\s+(?:\w+\s+)?fail", re.IGNORECASE)  # "did not fail"
 _PASS = re.compile(r"\bpass(?:ed|es)?\b|successful(?:ly)?", re.IGNORECASE)
 _NOT_YET = re.compile(
     r"\b(?:not|never|n't|unable|will|would|should|expected?|if|once|pending|subject\s+to|hope)\b",
@@ -95,7 +96,7 @@ def verify_fat(
     if len(equipment_ids) > 1 and not named(reading.equipment_id):
         return False, "the quote does not name the equipment"
     if reading.result == "failed":
-        if not _FAIL.search(sentence):
+        if not _FAIL.search(sentence) or _NOT_FAIL.search(sentence):
             return False, "the quote does not say the test failed"
         if reading.retest_date is None:
             return False, "no re-test date"
