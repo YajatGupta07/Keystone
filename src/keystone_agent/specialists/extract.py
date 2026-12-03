@@ -385,7 +385,7 @@ def _unquoted(body: str) -> str:
 
 def verify_quotes(facts: ReplyFacts, body: str, known_submittal_ids: list[str]) -> ReplyFacts:
     """Return a new ReplyFacts keeping only what the email text actually supports."""
-    norm_body = normalize_text(body)
+    norm_body = normalize_text(_unquoted(body))  # a quoted ">" line is our own mail, not the vendor's
     quotes = [
         q for q in facts.quotes if normalize_text(q.text) and normalize_text(q.text) in norm_body
     ]

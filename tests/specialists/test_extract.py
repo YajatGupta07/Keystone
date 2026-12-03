@@ -655,3 +655,27 @@ def test_shared_date_fallback_ignores_dates_in_quoted_lines():
     )
     out = verify_quotes(facts, body, ["S-262300-01", "S-262413-01"])
     assert out.commitments == [] and out.confidence == 0.95
+
+
+def test_promise_only_in_our_own_quoted_mail_is_not_the_vendors():
+    """Audit: a quote found only on a '>' line (Keystone's own mail) never verifies."""
+    body = (
+        "Noted, we are looking into it.\n"
+        "> Please confirm you will resubmit S-262300-01 and S-262413-01 by 2027-01-15."
+    )
+    facts = ReplyFacts(
+        message_id="M-6",
+        submittal_ids=["S-262300-01", "S-262413-01"],
+        intent="will_resubmit",
+        promised_date="2027-01-15",
+        commitment="firm",
+        quotes=[{"field": "promised_date", "text": "S-262300-01 and S-262413-01 by 2027-01-15"}],
+        commitments=[
+            {"submittal_id": s, "date": "2027-01-15", "quote": f"{s} by 2027-01-15"}
+            for s in ("S-262300-01", "S-262413-01")
+        ],
+        suspicious_instruction=False,
+        confidence=0.9,
+    )
+    out = verify_quotes(facts, body, ["S-262300-01", "S-262413-01"])
+    assert out.promised_date is None and out.commitments == [] and out.quotes == []
