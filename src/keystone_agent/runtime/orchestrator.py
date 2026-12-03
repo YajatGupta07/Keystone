@@ -197,18 +197,18 @@ def _fat_apply(ctx: CascadeCtx) -> dict[str, Any]:
     patch: dict[str, Any] = {"fat_status": r["result"]}
     if r["result"] == "failed":
         patch["fat_date"] = r["date"]
-    ctx.engine._submit(
-        ctx.wake,
-        Action(
-            type="update_record",
-            step_id=f"apply-fat-{r['message_id']}",
-            target={"entity": "equipment", "id": r["equipment_id"]},
-            args={"patch": patch},
-            evidence=[EvidenceRef(kind="message", id=r["message_id"], quote=r["quote"])],
-            confidence=1.0,
-            rationale="a verified vendor reply states the factory test result",
-        ),
+    action = Action(
+        type="update_record",
+        step_id=f"apply-fat-{r['message_id']}",
+        target={"entity": "equipment", "id": r["equipment_id"]},
+        args={"patch": patch},
+        evidence=[EvidenceRef(kind="message", id=r["message_id"], quote=r["quote"])],
+        confidence=1.0,
+        rationale="a verified vendor reply states the factory test result",
     )
+    ctx.engine._submit(ctx.wake, action)
+    if ctx.engine._tool_down(ctx.wake.job_id, action):
+        raise ToolUnavailable  # the wake errors and the cascade is not done: it resumes later
     return patch
 
 

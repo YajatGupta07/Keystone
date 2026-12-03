@@ -4043,6 +4043,16 @@ class Engine:
             )
         return True
 
+    def _tool_down(self, job_id: str, action: Action) -> bool:
+        """True when the action's intent failed only because the tool was down (retryable)."""
+        key = self._key(job_id, action)
+        rec = self.state(job_id).intents.get(key)
+        if rec is None or rec.status != "failed":
+            return False
+        errs = [e.payload["error"] for e in self.ledger.events(job_id)
+                if e.kind is EventKind.effect_failed and e.payload["key"] == key]
+        return bool(errs) and errs[-1] == "tool_unavailable"
+
     def _other_intents_cached(self, ctx: _Wake) -> list[IntentRecord]:
         if ctx.other_intents is None:
             ctx.other_intents = self._other_intents(ctx.job_id)

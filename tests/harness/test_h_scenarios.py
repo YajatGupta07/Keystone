@@ -144,3 +144,23 @@ def test_explain_draws_the_cascade_as_a_tree(tmp_path):
     finally:
         ledger.close()
         store.close()
+
+
+def test_a_tool_outage_during_the_fat_apply_is_retried_not_lost(tmp_path):
+    """Audit: one records_update outage in fat_apply must not mark the cascade done."""
+    import yaml
+
+    root = SCENARIOS.parent
+    raw = yaml.safe_load((SCENARIOS / "H1-fat-cascade.yaml").read_text(encoding="utf-8"))
+    raw["events"].insert(
+        0,
+        {"at": "day+3 09:59", "kind": "fault",
+         "data": {"tool": "records_update", "until": "day+3 10:30", "count": 1}},
+    )
+    raw["seed_file"] = str(root / raw["seed_file"])
+    raw["seed_overlay"] = str(root / raw["seed_overlay"])
+    path = tmp_path / "s.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    result = run(tmp_path / "w", sc=load_scenario(path))
+    assert any(e.kind is EventKind.effect_failed for e in events(tmp_path / "w"))
+    assert result.checkpoints.failed == []
