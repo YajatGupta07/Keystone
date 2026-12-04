@@ -246,7 +246,13 @@ RETRY_AFTER = timedelta(hours=1)
 MAX_CASCADE_CALLS = 12  # R69: specialist calls per wake, across its cascades
 MAX_ATTEMPTS = 3  # R50: a failing engine apply or extraction is tried this often, then escalated
 WAKE_DIED = "died"  # wake outcome: no wake_end and no wake_error (ruling R24a)
-_SILENCE_WORDS = re.compile(r"silen|no reply|not (?:respond|answer)|unrespons|no response", re.IGNORECASE)
+_SILENCE_WORDS = re.compile(
+    r"silen|unrespons|unanswered|"
+    r"no (?:(?:inbound|vendor|further) )?(?:repl(?:y|ies)|response|answer)|"
+    r"not (?:replied|respond|answer)|"
+    r"(?:has|have)(?: not|n't) (?:replied|responded|answered)",
+    re.IGNORECASE,
+)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
 _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
@@ -762,15 +768,24 @@ class Engine:
 
         # 7. escalations first (an outage while submitting must not lose them), then
         #    every action through the engine guard, the gate and the outbox
-        silent = {sid: reason for sid, _, reason, _ in self._silent_items()}
+        silent = {sid: (reason, due) for sid, _, reason, due in self._silent_items()}
         for esc in decision.escalations:
             esc = self._normalize_about(esc)
             was = esc.reason
-            if esc.about in silent and _SILENCE_WORDS.search(f"{was} {esc.question}"):
-                # the code's silence rule holds for this item: the model's escalation
-                # carries the canonical cycle reason (so the rule's own later escalation
-                # dedupes onto it); its text stays, the audit note keeps its own reason
-                esc = esc.model_copy(update={"reason": silent[esc.about]})
+            if (
+                esc.about in {s["id"] for s in self.world.records_query("submittal")}
+                and _SILENCE_WORDS.search(f"{was} {esc.question}")
+            ):
+                # A10: "silent" is the code's call (R53). Escalate with the canonical cycle
+                # reason only when the rule holds now; otherwise log why the claim is not
+                # supported and let the code's own rule escalate when it does hold.
+                claim = silent.get(esc.about)
+                if claim is None or claim[1] > ctx.now:
+                    self._unsupported_claim(ctx, esc, claim[1] if claim else None)
+                    continue
+                # (its text stays, the audit note keeps the model's own reason; the rule's
+                # own later escalation dedupes onto it)
+                esc = esc.model_copy(update={"reason": claim[0]})
             self._escalate(ctx, esc, model_reason=was if esc.reason != was else None)
         for action in decision.actions:
             self._submit_proposed(ctx, action)
@@ -790,7 +805,10 @@ class Engine:
             uncovered = self._uncovered(state, risk)
             if uncovered:
                 self._append(ctx, EventKind.engine_note, {"done_rejected": uncovered})
-                if not decision.waits:
+                # A10: items only waiting for their silence due need no escalation; the
+                # job wakes at that due (next_wake_at) and the code's rule escalates then
+                pending_due = {sid for sid, _, _, due in self._silent_items() if due > ctx.now}
+                if not decision.waits and not set(uncovered) <= pending_due:
                     self._escalate(
                         ctx,
                         Escalation(
@@ -2726,6 +2744,47 @@ class Engine:
             return
         until = datetime.combine(add_business_days(ctx.now, 1).date(), STALL_WAKE_AT)
         self._append(ctx, EventKind.engine_note, {"auto_wait": until.isoformat()})
+
+    def _unsupported_claim(self, ctx: _Wake, esc: Escalation, due: datetime | None) -> None:
+        """A10: log why a model's silence claim about a submittal is not escalated, once per
+        (about, why): ``premature:<due>`` (the rule is not due yet), ``holder_replied:<id>``
+        (the holder wrote after our last chase) or ``too_few_chases``."""
+        if due is not None:
+            why = f"premature:{due.isoformat()}"
+        else:
+            sub = self.world.store.get("submittal", esc.about) or {}
+            holder = sub.get("ball_in_court") or sub.get("vendor_id")
+            msgs = self.world.store.query("message")
+            last = max(
+                (
+                    datetime.fromisoformat(m["sent_at"])
+                    for m in msgs
+                    if m["from_party"] == AGENT_ID
+                    and m["to_party"] == holder
+                    and (esc.about in (m.get("about") or []) or esc.about in f"{m['subject']} {m['body']}")
+                ),
+                default=None,
+            )
+            reply = next(
+                (
+                    m
+                    for m in sorted(msgs, key=lambda m: m["sent_at"])
+                    if last is not None
+                    and m["from_party"] == holder
+                    and datetime.fromisoformat(m["sent_at"]) > last
+                ),
+                None,
+            )
+            why = f"holder_replied:{reply['id']}" if reply else "too_few_chases"
+        for ev in self._events(ctx):
+            c = ev.payload.get("unsupported_claim") if ev.kind is EventKind.engine_note else None
+            if c and c["about"] == esc.about and c["why"] == why:
+                return
+        self._append(
+            ctx,
+            EventKind.engine_note,
+            {"unsupported_claim": {"about": esc.about, "model_reason": esc.reason, "why": why}},
+        )
 
     def _normalize_about(self, esc: Escalation) -> Escalation:
         """A planner escalation must be about a real id. Real models write free text

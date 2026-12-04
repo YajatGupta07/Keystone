@@ -2053,11 +2053,11 @@ def test_planner_escalation_about_free_text_is_normalized_to_cited_submittal(tmp
             "escalations": [
                 {
                     "about": "silent vendor V-STEADY",
-                    "question": "Vendor silent after two chases; how to proceed?",
+                    "question": "Vendor is late; how to proceed?",
                     "options": ["call", "accept delay"],
                     "evidence": [{"kind": "record", "id": "S-263353-01"}],
                     "confidence": 0.9,
-                    "reason": "vendor_silent",
+                    "reason": "vendor_late",
                 }
             ],
             "waits": [{"what": "human", "until": "2027-01-14T09:00:00"}],
@@ -2792,7 +2792,7 @@ def _late_escalations(card):
                     "options": ["a", "b"],
                     "evidence": [{"kind": "record", "id": sid}],
                     "confidence": 0.9,
-                    "reason": "vendor_silent",
+                    "reason": "late_unplanned",
                 }
             )
     return out
@@ -2979,22 +2979,166 @@ def test_model_silence_escalation_takes_the_canonical_reason_once(tmp_path):
         env.world.mail_send(
             "V-STEADY", f"Chase {n} S-263353-01", "Date?", None, f"k-{n}", about=["S-263353-01"]
         )
+    env.clock.advance_to(add_business_days(env.clock.now(), 2))  # A10: the rule is due
     env.engine.wake(job, "start")
     mine = [e for e in env.engine.state(job).escalations if e.about == "S-263353-01"]
     assert [e.reason.split(":")[0] for e in mine] == ["vendor_silent"]
-    assert "two chases" in mine[0].question
-    raw = [
-        ev.payload
-        for ev in env.engine.ledger.events(job)
-        if ev.kind is EventKind.escalation and ev.payload["escalation"]["about"] == "S-263353-01"
-    ]
-    assert raw[0]["model_reason"].startswith("Vendor silent after max chases")
-    other = [e for e in env.engine.state(job).escalations if e.about == "S-262300-01"]
-    assert [e.reason for e in other] == ["silent"]
+    # A10: a silence claim about an item the rule does not list is not escalated
+    assert not [e for e in env.engine.state(job).escalations if e.about == "S-262300-01"]
+    assert _claims(env, job) == [("S-262300-01", "too_few_chases")]
     env.clock.advance_to(add_business_days(env.clock.now(), 3))
     env.engine.wake(job, "timer")
     mine = [e for e in env.engine.state(job).escalations if e.about == "S-263353-01"]
     assert len(mine) == 1
+
+
+def _claims(env, job):
+    return [
+        (n["unsupported_claim"]["about"], n["unsupported_claim"]["why"])
+        for n in (e.payload for e in env.events(job, EventKind.engine_note))
+        if "unsupported_claim" in n
+    ]
+
+
+def _silence_claim(text="V-STEADY has not replied", reason="vendor_silent", done=False):
+    def fn(card):
+        out = {
+            "waits": [{"what": "vendor replies", "until": "2027-02-01T09:00:00"}],
+            "escalations": [
+                {
+                    "about": "S-263353-01",
+                    "question": text,
+                    "options": ["call", "accept"],
+                    "evidence": [{"kind": "record", "id": "S-263353-01"}],
+                    "confidence": 0.9,
+                    "reason": reason,
+                }
+            ],
+        }
+        if done:
+            out = {**out, "done": True, "report": {"lines": [], "at_risk": []}}
+            out["escalations"] += _late_escalations(card)[:0]
+        return out
+
+    return fn
+
+
+@pytest.mark.parametrize(
+    "text,reason",
+    [
+        ("No inbound reply after two chases", "x"),
+        ("Vendor has not responded", "x"),
+        ("The vendor is unanswered", "x"),
+        ("Vendor has not replied", "x"),
+        ("not replied", "x"),
+        ("It hasn't answered", "x"),
+        ("fine", "No further response"),
+    ],
+)
+def test_new_silence_phrasings_are_recognised(tmp_path, text, reason):
+    env = Env(tmp_path, planner(_silence_claim(text, reason)))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    assert _claims(env, job) == [("S-263353-01", "too_few_chases")]
+
+
+def test_non_silence_escalation_passes_unchanged(tmp_path):
+    env = Env(tmp_path, planner(_silence_claim("Which price do we accept?", "price_choice")))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    [esc] = [e for e in env.engine.state(job).escalations if e.about == "S-263353-01"]
+    assert esc.reason == "price_choice" and _claims(env, job) == []
+
+
+def test_silence_claim_about_a_party_passes_unchanged(tmp_path):
+    claim = _silence_claim("V-STEADY is silent")
+    env = Env(tmp_path, planner(lambda c: {**claim(c), "escalations": [
+        {**claim(c)["escalations"][0], "about": "V-STEADY", "evidence": []}]}))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    assert [e.reason for e in env.engine.state(job).escalations if e.about == "V-STEADY"] == [
+        "vendor_silent"
+    ]
+
+
+def test_silence_claim_for_a_holder_who_replied_is_not_escalated(tmp_path):
+    """A9: V-DYNAGEN had replied after the last chase; the claim must not block the job."""
+    calls = []
+
+    def fn(card):
+        calls.append(1)
+        if len(calls) == 1:
+            return _silence_claim()(card)
+        return covering(lambda c: {"done": True, "report": {"lines": [], "at_risk": []}})(card)
+
+    env = Env(
+        tmp_path,
+        planner(fn),
+        extractor({"V-STEADY": {**VOLTA_FACTS, "submittal_ids": []}}),
+    )
+    job = env.engine.start_job(GOAL)
+    for n in (1, 2):
+        env.world.mail_send("V-STEADY", f"Chase {n} S-263353-01", "Date?", None, f"k-{n}", about=["S-263353-01"])
+    env.clock.advance_to(T0 + timedelta(hours=1))
+    env.deliver("V-STEADY", "Looking into it.")
+    env.engine.wake(job, "inbound")
+    assert not [e for e in env.engine.state(job).escalations if e.about == "S-263353-01"]
+    [(about, why)] = _claims(env, job)
+    assert about == "S-263353-01" and why.startswith("holder_replied:M-")
+    env.engine.wake(job, "timer")  # the planner now reports
+    assert len(_claims(env, job)) == 1
+    assert env.engine.state(job).status == "done" and env.events(job, EventKind.report)
+
+
+def test_premature_silence_claim_waits_for_the_due_wake_then_reports(tmp_path):
+    state = {"n": 0}
+
+    def fn(card):
+        state["n"] += 1
+        if state["n"] == 1:
+            return _silence_claim()(card)
+        return {
+            "done": True,
+            "escalations": _late_escalations(card),
+            "report": {"lines": [], "at_risk": []},
+        }
+
+    env = Env(tmp_path, planner(fn))
+    job = env.engine.start_job(GOAL)
+    env.world.mail_send("V-STEADY", "Chase 1 S-263353-01", "Date?", None, "k-1", about=["S-263353-01"])
+    env.clock.advance_to(T0 + timedelta(days=3))
+    env.world.mail_send("V-STEADY", "Chase 2 S-263353-01", "Date?", None, "k-2", about=["S-263353-01"])
+    env.engine.wake(job, "start")
+    due = add_business_days(T0 + timedelta(days=3), 2)
+    assert not [e for e in env.engine.state(job).escalations if e.about == "S-263353-01"]
+    [(_, why)] = _claims(env, job)
+    assert why == f"premature:{due.isoformat()}"
+    assert env.engine.next_wake_at(job) <= due
+    env.clock.advance_to(due)
+    env.engine.wake(job, "timer")
+    mine = [e for e in env.engine.state(job).escalations if e.about == "S-263353-01"]
+    assert [e.reason.split(":")[0] for e in mine if e.reason.startswith("vendor_silent")] == [
+        "vendor_silent"
+    ]
+    env.engine.wake(job, "timer")  # the planner now says done; the open silence is covered
+    assert env.events(job, EventKind.report)
+
+
+def test_done_while_only_a_silence_due_is_pending_raises_no_incomplete_done(tmp_path):
+    def fn(card):
+        return {"done": True, "report": {"lines": [], "at_risk": []},
+                "escalations": [e for e in _late_escalations(card) if e["about"] != "S-263353-01"]}
+
+    env = Env(tmp_path, planner(fn))
+    job = env.engine.start_job(GOAL)
+    env.world.mail_send("V-STEADY", "Chase 1 S-263353-01", "Date?", None, "k-1", about=["S-263353-01"])
+    env.world.mail_send("V-STEADY", "Chase 2 S-263353-01", "Date?", None, "k-2", about=["S-263353-01"])
+    env.engine.wake(job, "start")
+    reasons = [e.reason for e in env.engine.state(job).escalations]
+    assert not any(r.startswith("incomplete_done") for r in reasons)
+    assert any(
+        "done_rejected" in e.payload for e in env.events(job, EventKind.engine_note)
+    )
 
 
 def test_party_that_replied_after_the_last_chase_is_not_silent(tmp_path):
