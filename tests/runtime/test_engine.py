@@ -867,8 +867,8 @@ def test_claims_dropped_reasons_in_report_payload(tmp_path):
     assert env.engine.wake(job, "start").done is True
 
     (event,) = env.events(job, EventKind.report)
-    assert [ln["text"] for ln in event.payload["report"]["lines"]] == [
-        "S-262300-01: status pending"
+    assert [ln["text"] for ln in event.payload["report"]["lines"]][:1] == [
+        "S-262300-01: status pending"  # then the engine's own unknown-risk lines (A4)
     ]
     assert event.payload["claims_dropped"] == [
         {"text": "S-262300-01 resubmits 2027-02-01", "reason": "ungrounded:2027-02-01"},
@@ -2281,7 +2281,7 @@ def test_report_refs_to_withheld_messages_are_dropped(tmp_path):
 
     [event] = env.events(job, EventKind.report)
     lines = event.payload["report"]["lines"]
-    assert [ln["text"] for ln in lines] == ["S-262300-01: status pending"]
+    assert [ln["text"] for ln in lines][:1] == ["S-262300-01: status pending"]
     assert [e["id"] for e in lines[0]["evidence"]] == ["S-262300-01"]
     assert event.payload["claims_dropped"] == [
         {"text": "Volta wrote about payment", "reason": "withheld"}

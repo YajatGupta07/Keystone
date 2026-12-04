@@ -2577,7 +2577,7 @@ class Engine:
     def _risk_facts(self, r: RiskItem) -> str | None:
         """Dated facts of an at-risk item for its report line and its ``cpm-risk`` computation
         text: day numbers become dates from ``day0`` (as the CPM: day n = day0 + n days)."""
-        if r.at_risk is not True:
+        if r.at_risk is not True and r.basis != "no_vendor_date":
             return None
         act = (self.world.store.get("submittal", r.submittal_id) or {}).get("needed_for")
         late = self.day0 + timedelta(days=r.late_start_day)
@@ -2596,7 +2596,7 @@ class Engine:
         so a wrong one is dropped."""
         planner = [line.text for line in checked.report.lines]
 
-        def stated(sid: str, kind: str) -> bool:
+        def stated(sid: str, kind: str, line: ReportLine) -> bool:
             for t in planner:
                 if sid not in grounding_tokens(t, [sid]):
                     continue
@@ -2604,20 +2604,24 @@ class Engine:
                     sub = self.world.store.get("submittal", sid) or {}
                     if str(sub.get("promised_date")) in t:
                         return True
+                elif kind == "unknown":  # the deadline is the fact: the last date in our line
+                    if re.findall(r"\d{4}-\d{2}-\d{2}", line.text)[-1] in t:
+                        return True
                 elif "risk" in t.lower() and (
                     re.search(r"\d{4}-\d{2}-\d{2}", t) or re.search(r"no (vendor|promised) date", t, re.IGNORECASE)
                 ):
                     return True
             return False
 
-        extra = [ln for sid, kind, ln in self._engine_lines(ctx, state, risk) if not stated(sid, kind)]
+        extra = [ln for sid, kind, ln in self._engine_lines(ctx, state, risk)
+                 if not stated(sid, kind, ln)]
         if not extra:
             return checked
         facts = {
             f"cpm-risk:{r.submittal_id}": " ".join(
                 [*(str(v) for k, v in r.model_dump().items() if k != "evidence"), self._risk_facts(r)]
             )
-            for r in risk if r.at_risk is True
+            for r in risk if self._risk_facts(r)
         }
         again = self._claim_check(
             ctx.job_id, Report(lines=[*checked.report.lines, *extra]), risk, computations=facts
@@ -2657,13 +2661,19 @@ class Engine:
                 evidence=[EvidenceRef(kind="record", id=sid), msg], confidence=conf,
             )))
         for r in risk:
-            if (why := self._risk_facts(r)) is not None:
-                out.append((r.submittal_id, "risk", ReportLine(
-                    text=f"{r.submittal_id} is at risk: {why}",
-                    evidence=[EvidenceRef(kind="computation", id=f"cpm-risk:{r.submittal_id}")],
-                    confidence=conf,
-                )))
-        return sorted(out, key=lambda t: (t[0], t[1] == "risk"))
+            sid = r.submittal_id
+            if (why := self._risk_facts(r)) is None:
+                continue
+            cpm = EvidenceRef(kind="computation", id=f"cpm-risk:{sid}")
+            if r.at_risk is True:
+                out.append((sid, "risk", ReportLine(
+                    text=f"{sid} is at risk: {why}", evidence=[cpm], confidence=conf)))
+            elif sid in scope:  # no vendor date: the risk is unknown, the deadline is not
+                out.append((sid, "unknown", ReportLine(
+                    text=f"{sid}: schedule risk unknown, {why}",
+                    evidence=[EvidenceRef(kind="record", id=sid), cpm], confidence=conf)))
+        order = {"promise": 0, "risk": 1, "unknown": 2}
+        return sorted(out, key=lambda t: (t[0], order[t[1]]))
 
     def _uncovered(self, state: JobState, risk: list[RiskItem]) -> list[str]:
         """R52: the late, non-closed submittals in scope (the RISK list, narrowed to the ids

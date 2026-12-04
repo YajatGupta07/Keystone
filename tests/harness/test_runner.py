@@ -294,3 +294,21 @@ def test_a3_stock_planner_lines_do_not_suppress_engine_facts(clean):
     assert texts[:4] == [f"{s}: status resubmit_promised" for s in ("S-262300-01", "S-262413-01", "S-263213-01")] + ["S-263353-01: escalated"]
     assert sum(" promised 2027" in t for t in texts) == 3
     assert [t.split(" is at risk")[0] for t in texts if "is at risk" in t] == ["S-262300-01", "S-263213-01"]
+
+
+def test_a3_unknown_risk_items_state_their_deadline(tmp_path):
+    """A4: items with no vendor date get "schedule risk unknown ... must start by <date>"."""
+    planner, extractor = quiet_gateways()
+    result = run_scenario(load_scenario(A3), workdir=tmp_path, planner=planner, extractor=extractor)
+    texts = [line.text for line in result.final_state.report.lines]
+    # the fake plan names S-263353-01 only; S-236426-01 (outside its plan) shows in the demo replay
+    for sid in ("S-263353-01",):
+        line = next(t for t in texts if t.startswith(f"{sid}: schedule risk unknown, no vendor date yet; A"))
+        assert " must start by 20" in line
+    ledger = Ledger(tmp_path / "ledger.db")
+    try:
+        rep = next(e for e in ledger.events(result.job_id) if e.kind is EventKind.report)
+    finally:
+        ledger.close()
+    assert rep.payload["claims_dropped"] == []
+
