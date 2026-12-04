@@ -3738,7 +3738,7 @@ def test_engine_report_lines_dedupe_per_fact_and_drop_ungrounded(tmp_path):
     assert lines == [] and out.dropped[0].reason == "ungrounded:2030-01-01"
 
 
-# ---- A12: an identical re-proposal is logged, not asked; A13: the engine closes ----------
+# ---- A12: an identical re-proposal is logged, not asked; A13: the engine closes a done job ----
 
 
 def test_a12_a_changed_chase_is_not_a_redundant_proposal(tmp_path):
@@ -3761,3 +3761,92 @@ def test_a12_a_changed_chase_is_not_a_redundant_proposal(tmp_path):
     env.engine.wake(job, "timer")
     assert not [e for e in env.events(job, EventKind.engine_note) if "redundant_proposal" in e.payload]
     assert env.engine.state(job).status != "failed"
+
+
+def _a13(tmp_path, escalate=lambda sid: True, first_actions=False):
+    """A planner that escalates the late items on its first decision (and, if asked, proposes
+    the four chases then), and only waits afterwards."""
+    calls = {"n": 0}
+
+    def fn(card):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            return wait_only(card)
+        return {
+            "actions": chase_late(card)["actions"] if first_actions else [],
+            "escalations": [e for e in _late_escalations(card) if escalate(e["about"])],
+            "waits": [{"what": "x", "until": "2027-01-14T09:00:00"}],
+        }
+
+    env = Env(tmp_path, planner(fn))
+    return env, env.engine.start_job(GOAL)
+
+
+def _engine_done(env, job):
+    return [e for e in env.events(job, EventKind.engine_note) if "engine_done" in e.payload]
+
+
+def test_a13_closes_at_the_second_waiting_wake_and_one_wait_does_not(tmp_path):
+    env, job = _a13(tmp_path)
+    env.engine.wake(job, "start")
+    assert env.engine.state(job).status != "done" and not env.events(job, EventKind.report)
+    env.clock.advance_to(T0 + timedelta(days=1))
+    env.engine.wake(job, "timer")
+    state = env.engine.state(job)
+    assert state.status == "done" and state.report is not None
+    assert len(_engine_done(env, job)) == 1
+    assert len(env.events(job, EventKind.report)) == 1
+    assert env.events(job, EventKind.report)[0].payload["claims_dropped"] == []
+
+
+def test_a13_an_uncovered_item_blocks_the_close(tmp_path):
+    env, job = _a13(tmp_path, escalate=lambda sid: sid != "S-263353-01")
+    for _ in range(3):
+        env.clock.advance_to(env.clock.now() + timedelta(hours=1))
+        env.engine.wake(job, "timer")
+    assert env.engine.state(job).status != "done" and not _engine_done(env, job)
+
+
+def test_a13_a_pending_approval_blocks_the_close_until_it_is_settled(tmp_path):
+    env, job = _a13(tmp_path, first_actions=True)
+    res = env.engine.wake(job, "start")
+    assert res.awaiting
+    for _ in range(2):
+        env.clock.advance_to(env.clock.now() + timedelta(hours=1))
+        env.engine.wake(job, "timer")
+    assert env.engine.state(job).status != "done" and not _engine_done(env, job)
+
+
+def test_a13_a_tentative_date_still_to_be_reconfirmed_blocks_the_close(tmp_path):
+    env, job = _a13(tmp_path, escalate=lambda sid: sid != "S-262300-01")
+    sub = env.submittal("S-262300-01")
+
+    def set_date(firm):
+        env.store.append(
+            "entity_upsert",
+            {"entity": "submittal", "id": "S-262300-01", "data": {
+                **sub, "promised_date": "2027-01-20", "status": "resubmit_promised",
+                "promised_firm": firm}},
+            env.clock.now(),
+        )
+
+    set_date(False)
+    for _ in range(3):
+        env.clock.advance_to(env.clock.now() + timedelta(hours=1))
+        env.engine.wake(job, "timer")
+    assert env.engine.state(job).status != "done" and not _engine_done(env, job)
+    set_date(True)  # firm now: nothing left to wait for
+    env.clock.advance_to(env.clock.now() + timedelta(hours=1))
+    env.engine.wake(job, "timer")
+    assert env.engine.state(job).status == "done" and _engine_done(env, job)
+
+
+def test_a13_a_planner_done_is_unchanged(tmp_path):
+    def fn(card):
+        return {"done": True, "report": {"lines": [], "at_risk": []},
+                "escalations": _late_escalations(card)}
+
+    env = Env(tmp_path, planner(fn))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    assert env.engine.state(job).status == "done" and not _engine_done(env, job)

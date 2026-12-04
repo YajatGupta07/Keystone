@@ -312,3 +312,38 @@ def test_a3_unknown_risk_items_state_their_deadline(tmp_path):
         ledger.close()
     assert rep.payload["claims_dropped"] == []
 
+
+
+def waiting_responder(messages: list[dict]) -> str:
+    """The fake planner, but where it would report done it keeps waiting (as the live model did)."""
+    out = json.loads(a3_fake_responder(messages))
+    if out.get("done"):
+        out.update(done=False, report=None, waits=[{"what": "vendor dates", "until": "2027-02-01T09:00:00"}])
+    return json.dumps(out)
+
+
+def test_a3_engine_closes_when_the_planner_only_waits(tmp_path):
+    """A13: all items resolved and two waiting decisions in a row -> the engine reports and closes."""
+    def gw(fn) -> Gateway:
+        return Gateway(FakeProvider(fn), mode="live", cassette=None, pricing={})
+
+    result = run_scenario(
+        load_scenario(A3), workdir=tmp_path, planner=gw(waiting_responder), extractor=gw(a3_fake_responder)
+    )
+    assert result.final_state.status == "done"
+    assert result.final_state.report.at_risk == ["S-262300-01", "S-263213-01"]
+    texts = [line.text for line in result.final_state.report.lines]
+    assert sum(" promised 2027" in t for t in texts) == 3
+    assert [t.split(" is at risk")[0] for t in texts if "is at risk" in t] == ["S-262300-01", "S-263213-01"]
+    assert any("schedule risk unknown" in t for t in texts)
+    events = ledger_events(tmp_path, result.job_id)
+    [rep] = [e for e in events if e.kind is EventKind.report]
+    assert rep.payload["claims_dropped"] == []
+    [done_note] = [e for e in events if e.kind is EventKind.engine_note and "engine_done" in e.payload]
+    assert done_note.payload["engine_done"]["why"] == "all items resolved; planner only waited twice"
+    # it closed at the second waiting decision: nothing after the report but the note
+    decisions = [e for e in events if e.kind is EventKind.decision]
+    assert decisions[-1].seq < rep.seq
+    assert not any(e.kind is EventKind.decision and e.seq > rep.seq for e in events)
+    assert result.checkpoints.failed == []
+    assert result.invariants.violations == []

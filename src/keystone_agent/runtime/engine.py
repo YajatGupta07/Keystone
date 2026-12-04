@@ -825,17 +825,53 @@ class Engine:
                         score=deterministic("incomplete_done"),
                     )
                 return
-            checked = self._with_engine_lines(
-                ctx, state, risk, self._claim_check(ctx.job_id, decision.report or Report(), risk)
-            )
+            self._write_report(ctx, state, risk, decision.report or Report())
+        elif not decision.done and self._engine_closes(ctx, state, risk, decision):
+            # A13: code owns "finished" as it owns "silent" (A10); the report is the engine's
+            self._write_report(ctx, state, risk, Report())
             self._append(
                 ctx,
-                EventKind.report,
-                {
-                    "report": checked.report.model_dump(mode="json"),
-                    "claims_dropped": [d.model_dump() for d in checked.dropped],
-                },
+                EventKind.engine_note,
+                {"engine_done": {"why": "all items resolved; planner only waited twice"}},
             )
+
+    def _write_report(self, ctx: _Wake, state: JobState, risk: list[RiskItem], report: Report) -> None:
+        """The claim-checked report event (it ends the job): the planner's lines, then A4's."""
+        checked = self._with_engine_lines(
+            ctx, state, risk, self._claim_check(ctx.job_id, report, risk)
+        )
+        self._append(
+            ctx,
+            EventKind.report,
+            {
+                "report": checked.report.model_dump(mode="json"),
+                "claims_dropped": [d.model_dump() for d in checked.dropped],
+            },
+        )
+
+    def _engine_closes(
+        self, ctx: _Wake, state: JobState, risk: list[RiskItem], decision: Decision
+    ) -> bool:
+        """A13: every in-scope item is resolved and the planner only waited, twice in a row.
+        (a) nothing uncovered; (b) no intent in flight, no approval pending; (c) no tentative
+        date still to be reconfirmed (unless the item is escalated); (d) this decision and the
+        previous one proposed no action and were not done, and applying this decision wrote no
+        escalation or intent."""
+        if self._uncovered(state, risk) or any(i.status in _OPEN for i in state.intents.values()):
+            return False
+        escalated = {e.about for e in state.escalations}
+        for sid in self._risk_scope(state, risk):
+            if sid not in escalated and _awaiting_reconfirm(self.world.store.get("submittal", sid)):
+                return False
+        events = self.ledger.events(ctx.job_id)
+        decisions = [e for e in events if e.kind is EventKind.decision]
+        if decision.actions or len(decisions) < 2:
+            return False
+        before = decisions[-2].payload["decision"]
+        return not before["actions"] and not before["done"] and not any(
+            e.seq > decisions[-1].seq and e.kind in (EventKind.escalation, EventKind.intent)
+            for e in events
+        )
 
     # ---- tracked-item jobs (R68) ------------------------------------------------------
     #
