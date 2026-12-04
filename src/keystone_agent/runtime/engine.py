@@ -861,8 +861,7 @@ class Engine:
         """A13: every in-scope item is resolved and the planner only waited, twice in a row.
         (a) nothing uncovered; (b) no intent in flight, no approval pending; (c) no tentative
         date still to be reconfirmed (unless the item is escalated); (d) this decision and the
-        previous one proposed no action and were not done, and applying this decision wrote no
-        escalation or intent."""
+        previous one were not done and applying each wrote no intent and no escalation."""
         if self._uncovered(state, risk) or any(i.status in _OPEN for i in state.intents.values()):
             return False
         escalated = {e.about for e in state.escalations}
@@ -871,13 +870,20 @@ class Engine:
                 return False
         events = self.ledger.events(ctx.job_id)
         decisions = [e for e in events if e.kind is EventKind.decision]
-        if decision.actions or len(decisions) < 2:
+        if decision.done or len(decisions) < 2:
             return False
-        before = decisions[-2].payload["decision"]
-        return not before["actions"] and not before["done"] and not any(
-            e.seq > decisions[-1].seq and e.kind in (EventKind.escalation, EventKind.intent)
-            for e in events
-        )
+        # a decision "waited" if applying it wrote no intent and no escalation (actions that
+        # ended as redundant_proposal notes or were refused, count as no-ops); the previous
+        # decision's effects end where this wake began
+        wake = max(e.seq for e in events if e.kind is EventKind.wake and e.seq < decisions[-1].seq)
+
+        def waited(d: LedgerEvent, end: int) -> bool:
+            return not d.payload["decision"]["done"] and not any(
+                d.seq < e.seq < end and e.kind in (EventKind.escalation, EventKind.intent)
+                for e in events
+            )
+
+        return waited(decisions[-2], wake) and waited(decisions[-1], 10**18)
 
     # ---- tracked-item jobs (R68) ------------------------------------------------------
     #

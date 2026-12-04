@@ -3786,12 +3786,14 @@ def _engine_done(env, job):
     return [e for e in env.events(job, EventKind.engine_note) if "engine_done" in e.payload]
 
 
-def test_a13_closes_at_the_second_waiting_wake_and_one_wait_does_not(tmp_path):
+def test_a13_closes_at_the_second_waiting_decision_and_one_wait_does_not(tmp_path):
     env, job = _a13(tmp_path)
     env.engine.wake(job, "start")
     assert env.engine.state(job).status != "done" and not env.events(job, EventKind.report)
-    env.clock.advance_to(T0 + timedelta(days=1))
-    env.engine.wake(job, "timer")
+    for day in (1, 2):  # the first decision wrote escalations, so it did not "wait"
+        assert env.engine.state(job).status != "done"
+        env.clock.advance_to(T0 + timedelta(days=day))
+        env.engine.wake(job, "timer")
     state = env.engine.state(job)
     assert state.status == "done" and state.report is not None
     assert len(_engine_done(env, job)) == 1

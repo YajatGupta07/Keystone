@@ -347,3 +347,38 @@ def test_a3_engine_closes_when_the_planner_only_waits(tmp_path):
     assert not any(e.kind is EventKind.decision and e.seq > rep.seq for e in events)
     assert result.checkpoints.failed == []
     assert result.invariants.violations == []
+
+
+def blocked_chase_responder(messages: list[dict]) -> str:
+    """The waiting planner, but at the silence wake (01-18) it proposes a third chase to each
+    escalated vendor's late item; POL-CADENCE-1 blocks it (as the live Groq run did)."""
+    out = json.loads(waiting_responder(messages))
+    user = messages[-1]["content"]
+    if out.get("waits") and "## NOW\n2027-01-18" in user:
+        for vendor, sid in (("V-STEADY", "S-263353-01"),):
+            out.setdefault("actions", []).append({
+                "type": "send_email", "step_id": f"chase-{vendor}-3", "target": {"party_id": vendor},
+                "args": {"subject": f"Third chase {sid}", "body": "Please confirm.", "about": [sid]},
+                "evidence": [{"kind": "record", "id": sid}], "confidence": 0.9, "rationale": "r",
+            })
+    return json.dumps(out)
+
+
+def test_a3_blocked_chase_at_the_silence_wake_counts_as_waiting(tmp_path):
+    """A13 amendment + A14: the blocked third chase is a logged no-op, so the engine still closes."""
+    def gw(fn) -> Gateway:
+        return Gateway(FakeProvider(fn), mode="live", cassette=None, pricing={})
+
+    result = run_scenario(
+        load_scenario(A3), workdir=tmp_path, planner=gw(blocked_chase_responder),
+        extractor=gw(a3_fake_responder),
+    )
+    events = ledger_events(tmp_path, result.job_id)
+    notes = [e.payload["redundant_proposal"] for e in events
+             if e.kind is EventKind.engine_note and "redundant_proposal" in e.payload]
+    assert [n["reason"] for n in notes] == ["policy:POL-CADENCE-1"] and notes[0]["prior"].startswith("E-")
+    assert not [e for e in events if e.kind is EventKind.escalation
+                and e.payload["escalation"]["reason"].startswith("gate:")]
+    assert result.final_state.status == "done"
+    assert any(e.kind is EventKind.engine_note and "engine_done" in e.payload for e in events)
+    assert result.checkpoints.failed == [] and result.invariants.violations == []
