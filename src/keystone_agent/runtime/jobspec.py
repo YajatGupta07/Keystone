@@ -88,6 +88,13 @@ _STATUS = re.compile(r"\b(?:status|outstanding|open|missing|pending|overdue|conf
                      re.IGNORECASE)
 
 
+# A5: a question that asks for no action is answered by the read-only general agent, even when it
+# names submittals; one action verb ("... Chase them.") keeps the built-in paths
+_ACTION = re.compile(
+    r"\b(?:chase|send|email|follow up|remind|ask|request|order|buy|update|record|escalate|notify|confirm with)"
+    r"(?:es|ed|ing|s|d)?\b", re.IGNORECASE)
+
+
 # shortcut: a bare "not" is left out ("chase the vendors who have not answered" is a normal job)
 # so "not" in other phrasings is not caught; the model call handles those when no verb/noun fits.
 _NEGATION = re.compile(r"\b(?:don't|do not|never|cancel|stop|without|unless)\b", re.IGNORECASE)
@@ -117,6 +124,8 @@ def route_goal(goal: str) -> str:
     ``"compile"``. Keywords only. A negated goal always compiles (R72e), so the
     model decides and can refuse it; the engine entry points all call this."""
     if _NEGATION.search(goal):
+        return "compile"
+    if (_QUESTION.search(goal) or goal.rstrip().endswith("?")) and not _ACTION.search(goal):
         return "compile"
     if _SUBMITTAL.search(goal):
         return "submittal"

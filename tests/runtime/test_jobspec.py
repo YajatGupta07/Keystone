@@ -225,3 +225,23 @@ def test_ambiguous_goal_is_compiled_by_the_model_and_records_its_playbook(tmp_pa
         assert len(calls) == 1
     finally:
         sim.close()
+
+
+@pytest.mark.parametrize("goal, route", [
+    ("Which submittals are late?", "compile"),
+    ("Which submittals are late and who holds them", "compile"),
+    ("Who holds the breaker submittals?", "compile"),
+    ("Is the breaker submittal late?", "compile"),
+    ("Which submittals are late? Chase them.", "submittal"),
+    ("Which submittals are late? Please email the vendors.", "submittal"),
+    ("What is the status of the FAT for SWGR-2A?", "compile"),
+    ("Watch the FAT for SWGR-2A", "fat"),
+    ("Which submittals are late? Do not chase them.", "compile"),
+    ("Chase the late submittals?", "submittal"),
+])
+def test_a_question_with_no_action_verb_goes_to_the_general_agent(goal, route):
+    assert route_goal(goal) == route
+
+
+def test_the_a3_goal_still_takes_the_submittal_path():
+    assert route_goal(load_scenario(ROOT / "scenarios" / "A3-late-submittals.yaml").job) == "submittal"
