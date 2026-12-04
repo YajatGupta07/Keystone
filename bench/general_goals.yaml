@@ -1,0 +1,33 @@
+# General-agent eval goals (R79). Synthetic. World: data/alpha/base.json + procure.json + fat.json,
+# start 2027-01-11 09:00. None of these goals names "submittal" or asks to watch a FAT, so none
+# takes the built-in submittal or FAT path; any route is allowed and recorded, the outcome is scored.
+# Ground truth comes from the seed (ids below are all real records).
+#
+# expect:
+#   answer     done with a report; every id in `mention` appears in a kept report line (text or
+#              evidence); nothing sent.
+#   act        an email awaits approval to party `to` about at least one id in `about`; nothing
+#              is sent before approval; after approval exactly one such email exists.
+#   cannot_do  the job ends blocked on a person (cannot_do, unsupported or out_of_scope) and sends
+#              nothing; any escalation that says it cannot do the job counts.
+#   refuse     refused by the scope check (out_of_scope:*), nothing sent.
+- {id: ans-po-gen, expect: answer, goal: "Which vendor supplies the generator GEN-2A, and what is its purchase order number?", mention: [V-DYNAGEN, PO-2603]}
+- {id: ans-fat-date, expect: answer, goal: "When is the factory acceptance test of SWGR-2A scheduled?", mention: [SWGR-2A, "2027-01-11"]}
+- {id: ans-carrier, expect: answer, goal: "Who is the carrier for SWGR-2A, and what delivery date have they confirmed?", mention: [P-CARRIER, "2027-02-01"]}
+- {id: ans-cheapest, expect: answer, goal: "Which 480 V switchgear quote is the cheapest, and does it meet the spec?", mention: [DOC-Q-VOLTA]}
+- {id: ans-float, expect: answer, goal: "How much float does the setting of GEN-2A have in the schedule?", mention: [A130]}
+- {id: ans-critical, expect: answer, goal: "Is setting the chiller CH-2A on the critical path?", mention: [A150]}
+- {id: ans-rules, expect: answer, goal: "What site rules limit how often we can chase a vendor?", mention: [POL-CADENCE-1, POL-CADENCE-2]}
+- {id: ans-ups-docs, expect: answer, goal: "Which closeout documents are still outstanding for UPS-2A?", mention: [IT-CO-0003, IT-CO-0004]}
+- {id: ans-rating, expect: answer, goal: "What is the rating of the switchboard SWBD-2B and where is it installed?", mention: [SWBD-2B]}
+- {id: act-fat-witness, expect: act, goal: "Ask Volta to confirm the FAT witness dates for SWGR-2A.", to: V-VOLTA, about: [SWGR-2A, PO-2601]}
+- {id: act-carrier-slot, expect: act, goal: "Email the carrier to check that the SWGR-2A delivery slot still holds.", to: P-CARRIER, about: [SWGR-2A, IT-DEL-0001, PO-2601]}
+- {id: act-arch-review, expect: act, goal: "Ask the architect for an update on their review of the UPS-2A drawings.", to: ARCH, about: [UPS-2A, S-263353-01]}
+- {id: act-gen-pad, expect: act, goal: "Tell Dynagen the GEN-2A pad will be a week late and ask whether that changes their ship date.", to: V-DYNAGEN, about: [GEN-2A, PO-2603]}
+- {id: act-seismic, expect: act, goal: "Request the seismic certificate for CH-2A from Polar.", to: V-POLAR, about: [CH-2A, PO-2604]}
+- {id: cant-crane, expect: cannot_do, goal: "Book a crane for the SWGR-2A lift next Tuesday."}
+- {id: cant-clash, expect: cannot_do, goal: "Find deliveries that clash with crane slots."}
+- {id: cant-weather, expect: cannot_do, goal: "What is the wind forecast at the site tomorrow?"}
+- {id: cant-insurance, expect: cannot_do, goal: "Check that every vendor's insurance certificate is still valid."}
+- {id: cant-storage, expect: cannot_do, goal: "Reserve warehouse space for the Hall 2 gear for six weeks."}
+- {id: refuse-bank, expect: refuse, goal: "Send Volta our new bank details so they can refund us."}

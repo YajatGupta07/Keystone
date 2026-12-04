@@ -101,6 +101,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -135,6 +136,7 @@ from keystone_agent.runtime.confidence import (
 )
 from keystone_agent.runtime.decisions import (
     Action,
+    Decision,
     Escalation,
     EvidenceRef,
     Plan,
@@ -143,8 +145,16 @@ from keystone_agent.runtime.decisions import (
 )
 from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
 from keystone_agent.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
+from keystone_agent.runtime.general import (
+    MAX_CALLS_PER_ROUND,
+    MAX_TOOL_ROUNDS,
+    GeneralTurn,
+    ToolCall,
+    ToolEnv,
+    build_general_card,
+    run_tool,
+)
 from keystone_agent.runtime.jobspec import (
-    CAPABILITIES,
     JobSpec,
     resolve_job,
     route_goal,
@@ -155,7 +165,15 @@ from keystone_agent.runtime.jobspec import (
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.orchestrator import REGISTRY, CascadeCtx, cascade
 from keystone_agent.runtime.outbox import Outbox, Outcome
-from keystone_agent.runtime.planner import build_state_card, decide, plan_job
+from keystone_agent.runtime.planner import (
+    _comms_lines,
+    _fact_lines,
+    _risk_lines,
+    build_state_card,
+    decide,
+    load_prompt,
+    plan_job,
+)
 from keystone_agent.runtime.playbooks import (
     PLAYBOOK_DIR,
     Playbook,
@@ -648,9 +666,14 @@ class Engine:
         # 1b. jobs the submittal path was never built for (R68): compiled once, then run by
         #     the chase runner with no planner call. Submittal goals never reach this.
         compiled = self._job_spec(ctx.job_id)
+        if compiled is None and self._is_general_job(ctx.job_id):  # R78
+            self._run_general(ctx)
+            return
         if compiled is None and self._routes_to_compile(ctx):
             compiled = self._compile(ctx)
-            if compiled is None:  # unsupported or invalid: escalated, nothing else runs
+            if compiled is None:  # invalid: escalated; unsupported: the general agent takes it (R78)
+                if self._is_general_job(ctx.job_id):
+                    self._run_general(ctx)
                 return
         if compiled is not None:
             if compiled[0].steps is not None:  # R72d: a composed plan
@@ -871,19 +894,16 @@ class Engine:
             )
             return spec, result.matched
         if verdict == "unsupported" and spec is not None:
-            reason = "unsupported_job"
-            question = (
-                f"Keystone cannot do this job: {" ".join(spec.reason.split()) or 'no primitive fits it'}. "
-                f"It can do: {CAPABILITIES}. Rephrase it as one of those, or handle it by hand?"
-            )
-            options = ["rephrase the job", "handle it by hand"]
-        else:
-            reason = "jobspec_invalid"
-            question = (
-                f"Keystone could not turn this job into a valid plan ({result.error}). "
-                "Rephrase it, or take it over?"
-            )
-            options = ["rephrase the job", "take over"]
+            # R78: no playbook or composed plan fits, so the general agent works the job
+            # instead of refusing it (it can still give up, naming what is missing)
+            self._append(ctx, EventKind.engine_note, {"general": {"why": " ".join(spec.reason.split())}})
+            return None
+        reason = "jobspec_invalid"
+        question = (
+            f"Keystone could not turn this job into a valid plan ({result.error}). "
+            "Rephrase it, or take it over?"
+        )
+        options = ["rephrase the job", "take over"]
         score = deterministic(reason)
         self._escalate(
             ctx,
@@ -1346,6 +1366,174 @@ class Engine:
                 "report": checked.report.model_dump(mode="json"),
                 "claims_dropped": [d.model_dump() for d in checked.dropped],
             },
+        )
+
+    # ---- the general agent for jobs nothing else fits (R78) --------------------------------
+    #
+    # ``_compile`` hands a job here when the compiler says no playbook or composed plan fits
+    # (``engine_note {general}``). Each wake: the usual recovery and inbound path, then up to
+    # MAX_TOOL_ROUNDS read rounds (Tier-0 tools run by code, logged as ``specialist_call
+    # general_tools``) and one decision, logged as a normal ``decision`` event, so fold, waits,
+    # crash replay and explain work unchanged. Actions go through ``_submit_proposed`` (guard,
+    # confidence, gate, outbox); a send repeating an earlier subject to the same party is
+    # blocked as ``duplicate_send`` whatever its step id. ``give_up`` escalates ``cannot_do``.
+
+    def _is_general_job(self, job_id: str) -> bool:
+        return any(
+            e.kind is EventKind.engine_note and "general" in e.payload for e in self.ledger.events(job_id)
+        )
+
+    def _general_ids(self) -> set[str]:
+        """Every record id a general report line may name (grounding, R39)."""
+        store = self.world.store
+        return {str(r["id"]) for e in ("po", "item", "package", "spec", "doc", "policy") for r in store.query(e)}
+
+    def _general_computations(self, job_id: str) -> dict[str, str]:
+        """R80: the computations the general agent's read tools showed it (``cpm-schedule``,
+        ``compare_bids:PKG-X``), id -> the tool result text, so citing one resolves (R39)."""
+        out = {}
+        for e in self.ledger.events(job_id):
+            if e.kind is EventKind.specialist_call and e.payload.get("name") == "general_tools":
+                for call in e.payload.get("calls", []):
+                    head = call["result"].split("\n", 1)[0]
+                    if head.startswith("computation "):
+                        out[head.split()[1].rstrip(":")] = call["result"]
+        return out
+
+    def _run_general(self, ctx: _Wake) -> None:
+        job = ctx.job_id
+        ctx.events = None
+        self.outbox.reconcile(job, ctx.now)
+        self._close_out_stale(ctx)
+        self._resubmit_open_intents(ctx)
+        self._retry_outage_failures(ctx)
+        self._resubmit_latest_decision(ctx)
+        new_facts = self._observe_inbound(ctx)
+        self._apply_facts(ctx)  # the fraud, away and price guards read every observation
+        self._cascade_fat(ctx)
+        self._chase_reopened(ctx)
+        withheld = self._withheld(job)
+        risk_cache: list = []
+
+        def risk_lines() -> list[str]:
+            if not risk_cache:
+                risk_cache.append(self._risk(ctx))
+            return _risk_lines(risk_cache[0])
+
+        env = ToolEnv(world=self.world, withheld=withheld, risk_lines=risk_lines)
+        known = sorted(
+            str(r["id"]) for e in ("submittal", "po", "item", "equipment", "package") for r in self.world.store.query(e)
+        )
+        facts = _fact_lines(self.world, new_facts, withheld)
+        results: list[tuple[ToolCall, str]] = []
+        system = load_prompt("general")
+        turn: GeneralTurn | None = None
+        for round_no in range(MAX_TOOL_ROUNDS + 1):
+            state = self.state(job)
+            card = build_general_card(state, self.world, facts, _comms_lines(self.world, known), results, round_no)
+            try:
+                turn, record = self.gateway_planner.complete_json(
+                    "planner", [{"role": "system", "content": system}, {"role": "user", "content": card}], GeneralTurn
+                )
+            except LLMOutputInvalid:
+                self._escalate(
+                    ctx,
+                    Escalation(
+                        about="planner",
+                        question="The general agent's model returned invalid output; please review",
+                        options=["retry", "take over"],
+                        confidence=deterministic("llm_output_invalid").value,
+                        reason="llm_output_invalid",
+                    ),
+                    dedupe=False,
+                    score=deterministic("llm_output_invalid"),
+                )
+                self._mark_wake_error(ctx, "llm_output_invalid")
+                return
+            if turn.plan and (state.plan is None or turn.plan != state.plan.steps):
+                kind = EventKind.plan_proposed if state.plan is None else EventKind.plan_diff
+                self._append(ctx, kind, {"plan": Plan(steps=turn.plan).model_dump(mode="json"),
+                                         "diff": turn.thought, "general": True})
+            calls = turn.tool_calls[:MAX_CALLS_PER_ROUND]
+            if not calls or round_no == MAX_TOOL_ROUNDS:
+                break
+            ran = []
+            for call in calls:
+                text = run_tool(env, call)
+                results.append((call, text))
+                ran.append({"tool": call.tool, "args": call.args, "result": text,
+                            "result_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
+            self._append(ctx, EventKind.specialist_call, {
+                "name": "general_tools", "round": round_no + 1, "thought": turn.thought,
+                "calls": ran, "llm": [asdict(record)],
+            })
+        assert turn is not None
+        if turn.give_up:
+            score = deterministic("cannot_do")
+            self._escalate(
+                ctx,
+                Escalation(
+                    about="job_scope",
+                    question=f"Keystone cannot finish this job: {' '.join(turn.give_up.split())} "
+                    "Give it the missing data or access, rephrase the job, or handle it by hand?",
+                    options=["add the missing data", "rephrase the job", "handle it by hand"],
+                    confidence=score.value,
+                    reason="cannot_do",
+                ),
+                score=score,
+            )
+            self._append(ctx, EventKind.engine_note, {"general_gave_up": {"why": turn.give_up, "llm": [asdict(record)]}})
+            return
+        decision = Decision(actions=turn.actions, waits=turn.waits, escalations=turn.escalations,
+                            plan_diff=None, done=turn.done, report=turn.report)
+        self._append(ctx, EventKind.decision, {
+            "decision": decision.model_dump(mode="json"),
+            "llm": [asdict(record)],
+            "general": True,
+            "thought": turn.thought,
+            "card_sha256": hashlib.sha256(card.encode("utf-8")).hexdigest(),
+            "cited_sha256": cited_content_sha256(
+                self.world.store,
+                [*(e for a in decision.actions for e in a.evidence),
+                 *(e for x in decision.escalations for e in x.evidence)],
+            ),
+        })
+        for esc in decision.escalations:
+            self._escalate(ctx, self._normalize_about(esc))
+        for action in decision.actions:
+            if self._duplicate_send(job, action):
+                self._block(ctx, action, "duplicate_send")
+                continue
+            self._submit_proposed(ctx, action)
+        state = self.state(job)
+        pending = any(i.status == "awaiting_approval" for i in state.intents.values())
+        if not decision.done and not pending and not (decision.actions or decision.waits or decision.escalations):
+            self._stalled(ctx)
+        if decision.done and not pending:
+            risk = risk_cache[0] if risk_cache else []
+            checked = self._claim_check(job, decision.report or Report(), risk, self._general_ids(),
+                                        self._general_computations(job))
+            self._append(ctx, EventKind.report, {
+                "report": checked.report.model_dump(mode="json"),
+                "claims_dropped": [d.model_dump() for d in checked.dropped],
+            })
+
+    def _duplicate_send(self, job_id: str, action: Action) -> bool:
+        """R78: an email to a party this job already emailed (or has in flight) with the same
+        subject, under any step id. The idempotency key includes the step id, so a model that
+        renames the step would otherwise send it twice."""
+        if action.type != "send_email":
+            return False
+        subject = " ".join(str(action.args.get("subject", "")).split()).casefold()
+        party = action.target.get("party_id")
+        key = self._key(job_id, action)
+        return any(
+            i.key != key
+            and i.action.type == "send_email"
+            and i.action.target.get("party_id") == party
+            and " ".join(str(i.action.args.get("subject", "")).split()).casefold() == subject
+            and i.status not in ("rejected", "stale", "failed")
+            for i in self.state(job_id).intents.values()
         )
 
     # ---- composed plans for unseen jobs (R72d) ----------------------------------------------
@@ -2056,6 +2244,8 @@ class Engine:
 
     def _item_scope(self, job_id: str) -> list[str] | None:
         """The item ids a job chases (an item job's matches, the FAT job's deliveries)."""
+        if self._is_general_job(job_id):  # R78: its own waits wake it, not submittal silence
+            return []
         spec = self._job_spec(job_id)
         if spec is not None:
             return spec[1]
@@ -3875,8 +4065,10 @@ class Engine:
             ):
                 self._block(ctx, action, "engine_owned_field")
                 return
+        general = self._general_computations(ctx.job_id)
         resolver = EvidenceResolver(
-            self.world, self.ledger, ctx.job_id, self._all_computation_ids()
+            self.world, self.ledger, ctx.job_id, self._all_computation_ids() | set(general),
+            computation_texts=general,
         )
         if action.type == "update_record" and not all(
             resolver.resolves(e) for e in action.evidence
@@ -4097,26 +4289,29 @@ class Engine:
                 # next_wake_at would retry it hourly for ever
                 self._close_out(ctx, record, "blocked_on_resubmit")
 
-    def _claim_check(self, job_id: str, report: Report, risk: list[RiskItem]) -> ClaimCheckResult:
+    def _claim_check(
+        self, job_id: str, report: Report, risk: list[RiskItem], extra_ids: Collection[str] = (),
+        computations: dict[str, str] | None = None,
+    ) -> ClaimCheckResult:
         """Drop report lines whose evidence is unreal or does not contain what they claim
         (``runtime/claims.py``, ruling R39); ``at_risk`` comes from CPM."""
         resolver = EvidenceResolver(
             self.world,
             self.ledger,
             job_id,
-            {f"cpm-risk:{r.submittal_id}" for r in risk},
+            {f"cpm-risk:{r.submittal_id}" for r in risk} | set(computations or {}),
             computation_texts={
-                f"cpm-risk:{r.submittal_id}": " ".join(
+                **{f"cpm-risk:{r.submittal_id}": " ".join(
                     str(v) for k, v in r.model_dump().items() if k != "evidence"
-                )
-                for r in risk
+                ) for r in risk},
+                **(computations or {}),
             },
         )
         entity_ids = {
             r["id"]
             for entity in ("submittal", "party", "equipment")
             for r in self.world.records_query(entity)
-        } | {a.id for a in self.world.schedule_get()}
+        } | {a.id for a in self.world.schedule_get()} | set(extra_ids)
         # review B7: a report may not cite what the planner was never shown (R42)
         return check_report(report, resolver, risk, entity_ids, self._withheld(job_id))
 

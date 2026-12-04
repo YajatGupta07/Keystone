@@ -55,9 +55,10 @@ from keystone_agent.runtime.decisions import Action, Escalation, Plan, Report, W
 from keystone_agent.runtime.ledger import EventKind, LedgerEvent
 
 OUT_OF_SCOPE_PREFIX = "out_of_scope:"
-# R68: a goal the job compiler cannot turn into a plan is refused like an out-of-scope one
+# R68: a goal the job compiler cannot turn into a plan is refused like an out-of-scope one;
+# R78: so is a job the general agent gave up on (``cannot_do``, naming what is missing)
 UNSUPPORTED_REASONS = frozenset(
-    {"unsupported_job", "jobspec_invalid", "procure_ambiguous", "plan_rejected"}
+    {"unsupported_job", "jobspec_invalid", "procure_ambiguous", "plan_rejected", "cannot_do"}
 )
 
 IntentStatus = Literal[

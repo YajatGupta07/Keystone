@@ -266,6 +266,7 @@ def test_committed_bench_cases_exist():
 
 def test_run_with_groq_profile_and_no_key_exits_2_before_any_call(tmp_path, monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEYS", raising=False)
 
     def never(self, *args, **kwargs):
         raise AssertionError("no call may be made without a key")
@@ -290,6 +291,7 @@ def test_run_with_gemini_profile_and_no_key_exits_2(tmp_path, monkeypatch):
 
 def test_run_with_groq_profile_and_key_reaches_the_provider(tmp_path, monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.delenv("GROQ_API_KEYS", raising=False)
     seen = {}
 
     def fake_complete(self, messages, schema, temperature, **_):
@@ -310,6 +312,7 @@ def test_run_with_groq_profile_and_key_reaches_the_provider(tmp_path, monkeypatc
 
 def test_replay_with_groq_profile_needs_no_key(tmp_path, monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEYS", raising=False)
     result = runner.invoke(
         app, ["run", "A3", "--profile", "groq", "--mode", "replay",
               "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path, REAL_TOML))],
@@ -337,11 +340,13 @@ def test_bench_models_with_groq_profile(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli.bench, "bench_models", fake_bench)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEYS", raising=False)
     args = ["bench-models", "--profile", "groq", "--out-dir", str(tmp_path)]
     missing = runner.invoke(app, args)
     assert missing.exit_code == 2 and "set GROQ_API_KEY" in missing.output
     assert seen == {}
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.delenv("GROQ_API_KEYS", raising=False)
     ok = runner.invoke(app, args)
     assert ok.exit_code == 0, ok.output
     assert seen == {
@@ -407,6 +412,7 @@ def test_bench_models_mix_uses_each_models_own_endpoint_and_key(tmp_path, monkey
 
     monkeypatch.setattr(cli.bench, "bench_models", fake_bench)
     monkeypatch.setenv("GROQ_API_KEY", "gq")
+    monkeypatch.delenv("GROQ_API_KEYS", raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", "gm")
     runner.invoke(app, ["bench-models", "--profile", "mix", "--out-dir", str(tmp_path)])
     cfg = load_config(None, "mix")
@@ -440,3 +446,40 @@ def test_serve_world_skips_the_live_key_check(monkeypatch):
     seen = _spy_load(monkeypatch)
     runner.invoke(app, ["serve-world"])
     assert seen["mode"] == "replay"
+
+
+def test_cli_job_runs_an_unseen_goal_through_the_general_agent(tmp_path):
+    # R78: any goal, no scenario file; the test-only model lists what it finds on file
+    result = runner.invoke(app, ["job", "Summarise the factory test of SWGR-2A",
+                                 "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path))])
+    assert result.exit_code == 0, result.output
+    assert "route: general agent" in result.output and "read: search" in result.output
+    assert "status: done" in result.output and "SWGR-2A is on file" in result.output
+
+
+def test_cli_job_gives_up_honestly_when_nothing_is_on_file(tmp_path):
+    result = runner.invoke(app, ["job", "Find deliveries that clash with crane slots",
+                                 "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path))])
+    assert result.exit_code == 0, result.output
+    assert "[cannot_do]" in result.output and "status: blocked_on_human" in result.output
+
+
+def test_cli_job_reads_a_users_own_seed(tmp_path):
+    seed = json.loads((REPO / "data" / "alpha" / "base.json").read_text(encoding="utf-8"))
+    seed["equipment"].append({"id": "CHLR-9", "kind": "chiller", "rating": "500 TR", "location": "Roof"})
+    path = tmp_path / "mine.json"
+    path.write_text(json.dumps(seed), encoding="utf-8")
+    result = runner.invoke(app, ["job", "List the chiller CHLR-9", "--seed", str(path),
+                                 "--workdir", str(tmp_path / "w"), "--config", str(write_config(tmp_path))])
+    assert result.exit_code == 0, result.output
+    assert "CHLR-9 is on file" in result.output
+
+
+def test_cli_eval_general_scores_goals_offline(tmp_path):
+    # R79: the harness end to end on the test-only model (its scores mean nothing; the wiring does)
+    out = tmp_path / "ge.md"
+    result = runner.invoke(app, ["eval-general", "--config", str(write_config(tmp_path)), "--mode", "live",
+                                 "--only", "cant-clash,refuse-bank", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    text = out.read_text(encoding="utf-8")
+    assert "**Passed 2/2**" in text and "| cant-clash | cannot_do | general | PASS |" in text

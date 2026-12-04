@@ -127,7 +127,11 @@ def no_items(action: Action, world: WorldService | WorldStore) -> bool:
     holder = any(s.get("ball_in_court") == party_id for s in subs)
     if recipient.get("role") != "vendor" and not holder:
         return False
-    ids = {str(s["id"]) for s in subs}
+    # R78: any known record id counts (a PO, tracked item, equipment or package), not only
+    # submittals, so the general agent can write about the records its job is about
+    ids = {str(s["id"]) for s in subs} | {
+        str(r["id"]) for e in ("po", "item", "equipment", "package") for r in store.query(e)
+    }
     return not (action_items(action, ids) & ids)
 
 

@@ -79,6 +79,15 @@ _FAT = re.compile(
 )
 
 
+_WATCH = re.compile(r"\b(?:watch|track|monitor|follow|keep (?:an? )?eye on|keep tabs on)", re.IGNORECASE)
+
+# R80: a fact question ("which vendor ... what PO number?") is not a status report; report_only
+# answers only questions about item status, so any other question goes to the general agent
+_QUESTION = re.compile(r"^\s*(?:which|what|when|who|whom|where|how|is|are|does|do|did|can|will)\b", re.IGNORECASE)
+_STATUS = re.compile(r"\b(?:status|outstanding|open|missing|pending|overdue|confirm\w*|answered|received|still)\b",
+                     re.IGNORECASE)
+
+
 # shortcut: a bare "not" is left out ("chase the vendors who have not answered" is a normal job)
 # so "not" in other phrasings is not caught; the model call handles those when no verb/noun fits.
 _NEGATION = re.compile(r"\b(?:don't|do not|never|cancel|stop|without|unless)\b", re.IGNORECASE)
@@ -104,13 +113,16 @@ def _unhonourable(goal: str) -> bool:
 
 def route_goal(goal: str) -> str:
     """``"submittal"`` (the built-in path, unchanged), ``"fat"`` (a factory acceptance test
-    watch, R69) or ``"compile"``. Keywords only. A negated goal always compiles (R72e), so the
+    watch, R69: the goal names the test and asks to watch, track, monitor or follow it) or
+    ``"compile"``. Keywords only. A negated goal always compiles (R72e), so the
     model decides and can refuse it; the engine entry points all call this."""
     if _NEGATION.search(goal):
         return "compile"
     if _SUBMITTAL.search(goal):
         return "submittal"
-    return "fat" if _FAT.search(goal) else "compile"
+    # R78: the FAT watch only for a goal that asks to watch a test; "confirm the FAT dates and
+    # line up witnesses" is another job (it compiles, and the general agent can take it)
+    return "fat" if _FAT.search(goal) and _WATCH.search(goal) else "compile"
 
 
 def _hits(goal: str, words: list[str]) -> int:
@@ -472,6 +484,9 @@ def compile_job(
         _log(out, record)
         out.spec = spec
         out.error, out.matched = validate_spec(spec, store, playbooks)
+        if out.error is None and spec.primitive == "report_only" and _QUESTION.search(goal) and not _STATUS.search(goal):
+            out.spec, out.matched = JobSpec(primitive="unsupported", reason="a question about facts, not a "
+                                            "status report of tracked items: the general agent answers it"), []
         if out.error is None:
             return out
         if attempt == 0:

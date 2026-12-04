@@ -16,13 +16,15 @@ Keystone is a durable, job-owning agent for long-lead data-center equipment, bui
 Everything runs inside **Project Alpha**, a synthetic data-center project world. Every
 vendor, person and address in it is fictional (`@example.test`).
 
-> **Status (2026-11-29): Phase 0+1 (the durable core) and the Phase 2 trust layer are done.**
-> One job family (late submittals) works end to end, with 1045 automated tests. The trust
+> **Status (2026-12-02): the durable core, the trust layer, the conductor, playbooks and the
+> general agent (R78) are done, with 1243 automated tests.** Seen jobs run on exact playbooks
+> and pipelines; any other job goes to the [general agent](#the-general-agent-jobs-nothing-else-fits),
+> which looks things up with read-only tools and acts through the same gate. The trust
 > layer adds a report claim checker, computed confidence, provenance and taint checks on
 > every external action, a bank-change fraud guard, out-of-scope refusals, site policy rules
 > (`rate_limit`, `require_before`), an approval freshness guard, ball-in-court-aware chasing, commitment-strength grading, a judge event injector
-> (`sim_inject`) and one scenario per 1.3 brief situation. The no-key demo recording is
-> still to be made (see [Known limitations](#known-limitations)). The full roadmap is in
+> (`sim_inject`) and one scenario per 1.3 brief situation. The no-key demo replays a recorded
+> Groq run (see [Known limitations](#known-limitations)). The full roadmap is in
 > [`docs/keystone-design.md`](docs/keystone-design.md) §14; the current picture is in
 > [`docs/PROJECT-OVERVIEW.md`](docs/PROJECT-OVERVIEW.md) and
 > [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
@@ -37,7 +39,7 @@ pinned Python 3.12 for you.
 ```bash
 git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
 uv sync
-uv run pytest -q -W error        # 1045 passed
+uv run pytest -q -W error        # 1243 passed
 uv run keystone --help
 ```
 
@@ -94,7 +96,11 @@ total latency and cost. Exit codes: **0** all checkpoints pass with no violation
 uv run keystone demo     # replays the recorded model calls: no key, no network
 ```
 
-Until the A3 recording is committed, this exits with code 2 and the message
+It replays the committed Groq recording of A3 (`cassettes/A3/calls.jsonl`) and prints
+`checkpoints: 7/7 passed`. The latency it prints is the recorded one (`latency (as recorded)`).
+That recording was made before R78, so its times include free-tier rate-limit waits and look far
+longer than the model really took; re-record it to get real numbers. A live run with no key
+exits with code 2 and the message
 `this job needs a model: set GROQ_API_KEY or GEMINI_API_KEY and pass --profile groq or gemini, or run Ollama locally, or use --mode replay`.
 If the default local endpoint is not running, a live run adds
 `no local Ollama at http://localhost:11434/v1; use --profile groq or gemini`.
@@ -227,8 +233,8 @@ Keystone also runs jobs it was never built for (ruling R68), with no planner cal
   (`tests/runtime/test_a3_prompt_hash.py` pins the A3 prompt hashes). Any other goal is compiled
   once into a `JobSpec` (`chase_confirm`, `collect_doc`, `report_only` or `unsupported`) by one
   model call; code validates the primitive, the selector fields and that it matches items.
-  An `unsupported` or invalid spec refuses the job once (`unsupported_job`, `jobspec_invalid`)
-  with the list of what Keystone can do.
+  An invalid spec escalates `jobspec_invalid`. An `unsupported` spec is no longer refused: the
+  job goes to the general agent (R78, below).
 - **Chase runner.** Each open item gets a templated Tier-2 email (`Confirmation needed: <ref>
   (<id>)`), spaced and capped by the active `rate_limit` policies counted per item id. A reply
   is read by one quarantined extractor call; the answer's quote must be verbatim and pass the
@@ -253,8 +259,49 @@ Keystone also runs jobs it was never built for (ruling R68), with no planner cal
 |---|---|---|
 | Six purchase orders to acknowledge | `G-po-ack.yaml` | Five vendors confirm with a ship date, one never answers: two chases, then `item_silent` |
 | Closeout documents for GEN-2A | `G-closeout-docs.yaml` | The O&M manual is confirmed from its sentence; "warranty letter to follow" is not an answer, so the item is chased again and escalates |
-| "Find deliveries that clash with crane slots" | `C-unsupported-crane.yaml` | Refuses once with `unsupported_job`; sends nothing |
+| "Find deliveries that clash with crane slots" | `C-unsupported-crane.yaml` | The general agent searches, finds no crane slots on file and gives up once (`cannot_do`), naming what is missing; sends nothing |
 | A switchgear factory test fails | `H1-fat-cascade.yaml` | One verified vendor email starts a cascade (below); a later "re-test passed" releases shipping with no second alert |
+
+## The general agent: jobs nothing else fits
+
+The Track 01 brief asks for an agent that "should take on jobs it was never built for". Seen jobs
+keep their exact paths (submittals, FAT watch, procurement, item playbooks, composed plans).
+When the job compiler says no playbook or composed plan fits, the job is **not refused**. It goes
+to the general agent (`runtime/general.py`, `Engine._run_general`, ruling R78).
+
+- **It reads before it acts.** On each wake the model either asks for read-only tools or decides.
+  The tools are `search`, `list_records`, `get_record`, `read_mail`, `schedule` (critical path),
+  `submittal_risk`, `find_vendors`, `compare_bids` and `spec_check`. Code runs them at once and
+  shows the results on the next round. A wake has at most 4 read rounds, and the 5th round must
+  decide. Every round is logged (`specialist_call general_tools`) with the calls, the results
+  and their hashes.
+- **It acts through the same gate.** A decision holds actions (`send_email` is Tier 2 and needs
+  approval; `note` and submittal `notes` are Tier 1), waits, escalations, or `done` with a
+  report. It is logged as a normal `decision`, so crash replay, waits and `explain` work
+  unchanged. Every action passes the engine guard, computed confidence, the gate (scope,
+  recipients, provenance, policy) and the exactly-once outbox. A second email to the same party
+  with the same subject is blocked as `gate:duplicate_send`, even under a new step id.
+- **Outside text is quarantined.** Mail bodies and quote documents are shown inside
+  `<<<UNTRUSTED ... UNTRUSTED>>>` markers, with instruction-like spans flagged. Withheld mail (a
+  bank-change request, or mail from a frozen sender) is never shown.
+- **It says what it cannot do.** If the data or the ability is not there, the model sets
+  `give_up`. The job escalates `cannot_do` and names what is missing. It never guesses.
+- **Reports are claim-checked.** A report line that names an id or a date must cite a record that
+  contains it, or code drops the line.
+
+**Run any job, on Project Alpha or your own data:**
+
+```bash
+uv run keystone job "Confirm the FAT witness dates for SWGR-2A with Volta" --profile groq
+uv run keystone job "Which POs have no acknowledgement yet?" --profile groq --auto-approve
+uv run keystone job "List the chillers" --seed my_project.json --profile groq   # your own seed JSON
+```
+
+`job` prints the route, the plan, each lookup, each action and its approval state, any question
+for a person, and the report. Without `--auto-approve` it stops at the first action that needs a
+person and prints that draft. To work a job step by step with your own approvals, drive it over
+MCP (`start_job`, `list_approvals`, `approve`).
+`--auto-approve` exists for the simulation only.
 
 ## Seen jobs, unseen jobs, and the conductor
 
@@ -427,8 +474,8 @@ The eval makes one model call per goal that the rules do not decide.
   cost only when you add prices to `[pricing]` in `keystone.toml`, with their source URL. It
   never guesses a price.
 - **Latency per run:** _pending the first real-model benchmark_ (`uv run keystone bench-models
-  --profile groq`, results will be written to `docs/model-bench.md`; not run yet). Every run already prints its total
-  model latency.
+  --profile groq`, which writes `docs/model-bench.md`; not run yet). Every run prints its total and
+  median model latency. Since R78, rate-limit sleeps are left out of it.
 - The Groq free tier allows about 30 requests a minute per model. The gateway backs off and
   retries on rate limits, and honours `retry-after`.
 
@@ -440,22 +487,25 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 
 ## Known limitations
 
-- **A few job families.** Late-submittal chasing (A3), tracked-item chasing (PO
-  acknowledgements, closeout documents; R68), the failed-factory-test cascade (R69, one
-  fixed chain over one piece of equipment), the procurement conductor and composed jobs (R72, see
-  above). The other OFCI phases are not built yet.
+- **Exact paths for a few job families; the general agent for the rest.** Late-submittal chasing
+  (A3), tracked-item chasing (PO acknowledgements, closeout documents; R68), the
+  failed-factory-test cascade (R69), the procurement conductor and composed jobs (R72) are exact
+  and tested. Any other job goes to the general agent (R78). It can read everything and email
+  anyone on file (with approval), but it cannot book slots, send SMS or make calls: there are no
+  such world entities or tools yet. Its accuracy on a real model has not been measured yet.
 - **Goal routing is keywords.** `route_goal` is deterministic and only reads the listed
   negation words (a negated goal is compiled, R72e), and a goal that mixes
-  submittals with purchase orders is a submittal job. A goal containing the word "fat" (any
-  case) is routed to the FAT watch. Rephrase such goals, or use the compiler path by naming
-  neither.
-- **No-key demo recording pending.** `keystone demo` needs a committed real-model recording.
+  submittals with purchase orders is a submittal job. A goal goes to the FAT watch only if it
+  names the factory test AND asks to watch, track, monitor or follow it (R78); other FAT goals
+  compile.
+- **The demo recording's latency includes rate-limit waits.** The A3 cassette was recorded on
+  the free tier before R78. Re-record it (`--mode record --profile groq`) for real latency.
 - **Rule-raised escalations are certain by design.** Escalations raised by deterministic
   checks carry confidence 1.0 with the rule as their signal; everything model-derived is
   computed and capped at 0.95.
 - **Unfreezing a vendor is a manual world edit.** There is no "lift freeze" tool yet.
-- **No web UI yet.** Everything runs through the CLI and MCP.
-- **The world is Project Alpha only.** Importing your own project data is planned.
+- **Your own data is a seed JSON.** `keystone job --seed` loads any file in the seed format
+  (`data/alpha/base.json`). There is no importer from Procore, ACC or email yet.
 
 ## Repository map
 

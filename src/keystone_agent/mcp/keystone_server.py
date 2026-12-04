@@ -154,8 +154,15 @@ def build_keystone_server(host: Host) -> MCPServer:
     mcp = MCPServer(
         "keystone",
         instructions=(
-            "Keystone chases late construction submittals in a simulated project "
-            "(synthetic data). Typical flow: sim_list_scenarios -> sim_load_scenario -> "
+            "Keystone is a general job agent for construction procurement in a simulated "
+            "project (synthetic data). Give start_job any goal in plain English: known jobs "
+            "(late submittals, PO acknowledgements, closeout documents, factory-test watches, "
+            "ordering a package) run on exact playbooks; any other goal goes to a general "
+            "agent that reads the project's records, mail and schedule, answers with cited "
+            "sources, drafts emails for approval, or says exactly what it cannot do. Goals "
+            "asking it to pay, change bank details or give a safety go-ahead are refused. "
+            "It holds a job for weeks of simulated time and survives restarts without "
+            "repeating an action. Typical flow: sim_list_scenarios -> sim_load_scenario -> "
             "start_job -> sim_advance(until_quiet=true) -> list_approvals -> approve or "
             "reject each -> sim_advance again, until job_status is done -> get_report. "
             "Every external action (an email to a vendor) is Tier 2: it is never sent "
@@ -185,8 +192,10 @@ def build_keystone_server(host: Host) -> MCPServer:
     @mcp.tool()
     async def start_job(goal: str | None = None) -> JobStarted:
         """Start Keystone's job in the loaded scenario (the scenario's own goal if goal is
-        omitted). Keystone plans, reads the submittal log and proposes vendor chases; the
-        emails wait for approval. Then call sim_advance. If the model provider is down the
+        omitted). Any plain-English goal: Keystone routes it to an exact playbook or to its
+        general agent, reads what it needs and proposes actions; every email waits for
+        approval. A goal it cannot do ends blocked with a `cannot_do` escalation saying what
+        is missing. Then call sim_advance. If the model provider is down the
         job is still created: the result carries `provider_unavailable` (and
         `retry_after_s`); do NOT call start_job again, call sim_advance later."""
         try:

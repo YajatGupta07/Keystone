@@ -12,6 +12,7 @@ Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, 
 - Run tests: `uv run pytest -q -W error`. Always use uv. The project pins Python 3.12; never use the system Python 3.15.
 - Lint: `uv run ruff check .` (`ruff format` is pending a one-time cleanup).
 - Demo, no keys: `uv run keystone demo` (replays `cassettes/<scenario>/calls.jsonl`).
+- Any job, no scenario file: `uv run keystone job "<goal>" [--seed my.json] [--auto-approve]`
 - A scenario: `uv run keystone run A3-late-submittals --mode live|record|replay [--crash-at after_execute:send_email#2]`
 - MCP: `uv run keystone serve` (keystone server, stdio) and `uv run keystone serve-world` (alpha-world, read-only unless `--world-writes`).
 - Model benchmark: `uv run keystone bench-models --models ...`
@@ -26,6 +27,7 @@ Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, 
   - `planner.py` + `prompts/`: state card and decide.
   - `engine.py`: the wake loop, plus the fraud guard and the 1.3 brief cases.
   - `jobspec.py` + `chase.py`: the goal router/compiler and the tracked-item chase runner (R68).
+  - `general.py` + `prompts/general.md`: the general agent for jobs no playbook fits (R78): read-only tools, then a decision through the same gate.
   - Trust layer (Phase 2):
     - `claims.py`: evidence resolution and the report claim check.
     - `confidence.py`: computed confidence and per-tier thresholds.

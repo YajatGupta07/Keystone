@@ -955,3 +955,40 @@ def test_deadline_is_a_hard_cap_when_the_body_stalls(stalled_body_server, clock_
     with pytest.raises(LLMUnavailable, match="deadline"):
         p.complete(MSGS, {}, 0.0)
     assert time.monotonic() - t0 < 4
+
+
+def test_latency_leaves_out_rate_limit_sleeps():
+    # R78: a free-tier 429 sleep is queueing, not model time
+    class Sleepy(FakeProvider):
+        waited_s = 0.0
+
+        def complete(self, messages, schema, temperature, **_):
+            self.waited_s += 30.0  # as if the provider slept 30 s on a 429
+            return super().complete(messages, schema, temperature)
+
+    g = Gateway(Sleepy(lambda m: '{"x": 1}'), mode="live", cassette=None, pricing={})
+
+    class X(BaseModel):
+        x: int
+
+    _, record = g.complete_json("planner", [{"role": "user", "content": "hi"}], X)
+    assert record.latency_ms == 0.0  # the 30 s "sleep" is far longer than the real call
+
+
+def test_latency_leaves_out_pacing_sleeps():
+    # every key is out of room, so the provider sleeps (fake clock, nothing really sleeps)
+    p, _, ft = _paced([_ok(0, "20s"), _ok(0, "20s"), _ok(5000, "1s")], ["a", "b"])
+    p.complete(MSGS, {}, 0.0)
+    p.complete(MSGS, {}, 0.0)
+    g = Gateway(p, mode="live", cassette=None, pricing={})
+
+    class X(BaseModel):
+        x: int
+
+    p.transport = httpx.MockTransport(lambda r: httpx.Response(
+        200, json={"choices": [{"message": {"content": '{"x": 1}'}}]}, headers={
+            "x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "20s"}))
+    before = p.waited_s
+    _, record = g.complete_json("planner", [{"role": "user", "content": "hi"}], X)
+    assert p.waited_s - before == 20.0 and ft.sleeps[-1] == 20.0
+    assert record.latency_ms < 20_000  # the 20 s pacing wait is not model time
