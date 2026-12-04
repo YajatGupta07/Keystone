@@ -2,7 +2,6 @@
 
     keystone run A3-late-submittals --mode replay      # one scenario, graded
     keystone demo                                      # the same, from the committed cassette
-    keystone ui                                        # live demo page (replay, no key needed)
     keystone story A3                                  # a finished run as a step-through HTML page
     keystone serve                                     # the "keystone" MCP server (stdio)
     keystone serve-world                               # the read-only "alpha-world" MCP server
@@ -384,43 +383,6 @@ def serve(
             server.run("stdio")
     finally:
         host.close()
-
-
-@app.command()
-def ui(
-    port: Annotated[int, typer.Option(help="Port (bound to 127.0.0.1 only).")] = 8765,
-    mode: ModeOpt = "replay",
-    config: ConfigOpt = None,
-    profile: ProfileOpt = None,
-    no_open: Annotated[bool, typer.Option("--no-open", help="Do not open the browser.")] = False,
-    specialists: SpecialistsOpt = "inproc",
-) -> None:
-    """The live demo page: pick a job, step the agent, approve or reject every external action."""
-    from keystone_agent.ui import UiApp, make_server
-    profile = profile or (None if config else active_profile())  # a --config's own [llm] wins
-    if profile:
-        os.environ[PROFILE_ENV] = profile  # so the page hints name the profile in use
-
-    sp = _specialists(specialists)
-    host = Host(
-        _load(config, profile, mode), REPO_ROOT / "runs" / "ui" / f"port-{port}", mode, repo_root=REPO_ROOT,
-        specialists=sp,
-    )
-    ui_app = UiApp(host)
-    server = make_server(ui_app, port)
-    url = f"http://127.0.0.1:{server.server_address[1]}/"
-    typer.echo(f"Keystone live demo ({mode}) at {url}  (Ctrl+C to stop)")
-    if not no_open:
-        webbrowser.open(url)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
-        ui_app.close()
-        if sp is not None:
-            sp.close()
 
 
 @app.command("serve-world")

@@ -436,13 +436,6 @@ def _spy_load(monkeypatch):
     return seen
 
 
-def test_ui_with_config_does_not_force_a_profile(tmp_path, monkeypatch):
-    monkeypatch.delenv("KEYSTONE_PROFILE", raising=False)
-    seen = _spy_load(monkeypatch)
-    runner.invoke(app, ["ui", "--config", str(tmp_path / "c.toml"), "--no-open"])
-    assert seen["profile"] is None
-
-
 def test_serve_world_skips_the_live_key_check(monkeypatch):
     seen = _spy_load(monkeypatch)
     runner.invoke(app, ["serve-world"])

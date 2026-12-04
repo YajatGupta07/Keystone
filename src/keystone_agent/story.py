@@ -96,21 +96,6 @@ def load_run(run_dir: Path) -> dict:
     return {"events": events, "messages": messages, "parties": parties, "policies": policies}
 
 
-def live_data(sim) -> dict:
-    """The same dict ``load_run`` returns, read from a running ``Simulation`` (no files)."""
-    events = [
-        {"seq": ev.seq, "kind": str(ev.kind), "sim_time": ev.sim_time.isoformat(),
-         "parent_seq": ev.parent_seq, "payload": ev.payload}
-        for ev in sim.ledger.events(sim.job_id or None)
-    ]
-    return {
-        "events": events,
-        "messages": {m["id"]: m for m in sim.store.query("message")},
-        "parties": {p["id"]: p for p in sim.store.query("party")},
-        "policies": {p["id"]: p.get("text", "") for p in sim.store.query("policy")},
-    }
-
-
 # ---------------------------------------------------------------- small html helpers
 
 def e(x: object) -> str:
@@ -333,7 +318,7 @@ def _org(parties: dict, pid: str | None) -> str:
 
 
 def build_story(data: dict, include_report: bool = True) -> dict:
-    """Plain-English cards for a run, shared by ``keystone story`` and ``keystone ui``.
+    """Plain-English cards for a run, for ``keystone story``.
 
     Returns ``goal, first, last, stats, steps`` (``steps`` = ``[(day, card html)]``, in order;
     an outbox card keeps its slot while it grows) and ``models``."""
