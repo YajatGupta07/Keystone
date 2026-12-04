@@ -202,8 +202,12 @@ def test_rate_limit_blocks_third_chase_citing_rule_id(tmp_path, store):
     assert p["key"] == key_of(job, chase())
     block = [v for v in p["verdicts"] if v["verdict"] == "block"]
     assert [v["rule_id"] for v in block] == ["POL-CADENCE-1"]
-    reasons = [e.reason for e in engine.state(job).escalations]
-    assert "gate:policy:POL-CADENCE-1" in reasons
+    # A14: S-263353-01 is already escalated (vendor_silent), so the block is logged, not asked
+    escs = [e for e in ledger.events(job) if e.kind is EventKind.escalation]
+    assert [e.payload["escalation"]["reason"].split(":")[0] for e in escs] == ["vendor_silent"]
+    [note] = [e.payload["redundant_proposal"] for e in ledger.events(job)
+              if e.kind is EventKind.engine_note and "redundant_proposal" in e.payload]
+    assert note["reason"] == "policy:POL-CADENCE-1" and note["prior"] == f"E-{escs[0].seq}"
     assert engine.state(job).intents == {}
     assert [m for m in world.mail_search() if m.from_party == AGENT_ID][-1].id == "M-0002"
     ledger.close()
@@ -489,3 +493,74 @@ def test_invariant_skips_sends_before_a_rule_was_activated(store):
     assert check_policy_history(store) == []
     sent(store, "M-0003", MON + timedelta(hours=3), sid=None)  # after activation: counts the earlier two
     assert check_policy_history(store) == ["policy_violation:POL-H-001:V-STEADY"]
+
+
+# ---- A14: a blocked chase to a party already escalated is logged, not asked ---------------
+
+
+def _a14(tmp_path, store, action, vendor="V-STEADY", sid=SID, later=None):
+    """Two chases already sent (Mon, Thu), then ``action`` is proposed a week later; the engine
+    escalates the silence in the same wake. ``later`` runs, then a second wake proposes it again."""
+    sent(store, "M-0001", MON + timedelta(hours=2), to=vendor, sid=sid)
+    sent(store, "M-0002", MON + timedelta(days=3, hours=4), to=vendor, sid=sid)
+    clock = VirtualClock(datetime(2027, 1, 21, 9, 0))
+    world = WorldService(store, clock)
+    proposed = action.model_dump(mode="json")
+
+    def responder(messages):
+        if messages[0]["content"] == load_prompt("plan"):
+            return json.dumps({"steps": [{"id": "chase", "description": "c", "status": "doing"}]})
+        return json.dumps({"actions": [proposed]})
+
+    gw = Gateway(FakeProvider(responder), "live", None, {})
+    ledger = Ledger(tmp_path / "ledger.db")
+    engine = Engine(ledger, world, gw, gw, clock, Outbox(ledger, world), Gate(), MON.date())
+    job = engine.start_job("Chase every submittal more than a week late")
+    engine.wake(job, "start")
+    if later:
+        later(world, clock)
+        engine.wake(job, "again")
+    return ledger, job
+
+
+def _notes(ledger, job):
+    return [e.payload["redundant_proposal"] for e in ledger.events(job)
+            if e.kind is EventKind.engine_note and "redundant_proposal" in e.payload]
+
+
+def _gate_asks(ledger, job):
+    return [e.payload["escalation"]["reason"] for e in ledger.events(job)
+            if e.kind is EventKind.escalation and e.payload["escalation"]["reason"].startswith("gate:")]
+
+
+def test_a14_third_chase_after_a_silence_escalation_is_logged_not_asked(tmp_path, store):
+    ledger, job = _a14(tmp_path, store, chase())
+    esc = next(e for e in ledger.events(job) if e.kind is EventKind.escalation)
+    assert esc.payload["escalation"]["reason"].startswith("vendor_silent")
+    assert _gate_asks(ledger, job) == []
+    [note] = _notes(ledger, job)
+    assert note["prior"] == f"E-{esc.seq}" and note["reason"] == "policy:POL-CADENCE-1"
+    ledger.close()
+
+
+def test_a14_a_party_who_answered_since_the_escalation_is_asked(tmp_path, store):
+    def reply(world, clock):
+        clock.advance_to(datetime(2027, 1, 22, 9, 0))
+        msg = Message(id="M-0099", channel="email", thread_id="T-9", from_party="V-STEADY",
+                      to_party=AGENT_ID, sent_at=clock.now(), subject="Re", body="Sorry, soon.")
+        world.store.append("message_delivered", {"message": msg.model_dump(mode="json")}, clock.now())
+
+    ledger, job = _a14(tmp_path, store, chase(), later=reply)
+    # wake 1 logged it (one note); after the vendor's reply the escalation is answered, so the
+    # same re-proposal now reaches the PM
+    assert len(_notes(ledger, job)) == 1
+    assert _gate_asks(ledger, job) == ["gate:policy:POL-CADENCE-1"]
+    ledger.close()
+
+
+def test_a14_a_chase_naming_a_non_escalated_item_is_asked(tmp_path, store):
+    both = chase(party="V-VOLTA", about=("S-262300-01", "S-260519-01"))
+    ledger, job = _a14(tmp_path, store, both, vendor="V-VOLTA", sid="S-262300-01")
+    assert _gate_asks(ledger, job) == ["gate:policy:POL-CADENCE-1"]
+    assert _notes(ledger, job) == []
+    ledger.close()

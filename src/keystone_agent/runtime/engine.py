@@ -182,7 +182,13 @@ from keystone_agent.runtime.playbooks import (
     learned_playbook,
     load_playbooks,
 )
-from keystone_agent.runtime.policy import RateLimit, active_policies, active_rules, covering_prior
+from keystone_agent.runtime.policy import (
+    RateLimit,
+    action_items,
+    active_policies,
+    active_rules,
+    covering_prior,
+)
 from keystone_agent.runtime.procure import (
     Finding,
     GoalUnclear,
@@ -4454,7 +4460,9 @@ class Engine:
             return  # this action was already blocked and escalated
         # A3: the same chase, already sent or awaiting approval; A12: an identical re-proposal
         # (``already_sent``, the caller passes the prior) needs no answer from the PM either
-        prior = prior or self._redundant_prior(ctx, action, key, reason)
+        prior = prior or self._redundant_prior(ctx, action, key, reason) or self._escalated_prior(
+            ctx, action, reason
+        )
         if prior is not None:
             note = {"step_id": action.step_id, "key": key, "reason": reason, "prior": prior}
             if not any(
@@ -4483,6 +4491,39 @@ class Engine:
             dedupe=False,
         )
         self._append(ctx, EventKind.engine_note, {"blocked": blocked})
+
+    def _escalated_prior(self, ctx: _Wake, action: Action, reason: str) -> str | None:
+        """A14: ``E-<seq>`` of the open escalation when a rate_limit block hits a send_email
+        whose every item already has one in this job and the party has not written since it
+        (the PM is already deciding about that party), else None (it escalates). The items are
+        ``args.about`` plus ids named in the text; with none, the party's open submittals.
+        shortcut: escalations are never marked resolved in the ledger, so a party's later
+        message is what ends 'open'."""
+        if action.type != "send_email" or not reason.startswith("policy:"):
+            return None
+        rule = next(
+            (p.rule for p in active_policies(self.world) if p.id == reason.removeprefix("policy:")),
+            None,
+        )
+        party = action.target.get("party_id")
+        if not isinstance(rule, RateLimit) or rule.action != "send_email" or party is None:
+            return None
+        known = {str(s["id"]) for e in ("submittal", "item") for s in self.world.store.query(e)}
+        items = action_items(action, known) or {
+            sid for sid, holder, _, _, _ in self._open_holders() if holder == party
+        }
+        if not items:
+            return None
+        heard = [m["sent_at"] for m in self.world.store.query("message") if m["from_party"] == party]
+        refs = {}
+        for e in self._events(ctx):
+            if (
+                e.kind is EventKind.escalation
+                and (a := e.payload["escalation"]["about"]) in items
+                and not any(datetime.fromisoformat(h) > e.sim_time for h in heard)
+            ):
+                refs.setdefault(a, f"E-{e.seq}")
+        return refs[min(items)] if set(refs) == items else None
 
     def _redundant_prior(self, ctx: _Wake, action: Action, key: str, reason: str) -> str | None:
         """A3: the prior send (message id or intent key) when a rate_limit block only DELAYS a
