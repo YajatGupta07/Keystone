@@ -142,6 +142,7 @@ from keystone_agent.runtime.decisions import (
     Plan,
     PlanStep,
     Report,
+    ReportLine,
 )
 from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
 from keystone_agent.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
@@ -806,7 +807,9 @@ class Engine:
                         score=deterministic("incomplete_done"),
                     )
                 return
-            checked = self._claim_check(ctx.job_id, decision.report or Report(), risk)
+            checked = self._with_engine_lines(
+                ctx, state, risk, self._claim_check(ctx.job_id, decision.report or Report(), risk)
+            )
             self._append(
                 ctx,
                 EventKind.report,
@@ -2562,16 +2565,122 @@ class Engine:
             },
         )
 
+    @staticmethod
+    def _risk_scope(state: JobState, risk: list[RiskItem]) -> list[str]:
+        """The RISK ids in scope, narrowed to the ids the job's plan names when it names any."""
+        scope = [r.submittal_id for r in risk]
+        if state.plan is not None:
+            text = " ".join(f"{s.id} {s.description}" for s in state.plan.steps)
+            scope = [sid for sid in scope if sid in text] or scope
+        return scope
+
+    def _risk_facts(self, r: RiskItem) -> str | None:
+        """Dated facts of an at-risk item for its report line and its ``cpm-risk`` computation
+        text: day numbers become dates from ``day0`` (as the CPM: day n = day0 + n days)."""
+        if r.at_risk is not True and r.basis != "no_vendor_date":
+            return None
+        act = (self.world.store.get("submittal", r.submittal_id) or {}).get("needed_for")
+        late = self.day0 + timedelta(days=r.late_start_day)
+        if r.arrival_day is None:
+            return f"no vendor date yet; {act} must start by {late.isoformat()}."
+        kind = "tentative" if r.basis == "hedged_vendor_date" else "firm"
+        on_site = (self.day0 + timedelta(days=r.arrival_day)).isoformat()
+        return (f"the {kind} vendor date puts it on site {on_site}, "
+                f"after {act}'s late start {late.isoformat()} ({-(r.margin_days or 0)} days late).")
+
+    def _with_engine_lines(
+        self, ctx: _Wake, state: JobState, risk: list[RiskItem], checked: ClaimCheckResult
+    ) -> ClaimCheckResult:
+        """A4: add deterministic lines (no model), per fact, for each verified date and risk
+        reason the planner's kept lines do not already state, then claim-check every line again
+        so a wrong one is dropped."""
+        planner = [line.text for line in checked.report.lines]
+
+        def stated(sid: str, kind: str, line: ReportLine) -> bool:
+            for t in planner:
+                if sid not in grounding_tokens(t, [sid]):
+                    continue
+                if kind == "promise":
+                    sub = self.world.store.get("submittal", sid) or {}
+                    if str(sub.get("promised_date")) in t:
+                        return True
+                elif kind == "unknown":  # the deadline is the fact: the last date in our line
+                    if re.findall(r"\d{4}-\d{2}-\d{2}", line.text)[-1] in t:
+                        return True
+                elif "risk" in t.lower() and (
+                    re.search(r"\d{4}-\d{2}-\d{2}", t) or re.search(r"no (vendor|promised) date", t, re.IGNORECASE)
+                ):
+                    return True
+            return False
+
+        extra = [ln for sid, kind, ln in self._engine_lines(ctx, state, risk)
+                 if not stated(sid, kind, ln)]
+        if not extra:
+            return checked
+        facts = {
+            f"cpm-risk:{r.submittal_id}": " ".join(
+                [*(str(v) for k, v in r.model_dump().items() if k != "evidence"), self._risk_facts(r)]
+            )
+            for r in risk if self._risk_facts(r)
+        }
+        again = self._claim_check(
+            ctx.job_id, Report(lines=[*checked.report.lines, *extra]), risk, computations=facts
+        )
+        return ClaimCheckResult(report=again.report, dropped=[*checked.dropped, *again.dropped])
+
+    def _engine_lines(
+        self, ctx: _Wake, state: JobState, risk: list[RiskItem]
+    ) -> list[tuple[str, str, ReportLine]]:
+        """(submittal id, "promise"|"risk", line) for each in-scope submittal with an applied
+        verified promise and each at-risk one, ordered by id. In scope: the RISK ids (as
+        ``_uncovered``) plus every submittal this job's intents name."""
+        intents = [*state.intents.values(), *self._other_intents_cached(ctx)]
+        scope = set(self._risk_scope(state, risk))
+        for i in state.intents.values():
+            scope |= {str(i.action.target.get("id")), *map(str, i.action.args.get("about") or [])}
+        conf = deterministic("engine_report_line").value
+        out: list[tuple[str, str, ReportLine]] = []
+        for sid in sorted(scope):
+            sub = self.world.store.get("submittal", sid)
+            if sub is None or not sub.get("promised_date"):
+                continue
+            applied = [
+                i.action for i in intents
+                if i.status in _SETTLED and i.action.step_id.startswith("apply-")
+                and i.action.target.get("id") == sid
+                and i.action.args["patch"].get("promised_date") == sub["promised_date"]
+                and any(e.kind == "message" and e.quote for e in i.action.evidence)
+            ]
+            if not applied:
+                continue  # the date was not set by a verified vendor reply
+            msg = next(e for e in applied[-1].evidence if e.kind == "message" and e.quote)
+            org = (self.world.store.get("party", sub["vendor_id"]) or {}).get("org", sub["vendor_id"])
+            firm = "tentative" if sub.get("promised_firm") is False else "firm"
+            out.append((sid, "promise", ReportLine(
+                text=f"{sid}: {org} promised {sub['promised_date']} ({firm}).",
+                evidence=[EvidenceRef(kind="record", id=sid), msg], confidence=conf,
+            )))
+        for r in risk:
+            sid = r.submittal_id
+            if (why := self._risk_facts(r)) is None:
+                continue
+            cpm = EvidenceRef(kind="computation", id=f"cpm-risk:{sid}")
+            if r.at_risk is True:
+                out.append((sid, "risk", ReportLine(
+                    text=f"{sid} is at risk: {why}", evidence=[cpm], confidence=conf)))
+            elif sid in scope:  # no vendor date: the risk is unknown, the deadline is not
+                out.append((sid, "unknown", ReportLine(
+                    text=f"{sid}: schedule risk unknown, {why}",
+                    evidence=[EvidenceRef(kind="record", id=sid), cpm], confidence=conf)))
+        order = {"promise": 0, "risk": 1, "unknown": 2}
+        return sorted(out, key=lambda t: (t[0], order[t[1]]))
+
     def _uncovered(self, state: JobState, risk: list[RiskItem]) -> list[str]:
         """R52: the late, non-closed submittals in scope (the RISK list, narrowed to the ids
         the job's plan names when it names any) that have no promised date, are not
         ``submitted``, have no open intent about them and no escalation about them."""
-        scope = [r.submittal_id for r in risk]
-        if state.plan is not None:
-            text = " ".join(f"{s.id} {s.description}" for s in state.plan.steps)
-            named = [sid for sid in scope if sid in text]
-            scope = named or scope
-        escalated = {e.about for e in state.escalations}
+        scope = self._risk_scope(state, risk)
+        escalated ={e.about for e in state.escalations}
         in_flight: set[str] = set()
         for i in state.intents.values():
             if i.status in _OPEN:
