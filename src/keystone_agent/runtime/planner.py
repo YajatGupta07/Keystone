@@ -107,11 +107,15 @@ def _fact_lines(
     return lines
 
 
-def _risk_lines(risk: list[RiskItem] | None) -> list[str]:
+def _risk_lines(risk: list[RiskItem] | None, compact_ok: bool = False) -> list[str]:
     if risk is None:
         return ["(not computed)"]
     lines: list[str] = []
+    n_ok = 0
     for r in sorted(risk, key=lambda r: r.submittal_id):
+        if compact_ok and r.at_risk is False:  # over the cap: ok items collapse to one line
+            n_ok += 1
+            continue
         verdict = "unknown" if r.at_risk is None else ("AT RISK" if r.at_risk else "ok")
         line = (
             f"cpm-risk:{r.submittal_id}: {verdict} basis={r.basis} arrival_day={r.arrival_day} "
@@ -121,6 +125,8 @@ def _risk_lines(risk: list[RiskItem] | None) -> list[str]:
         if quotes:
             line += " | " + "; ".join(quotes)
         lines.append(line)
+    if n_ok:
+        lines.append(f"… {n_ok} submittals ok (details omitted)")
     return lines
 
 
@@ -167,10 +173,14 @@ def _comms_lines(world: WorldService, known_ids: list[str]) -> list[str]:
     return entries
 
 
-def _record_lines(world: WorldService, now: datetime) -> tuple[list[str], list[str]]:
+def _record_lines(
+    world: WorldService, now: datetime
+) -> tuple[list[str], list[str], list[tuple[str, int]]]:
+    """Lines (id order), every known submittal id, and each line's (id, days_late)."""
     subs = sorted(world.records_query("submittal"), key=lambda s: s["id"])
     known = [s["id"] for s in subs]
     lines = []
+    meta: list[tuple[str, int]] = []
     for s in subs:
         if s["status"] == "approved":
             continue
@@ -200,7 +210,8 @@ def _record_lines(world: WorldService, now: datetime) -> tuple[list[str], list[s
             missing = [d for d in required if d not in received]
             line += f" docs_missing={_flat('; '.join(missing), 120) or 'none'}"
         lines.append(line)
-    return lines, known
+        meta.append((s["id"], late))
+    return lines, known, meta
 
 
 def build_state_card(
@@ -213,7 +224,7 @@ def build_state_card(
     """``withheld``: message ids whose content the planner must not see (ruling R42): each
     renders in NEW FACTS as one line with no quotes, dates or intent."""
     now = world.clock_now()
-    record_lines, known_ids = _record_lines(world, now)
+    record_lines, known_ids, record_meta = _record_lines(world, now)
     comms = _comms_lines(world, known_ids)
 
     plan = [
@@ -244,10 +255,19 @@ def build_state_card(
         frozen = " remit=frozen" if p.get("remit_status") == "frozen" else ""  # R42
         parties.append(f"{p['id']} org={_flat(p['org'], 60)} role={p['role']}{frozen}")
 
-    def render(n_records: int, n_comms: int) -> str:
-        rec = record_lines[:n_records]
-        if n_records < len(record_lines):
-            rec = [*rec, f"… {len(record_lines) - n_records} more submittals omitted"]
+    # Drop order when over the cap: not-risk before risk, then smallest days_late, then the
+    # higher id first. Kept lines stay in id order.
+    at_risk = {r.submittal_id for r in risk or [] if r.at_risk is not False}  # ok is not protected
+    drop_order = sorted(
+        range(len(record_lines)),
+        key=lambda i: (record_meta[i][0] in at_risk, record_meta[i][1], -i),
+    )
+
+    def render(n_dropped: int, n_comms: int, compact_ok: bool = False) -> str:
+        gone = set(drop_order[:n_dropped])
+        rec = [ln for i, ln in enumerate(record_lines) if i not in gone]
+        if n_dropped:
+            rec = [*rec, f"… {n_dropped} more submittals omitted"]
         com = comms[:n_comms]
         if n_comms < len(comms):
             com = [*com, f"… {len(comms) - n_comms} more parties omitted"]
@@ -260,7 +280,7 @@ def build_state_card(
             *_section("COMMS", com),
             *_section("NEW FACTS", _fact_lines(world, new_facts, withheld), _UNTRUSTED),
             *_section("RECORDS", rec, _TRUSTED),
-            *_section("RISK", _risk_lines(risk)),
+            *_section("RISK", _risk_lines(risk, compact_ok)),
             *_section("ESCALATIONS RAISED", escalations),
             *_section("POLICIES", policies, _TRUSTED),
             *_section("ALLOWED ACTIONS", allowed),
@@ -268,14 +288,18 @@ def build_state_card(
         ]
         return "\n".join(out) + "\n"
 
-    n_records, n_comms = len(record_lines), len(comms)
-    card = render(n_records, n_comms)
-    while len(card) > CARD_LIMIT and n_records > 0:  # RECORDS first
-        n_records -= 1
-        card = render(n_records, n_comms)
+    n_dropped, n_comms = 0, len(comms)
+    compact = False
+    card = render(n_dropped, n_comms)
+    if len(card) > CARD_LIMIT:  # first, collapse the ok RISK lines
+        compact = True
+        card = render(n_dropped, n_comms, compact)
+    while len(card) > CARD_LIMIT and n_dropped < len(record_lines):  # then RECORDS
+        n_dropped += 1
+        card = render(n_dropped, n_comms, compact)
     while len(card) > CARD_LIMIT and n_comms > 0:  # then COMMS
         n_comms -= 1
-        card = render(n_records, n_comms)
+        card = render(n_dropped, n_comms, compact)
     return card
 
 
