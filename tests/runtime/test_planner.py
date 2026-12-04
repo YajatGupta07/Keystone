@@ -324,3 +324,58 @@ def test_chase_citing_last_outbound_id_resolves_but_invented_does_not(world, tmp
     assert res.resolves(EvidenceRef(kind="message", id=mid))
     assert not res.resolves(EvidenceRef(kind="message", id="COMMS-V-VOLTA-2027-01-11"))
     assert "last_outbound_id" in load_prompt("decide")
+
+
+def _add_submittal(store, sid, due):
+    store.append(
+        "entity_upsert",
+        {
+            "entity": "submittal",
+            "id": sid,
+            "data": {
+                "id": sid, "spec_section": "99 00 00", "equipment_id": f"EQ-{sid}",
+                "vendor_id": "V-VOLTA", "status": "pending", "due": due,
+                "review_days": 10, "fab_lead_days": 20, "needed_for": "A110",
+                "promised_date": None, "history": [],
+            },
+        },
+        T0,
+    )  # fmt: skip
+
+
+def _records_section(card: str) -> str:
+    return card.split("## RECORDS", 1)[1].split("\n## ", 1)[0]
+
+
+def _fill(store, n=40):
+    for i in range(n):  # on time, low ids: the old tail-drop would keep these
+        _add_submittal(store, f"S-5{i:04d}-01-with-a-deliberately-long-suffix-for-size", "2027-06-01")
+
+
+def test_over_long_card_keeps_late_submittals_with_high_ids(world, store):
+    _fill(store)
+    late = [f"S-ZZ{i}-01-late-with-a-deliberately-long-suffix" for i in range(3)]
+    for sid in late:
+        _add_submittal(store, sid, "2026-12-01")
+    card = build_state_card(state(), world, [facts("M-0001")], risk())
+    assert len(card) <= 6000
+    rec = _records_section(card)
+    assert "more submittals omitted" in rec
+    assert all(sid in rec for sid in late)
+    ids = [ln.split()[0] for ln in rec.splitlines() if ln.startswith("S-")]
+    assert ids == sorted(ids)  # kept lines stay in id order
+
+
+def test_risk_record_with_a_high_id_is_kept_over_non_risk(world, store):
+    _fill(store)
+    keep = "S-50039-01-with-a-deliberately-long-suffix-for-size"
+    r = risk()[0].model_copy(update={"submittal_id": keep})
+    rec = _records_section(build_state_card(state(), world, [], [r]))
+    assert keep in rec and "S-50038-01-with" not in rec
+
+
+def test_under_the_cap_nothing_is_omitted(world):
+    card = build_state_card(state(), world, [], risk())
+    assert "omitted" not in card
+    ids = [ln.split()[0] for ln in _records_section(card).splitlines() if ln.startswith("S-")]
+    assert ids == sorted(ids) and len(ids) > 3
