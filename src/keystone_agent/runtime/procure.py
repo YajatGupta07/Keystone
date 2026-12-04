@@ -23,8 +23,11 @@ from keystone_agent.specialists.procure import (
 
 __all__ = [
     "Finding",
+    "GoalConstraints",
+    "GoalUnclear",
     "Reconciled",
     "checked_bids",
+    "goal_constraints",
     "order_action",
     "quote_item_id",
     "quotes_due",
@@ -113,6 +116,96 @@ class Finding(BaseModel):
 class Reconciled(BaseModel):
     chosen: str | None  # doc id of the bid to order, None: order nothing
     findings: list[Finding] = Field(default_factory=list)
+
+
+class GoalConstraints(BaseModel):
+    """A budget and/or need-by date the job's goal states (A2); ``quotes`` are verbatim goal text."""
+
+    budget: float | None = None
+    need_by: str | None = None
+    quotes: dict[str, str] = Field(default_factory=dict)
+
+
+class GoalUnclear(BaseModel):
+    """Goal text that looks like a budget or date but cannot be read with certainty: ``fields``
+    maps ``budget`` / ``need_by`` to the goal span(s) in doubt."""
+
+    fields: dict[str, str]
+
+
+_NUM = r"\d[\d,]*(?:\.\d+)?"
+_MONEY = re.compile(
+    rf"(?P<cur>USD|US\$|\$)\s*(?P<n1>{_NUM})(?P<s1>[kKmM])?(?![A-Za-z\d])"
+    rf"|(?P<n2>{_NUM})(?P<s2>[kKmM])?\s*USD\b"
+    rf"|(?P<trig>\b(?:budget|within|under|max(?:imum)?|up to|not exceeding)\b[\s:]*(?:(?:of|is|at|budget)\b[\s:]*)*)"
+    rf"(?P<n3>{_NUM})(?P<s3>[kKmM])?(?![A-Za-z\d])",
+    re.IGNORECASE,
+)
+_FOREIGN = re.compile(
+    r"(?:[€£¥₹]|\b(?:EUR|INR|GBP|JPY|CNY|Rs)\b\.?)\s*\d[\d,]*(?:\.\d+)?[kKmM]?|\d[\d,.]*\s*[kKmM]?\s*(?:EUR|INR|GBP|JPY|CNY|Rs|euros?|rupees?)\b",
+    re.IGNORECASE,
+)
+_RANGE = re.compile(
+    r"(?<![\w$-])\$?(\d[\d,.]*[kKmM]?)\s*(?:-|–|—|\bto\b)\s*\$?(\d[\d,.]*[kKmM]?)(?![\w-])"
+)
+_MONTHS = {m: i + 1 for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
+_MON = r"(?P<mon>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_DATE_TRIG = r"(?:no later than|need(?:ed)?[\s-]+by|\bby|\bbefore)\s+"
+_DATES = re.compile(
+    rf"{_DATE_TRIG}(?:(?P<iso>(?P<iy>\d{{4}})-(?P<im>\d{{2}})-(?P<id>\d{{2}})(?!\d))"
+    rf"|{_MON}\s+(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?,?\s+(?P<y1>\d{{4}})(?!\d)"
+    rf"|(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MON.replace('mon', 'mon2')},?\s+(?P<y2>\d{{4}})(?!\d))",
+    re.IGNORECASE,
+)
+_ISO_ANY = re.compile(r"\d{4}-\d{2}(?:-\d{2})?")
+
+
+def _amount(n: str, suffix: str | None) -> float:
+    return float(n.rstrip(",").replace(",", "")) * {"k": 1e3, "m": 1e6}.get((suffix or "").lower(), 1)
+
+
+def goal_constraints(goal: str) -> GoalConstraints | GoalUnclear:
+    """A budget (USD) and a need-by date the goal states, if any (A2). Pure and deterministic.
+    Two different values, a range, a non-USD amount or an impossible date is ``GoalUnclear``:
+    nothing is guessed. Text with no recognised form simply yields no constraint."""
+    unclear: dict[str, list[str]] = {}
+    masked = _ISO_ANY.sub(lambda m: " " * len(m.group()), goal)  # a date is not a range
+    for m in [*_FOREIGN.finditer(goal), *_RANGE.finditer(masked)]:
+        if m.re is _RANGE and not any(c in m.group() for c in "$kKmM,") and max(len(g) for g in m.groups()) < 4:
+            continue  # "3-5" is not money
+        unclear.setdefault("budget", []).append(goal[m.start():m.end()])
+    money: dict[float, str] = {}
+    for m in _MONEY.finditer(goal):
+        n, sfx, trig = (m["n1"], m["s1"], None) if m["n1"] else (m["n2"], m["s2"], None) if m["n2"] else (m["n3"], m["s3"], m["trig"])
+        if m["n3"] and not (sfx or "," in n or len(n.split(".")[0]) >= 4 or "budget" in trig.lower()):
+            continue  # "within 3 weeks", "under 65 kA"
+        money.setdefault(_amount(n, sfx), goal[m.start():m.end()].strip())
+    if len(money) > 1:
+        unclear.setdefault("budget", []).extend(money.values())
+    dates: dict[str, str] = {}
+    for m in _DATES.finditer(goal):
+        try:
+            if m["iso"]:
+                d = date(int(m["iy"]), int(m["im"]), int(m["id"]))
+            elif m["mon"]:
+                d = date(int(m["y1"]), _MONTHS[m["mon"].lower()], int(m["d1"]))
+            else:
+                d = date(int(m["y2"]), _MONTHS[m["mon2"].lower()], int(m["d2"]))
+        except ValueError:
+            unclear.setdefault("need_by", []).append(m.group())
+            continue
+        dates.setdefault(d.isoformat(), m.group())
+    if len(dates) > 1:
+        unclear.setdefault("need_by", []).extend(dates.values())
+    if unclear:
+        return GoalUnclear(fields={k: "; ".join(dict.fromkeys(v)) for k, v in unclear.items()})
+    quotes = {}
+    if money:
+        quotes["budget"] = next(iter(money.values()))
+    if dates:
+        quotes["need_by"] = next(iter(dates.values()))
+    return GoalConstraints(budget=next(iter(money), None), need_by=next(iter(dates), None), quotes=quotes)
 
 
 def _words(text: str) -> set[str]:

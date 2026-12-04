@@ -825,6 +825,7 @@ REASONS = {
     "gate:provenance:new_contact": "provenance_block",
     "gate:policy:POL-CADENCE-1": "policy_block",
     "procure_ambiguous": "scope_refusal",
+    "goal_constraint_unclear": "scope_refusal",
     "reviewer_silent": None,  # planner escalations are questions, not refusals
 }
 

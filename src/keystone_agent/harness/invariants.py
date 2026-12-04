@@ -162,6 +162,8 @@ def _unresolved_report_refs(events: list[LedgerEvent], world: WorldStore) -> lis
         if e.kind in (EventKind.approval_granted, EventKind.approval_denied)
     }
 
+    goals = {e.job_id for e in events if e.kind is EventKind.job_created}  # A2: human/goal
+
     def resolves(job_id: str, kind: str, id_: str) -> bool:
         if kind == "message":
             return world.get("message", id_) is not None
@@ -172,7 +174,7 @@ def _unresolved_report_refs(events: list[LedgerEvent], world: WorldStore) -> lis
         if kind == "computation":
             return id_.startswith("cpm-risk:") and world.get("submittal", id_[len("cpm-risk:"):]) is not None
         if kind == "human":
-            return (job_id, id_) in humans
+            return (job_id, id_) in humans or (id_ == "goal" and job_id in goals)
         return False  # document, or anything unknown
 
     out: list[str] = []

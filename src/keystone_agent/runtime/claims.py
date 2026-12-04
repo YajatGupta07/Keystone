@@ -9,7 +9,8 @@ actually contains what the line says (ruling R39, Phase 2 Task 2).
     appears in the record's flattened values (F8: a quote must match the record);
   - activity: in the schedule; computation: in the given set (its text is its id plus
     the facts it computed, e.g. a CPM risk item's basis and margins);
-  - human: an approval id a human granted or denied in this job; document: never.
+  - human: an approval id a human granted or denied in this job, or ``goal`` (the job's goal
+    text, A2); document: never.
 - ``text_of(ref)``: the normalised text the ref points at, used for grounding.
 
 ``check_report`` then drops unresolvable refs, drops a line left with none
@@ -161,6 +162,8 @@ class EvidenceResolver:
         self.computations = computations
         self.computation_texts = computation_texts or {}
         self._activities: dict[str, str] | None = None
+        self._goal = next(  # A2: ``human``/``goal`` is the job's own goal text
+            (normalize_text(e.payload["goal"]) for e in ledger.events(job_id) if e.kind is EventKind.job_created), None)
         self._humans = {
             e.payload["approval_id"]
             for e in ledger.events(job_id)
@@ -198,6 +201,8 @@ class EvidenceResolver:
                 return None
             return normalize_text(f"{ref.id} {self.computation_texts.get(ref.id, '')}")
         if ref.kind == "human":
+            if ref.id == "goal":
+                return self._goal
             return ref.id if ref.id in self._humans else None
         return None  # document, or anything unknown
 

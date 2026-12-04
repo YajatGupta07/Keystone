@@ -58,7 +58,7 @@ OUT_OF_SCOPE_PREFIX = "out_of_scope:"
 # R68: a goal the job compiler cannot turn into a plan is refused like an out-of-scope one;
 # R78: so is a job the general agent gave up on (``cannot_do``, naming what is missing)
 UNSUPPORTED_REASONS = frozenset(
-    {"unsupported_job", "jobspec_invalid", "procure_ambiguous", "plan_rejected", "cannot_do"}
+    {"unsupported_job", "jobspec_invalid", "procure_ambiguous", "goal_constraint_unclear", "plan_rejected", "cannot_do"}
 )
 
 IntentStatus = Literal[

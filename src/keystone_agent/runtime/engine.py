@@ -184,8 +184,10 @@ from keystone_agent.runtime.playbooks import (
 from keystone_agent.runtime.policy import RateLimit, active_rules
 from keystone_agent.runtime.procure import (
     Finding,
+    GoalUnclear,
     Reconciled,
     checked_bids,
+    goal_constraints,
     order_action,
     quote_item_id,
     quotes_due,
@@ -1699,6 +1701,19 @@ class Engine:
                 return ev.seq, ev.payload["procure"]["package"]
         return None
 
+    def _goal_values(self, job_id: str) -> dict:
+        """The plan's stored ``goal_constraints`` (``{}`` when the goal named none)."""
+        return next((e.payload["goal_constraints"] for e in self.ledger.events(job_id)
+                     if e.kind is EventKind.plan_proposed and "goal_constraints" in e.payload), {})
+
+    def _procure_spec(self, job_id: str, pkg_id: str) -> dict:
+        """The package's spec with the goal's budget / need-by merged in (A2: the job wins).
+        Read from the stored ``goal_constraints`` of the plan, never re-parsed; the world's
+        spec record is not touched."""
+        spec = dict(self.world.store.get("spec", self.world.store.get("package", pkg_id)["spec_id"]))
+        gc = self._goal_values(job_id)
+        return {**spec, **{k: gc[k] for k in ("budget", "need_by") if gc.get(k) is not None}}
+
     def _procure_po_items(self, job_id: str) -> list[str]:
         """The ack items of the package's PO (none until the order was sent)."""
         plan = self._procure_plan(job_id)
@@ -1831,6 +1846,10 @@ class Engine:
                     score=score,
                 )
                 return
+            gc = goal_constraints(self.state(job).goal)  # A2: parsed once, kept in the plan
+            if isinstance(gc, GoalUnclear):
+                self._goal_unclear(ctx, pkg, gc)
+                return
             steps = [
                 PlanStep(id=s.specialist, description=f"{s.specialist} on {s.on}", status="todo")
                 for s in default_playbooks()["procure_package"].steps
@@ -1838,6 +1857,7 @@ class Engine:
             seq = self._append(
                 ctx, EventKind.plan_proposed,
                 {"plan": Plan(steps=steps).model_dump(mode="json"), "procure": {"package": pkg},
+                 **({"goal_constraints": gc.model_dump()} if gc.quotes else {}),
                  "playbook": "procure_package", "routed_by": "rule"},
             )
             plan = (seq, pkg)
@@ -1851,6 +1871,22 @@ class Engine:
             self._conduct_all(ctx, plan_seq, pkg_id)
         except _SpecialistProblem as p:
             self._specialist_escalation(ctx, pkg_id, p)
+
+    def _goal_unclear(self, ctx: _Wake, pkg_id: str, gc: GoalUnclear) -> None:
+        """A2: the goal's budget / need-by cannot be read with certainty. Nothing is sent or
+        ordered; the job is refused (blocked on a human) like ``procure_ambiguous``."""
+        spec = self.world.store.get("spec", self.world.store.get("package", pkg_id)["spec_id"])
+        label = {"budget": "budget", "need_by": "need-by date"}
+        value = {"budget": f"${spec['budget']:,.2f}", "need_by": str(spec["need_by"])}
+        score = deterministic("goal_constraint_unclear")
+        self._escalate(ctx, Escalation(
+            about="job_scope",
+            question="Keystone could not read the " + " and the ".join(label[f] for f in gc.fields)
+            + " in the job with certainty: "
+            + "; ".join(f'"{q}"' for q in gc.fields.values())
+            + f". Nothing was requested or ordered for {pkg_id}. Use the package spec's value, or rephrase the job?",
+            options=[f"use {label[f]} {value[f]}" for f in gc.fields] + ["rephrase the job"],
+            confidence=score.value, reason="goal_constraint_unclear"), score=score)
 
     def _specialist_escalation(self, ctx: _Wake, pkg_id: str, p: _SpecialistProblem) -> None:
         ordered = any(po["equipment_id"] == pkg_id for po in self.world.store.query("po"))
@@ -1912,7 +1948,7 @@ class Engine:
                and e.payload["name"] == "reconcile" for e in events):
             return True
         pkg = store.get("package", pkg_id)
-        spec = store.get("spec", pkg["spec_id"])
+        spec = self._procure_spec(ctx.job_id, pkg_id)
         vendors, call = self._find_vendors(pkg["equipment_class"])
         s1 = self._conduct_step(ctx, cid, "find_vendors", "", "vendors whose capabilities list the equipment class",
                                 {"vendors": vendors}, plan_seq, call=call)
@@ -1986,7 +2022,7 @@ class Engine:
             ):
                 return Reconciled.model_validate(e.payload["output"]), e.seq
         pkg = store.get("package", pkg_id)
-        spec = store.get("spec", pkg["spec_id"])
+        spec = self._procure_spec(ctx.job_id, pkg_id)
         step = lambda *a, **k: self._conduct_step(ctx, cid, *a, **k)
         vendors, call = self._find_vendors(pkg["equipment_class"])
         s1 = step("find_vendors", "", "vendors whose capabilities list the equipment class",
@@ -2027,7 +2063,7 @@ class Engine:
         """Submit the Tier-2 PO email; once it is sent, write the PO and its ack item."""
         store, job = self.world.store, ctx.job_id
         pkg = store.get("package", pkg_id)
-        spec = store.get("spec", pkg["spec_id"])
+        spec = self._procure_spec(job, pkg_id)
         doc = store.get("doc", doc_id)
         party = self.world.contacts_get(doc["party_id"]).model_dump()
         parse = parse_quote(doc)
@@ -2081,7 +2117,7 @@ class Engine:
         got = store.get("item", iid)
         if got["status"] != "confirmed" or not got.get("answer"):
             return
-        spec = store.get("spec", store.get("package", pkg_id)["spec_id"])
+        spec = self._procure_spec(ctx.job_id, pkg_id)
         args = {"vendor_ship": sent["answer"], "carrier_pickup": got["answer"], "on_site": spec.get("on_site")}
         out, call = self._use("cross_check_dates", args)
         self._verify("cross_check_dates", None if out == cross_check_dates(**args).model_dump(mode="json")
@@ -2121,7 +2157,7 @@ class Engine:
         item = next(i for i in items if not i["id"].startswith("IT-FRT-"))  # the PO's ack item
         freight = [i for i in items if i["id"].startswith("IT-FRT-")]
         pkg = store.get("package", pkg_id)
-        spec = store.get("spec", pkg["spec_id"])
+        spec = self._procure_spec(job, pkg_id)
         # the table the conductor already verified and logged: no new specialist call here
         cid = f"CAS-{self._procure_plan(job)[0]}"
         logged = next(e.payload["output"]["bids"] for e in self._events(ctx) if e.kind is EventKind.specialist_call
@@ -2153,6 +2189,18 @@ class Engine:
                     "evidence": [rec(spec["id"]), *(rec(r.doc_id, c.quote) for c in checks[r.doc_id] if c.quote)],
                     "confidence": 1.0,
                 })
+        stored = self.world.store.get("spec", pkg["spec_id"])
+        taken = [(label, gc_q, said) for key, label, fmt in
+                 (("budget", "Budget", lambda v: f"${v:,.2f}"), ("need_by", "Need-by", str))
+                 if (gc_q := self._goal_values(job).get("quotes", {}).get(key))
+                 and spec[key] != stored[key] and (said := fmt(stored[key]))]
+        if taken:  # A2: say which number the job overrode
+            lines.append({
+                "text": " ".join(f"{label} taken from the job ({q}); the package spec says {v}."
+                                 for label, q, v in taken),
+                "evidence": [rec(spec["id"]), {"kind": "human", "id": "goal", "quote": None}],
+                "confidence": 1.0,
+            })
         for f in freight:  # R77b: both dates, and whether they agree
             if failed is not None:
                 lines.append({
