@@ -271,7 +271,7 @@ def test_a3_report_states_every_promised_date_and_risk(tmp_path):
         line = next(t for t in texts if t.startswith(f"{sid}: ") and "promised" in t)
         assert org in line and d in line and "(firm)" in line
     for sid in ("S-262300-01", "S-263213-01"):
-        assert any(t.startswith(f"{sid} is at risk:") for t in texts)
+        assert any(t.startswith(f"{sid} is at risk: the firm vendor date puts it on site 20") and "days late)" in t for t in texts)
     for line in lines:
         assert line.evidence
         if " promised 2027" in line.text:
@@ -287,7 +287,10 @@ def test_a3_report_states_every_promised_date_and_risk(tmp_path):
     assert rep.payload["claims_dropped"] == []
 
 
-def test_a3_planner_line_naming_an_id_gets_no_engine_duplicate(clean):
+def test_a3_stock_planner_lines_do_not_suppress_engine_facts(clean):
+    """A4: "S-...: status resubmit_promised" states no date and no risk, so both are added."""
     result, _ = clean
     texts = [line.text for line in result.final_state.report.lines]
-    assert len(texts) == 4 and not any(" promised 2027" in t or "at risk" in t for t in texts)
+    assert texts[:4] == [f"{s}: status resubmit_promised" for s in ("S-262300-01", "S-262413-01", "S-263213-01")] + ["S-263353-01: escalated"]
+    assert sum(" promised 2027" in t for t in texts) == 3
+    assert [t.split(" is at risk")[0] for t in texts if "is at risk" in t] == ["S-262300-01", "S-263213-01"]

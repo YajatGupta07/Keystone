@@ -3410,8 +3410,8 @@ def test_two_jobs_apply_the_same_vendor_reply_once(tmp_path):
     assert len(env.submittal("S-262300-01")["history"]) == 1
 
 
-def test_engine_report_lines_skip_named_ids_and_drop_ungrounded(tmp_path):
-    """A4: a planner line naming an id gets no duplicate; a bad engine line is dropped."""
+def test_engine_report_lines_dedupe_per_fact_and_drop_ungrounded(tmp_path):
+    """A4: a planner line is a duplicate only if it states the fact; a bad engine line is dropped."""
     from keystone_agent.runtime.decisions import EvidenceRef, Report, ReportLine
     from keystone_agent.runtime.engine import _Wake
     from keystone_agent.specialists.cpm import RiskItem
@@ -3422,14 +3422,24 @@ def test_engine_report_lines_skip_named_ids_and_drop_ungrounded(tmp_path):
                      arrival_day=50, late_start_day=40, margin_days=-10)]
     ctx = _Wake(job, env.clock.now(), set(), set())
     state = env.engine.state(job)
-    named = Report(lines=[ReportLine(text="S-262300-01 is late.", confidence=0.9,
-        evidence=[EvidenceRef(kind="record", id="S-262300-01")])])
-    out = env.engine._with_engine_lines(ctx, state, risk, env.engine._claim_check(job, named, risk))
-    assert [line.text for line in out.report.lines] == ["S-262300-01 is late."]
-    out = env.engine._with_engine_lines(ctx, state, risk, env.engine._claim_check(job, Report(), risk))
-    assert [line.text.split(" is at risk")[0] for line in out.report.lines] == ["S-262300-01"]
-    env.engine._engine_lines = lambda *a: [("S-1", ReportLine(
+
+    def texts(text):
+        rep = Report(lines=[ReportLine(text=text, confidence=0.9, evidence=[EvidenceRef(kind="record", id="S-262300-01")])]
+                     ) if text else Report()
+        out = env.engine._with_engine_lines(ctx, state, risk, env.engine._claim_check(job, rep, risk))
+        return out, [line.text for line in out.report.lines]
+
+    # names the id but gives no reason: the engine adds the dated risk line, and it is kept
+    out, lines = texts("S-262300-01 is late.")
+    d0 = env.engine.day0
+    assert lines[0] == "S-262300-01 is late." and out.dropped == []
+    assert lines[1] == (
+        f"S-262300-01 is at risk: the firm vendor date puts it on site {d0 + timedelta(days=50)}, "
+        f"after {env.submittal('S-262300-01')['needed_for']}'s late start {d0 + timedelta(days=40)} (10 days late).")
+    # already states risk plus a date: no duplicate
+    assert len(texts("S-262300-01 is at risk, arrives 2027-03-01")[1]) == 1
+    env.engine._engine_lines = lambda *a: [("S-262300-01", "risk", ReportLine(
         text="S-262300-01 promised 2030-01-01.", confidence=1.0,
         evidence=[EvidenceRef(kind="record", id="S-262300-01")]))]
-    out = env.engine._with_engine_lines(ctx, state, risk, env.engine._claim_check(job, Report(), risk))
-    assert out.report.lines == [] and out.dropped[0].reason == "ungrounded:2030-01-01"
+    out, lines = texts("")
+    assert lines == [] and out.dropped[0].reason == "ungrounded:2030-01-01"

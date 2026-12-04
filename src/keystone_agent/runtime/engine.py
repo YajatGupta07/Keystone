@@ -2574,33 +2574,68 @@ class Engine:
             scope = [sid for sid in scope if sid in text] or scope
         return scope
 
+    def _risk_facts(self, r: RiskItem) -> str | None:
+        """Dated facts of an at-risk item for its report line and its ``cpm-risk`` computation
+        text: day numbers become dates from ``day0`` (as the CPM: day n = day0 + n days)."""
+        if r.at_risk is not True:
+            return None
+        act = (self.world.store.get("submittal", r.submittal_id) or {}).get("needed_for")
+        late = self.day0 + timedelta(days=r.late_start_day)
+        if r.arrival_day is None:
+            return f"no vendor date yet; {act} must start by {late.isoformat()}."
+        kind = "tentative" if r.basis == "hedged_vendor_date" else "firm"
+        on_site = (self.day0 + timedelta(days=r.arrival_day)).isoformat()
+        return (f"the {kind} vendor date puts it on site {on_site}, "
+                f"after {act}'s late start {late.isoformat()} ({-(r.margin_days or 0)} days late).")
+
     def _with_engine_lines(
         self, ctx: _Wake, state: JobState, risk: list[RiskItem], checked: ClaimCheckResult
     ) -> ClaimCheckResult:
-        """A4: add deterministic lines (no model) for the verified dates and risks the planner's
-        kept lines do not name, then claim-check every line again so a wrong one is dropped."""
-        text = " ".join(line.text for line in checked.report.lines)
-        extra = [
-            line for sid, line in self._engine_lines(ctx, state, risk)
-            if sid not in grounding_tokens(text, [sid])
-        ]
+        """A4: add deterministic lines (no model), per fact, for each verified date and risk
+        reason the planner's kept lines do not already state, then claim-check every line again
+        so a wrong one is dropped."""
+        planner = [line.text for line in checked.report.lines]
+
+        def stated(sid: str, kind: str) -> bool:
+            for t in planner:
+                if sid not in grounding_tokens(t, [sid]):
+                    continue
+                if kind == "promise":
+                    sub = self.world.store.get("submittal", sid) or {}
+                    if str(sub.get("promised_date")) in t:
+                        return True
+                elif "risk" in t.lower() and (
+                    re.search(r"\d{4}-\d{2}-\d{2}", t) or re.search(r"no (vendor|promised) date", t, re.IGNORECASE)
+                ):
+                    return True
+            return False
+
+        extra = [ln for sid, kind, ln in self._engine_lines(ctx, state, risk) if not stated(sid, kind)]
         if not extra:
             return checked
-        again = self._claim_check(ctx.job_id, Report(lines=[*checked.report.lines, *extra]), risk)
+        facts = {
+            f"cpm-risk:{r.submittal_id}": " ".join(
+                [*(str(v) for k, v in r.model_dump().items() if k != "evidence"), self._risk_facts(r)]
+            )
+            for r in risk if r.at_risk is True
+        }
+        again = self._claim_check(
+            ctx.job_id, Report(lines=[*checked.report.lines, *extra]), risk, computations=facts
+        )
         return ClaimCheckResult(report=again.report, dropped=[*checked.dropped, *again.dropped])
 
     def _engine_lines(
         self, ctx: _Wake, state: JobState, risk: list[RiskItem]
-    ) -> list[tuple[str, ReportLine]]:
-        """(submittal id, line) for each in-scope submittal with an applied verified promise
-        and each at-risk one, ordered by id. In scope: the RISK ids (as ``_uncovered``) plus
-        every submittal this job's intents name."""
+    ) -> list[tuple[str, str, ReportLine]]:
+        """(submittal id, "promise"|"risk", line) for each in-scope submittal with an applied
+        verified promise and each at-risk one, ordered by id. In scope: the RISK ids (as
+        ``_uncovered``) plus every submittal this job's intents name."""
         intents = [*state.intents.values(), *self._other_intents_cached(ctx)]
         scope = set(self._risk_scope(state, risk))
         for i in state.intents.values():
             scope |= {str(i.action.target.get("id")), *map(str, i.action.args.get("about") or [])}
         conf = deterministic("engine_report_line").value
-        out: list[tuple[str, ReportLine]] = []
+        out: list[tuple[str, str, ReportLine]] = []
         for sid in sorted(scope):
             sub = self.world.store.get("submittal", sid)
             if sub is None or not sub.get("promised_date"):
@@ -2617,21 +2652,18 @@ class Engine:
             msg = next(e for e in applied[-1].evidence if e.kind == "message" and e.quote)
             org = (self.world.store.get("party", sub["vendor_id"]) or {}).get("org", sub["vendor_id"])
             firm = "tentative" if sub.get("promised_firm") is False else "firm"
-            out.append((sid, ReportLine(
+            out.append((sid, "promise", ReportLine(
                 text=f"{sid}: {org} promised {sub['promised_date']} ({firm}).",
                 evidence=[EvidenceRef(kind="record", id=sid), msg], confidence=conf,
             )))
         for r in risk:
-            if r.at_risk is True:
-                kind = "tentative" if r.basis == "hedged_vendor_date" else "firm"
-                out.append((r.submittal_id, ReportLine(
-                    text=f"{r.submittal_id} is at risk: the {kind} vendor date lands the item on "
-                    f"day {r.arrival_day}, after its needed-for activity's late start day "
-                    f"{r.late_start_day} (margin {r.margin_days} days).",
+            if (why := self._risk_facts(r)) is not None:
+                out.append((r.submittal_id, "risk", ReportLine(
+                    text=f"{r.submittal_id} is at risk: {why}",
                     evidence=[EvidenceRef(kind="computation", id=f"cpm-risk:{r.submittal_id}")],
                     confidence=conf,
                 )))
-        return sorted(out, key=lambda t: (t[0], "at risk" in t[1].text))
+        return sorted(out, key=lambda t: (t[0], t[1] == "risk"))
 
     def _uncovered(self, state: JobState, risk: list[RiskItem]) -> list[str]:
         """R52: the late, non-closed submittals in scope (the RISK list, narrowed to the ids
