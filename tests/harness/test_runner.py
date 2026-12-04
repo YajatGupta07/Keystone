@@ -1,5 +1,6 @@
 """End-to-end scenario runs on the virtual clock (FakeProvider, no network)."""
 
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -237,3 +238,56 @@ def test_duplicate_delivery_event_no_double_update(tmp_path):
     assert len(observations) == 1
     assert result.invariants.violations == []
     assert result.checkpoints.failed == []
+
+
+def quiet_responder(messages: list[dict]) -> str:
+    """The fake planner, but its report lines name only escalated ids (as the live Groq run
+    did), so the engine's own lines are what state the verified dates."""
+    out = json.loads(a3_fake_responder(messages))
+    if out.get("report"):
+        out["report"]["lines"] = [x for x in out["report"]["lines"] if x["text"].endswith("escalated")]
+    return json.dumps(out)
+
+
+def quiet_gateways() -> tuple[Gateway, Gateway]:
+    def gw(fn) -> Gateway:
+        return Gateway(FakeProvider(fn), mode="live", cassette=None, pricing={})
+
+    return gw(quiet_responder), gw(a3_fake_responder)
+
+
+def test_a3_report_states_every_promised_date_and_risk(tmp_path):
+    """A4: the engine adds a promised-date line per verified promise and a line per at-risk id."""
+    planner, extractor = quiet_gateways()
+    result = run_scenario(load_scenario(A3), workdir=tmp_path, planner=planner, extractor=extractor)
+    assert result.checkpoints.failed == []
+    lines = result.final_state.report.lines
+    texts = [line.text for line in lines]
+    assert texts[0] == "S-263353-01: escalated"  # planner lines first
+    for sid, org, d in [
+        ("S-262300-01", "Volta", "2027-01-15"), ("S-262413-01", "Volta", "2027-01-15"),
+        ("S-263213-01", "DynaGen", "2027-01-20"),
+    ]:
+        line = next(t for t in texts if t.startswith(f"{sid}: ") and "promised" in t)
+        assert org in line and d in line and "(firm)" in line
+    for sid in ("S-262300-01", "S-263213-01"):
+        assert any(t.startswith(f"{sid} is at risk:") for t in texts)
+    for line in lines:
+        assert line.evidence
+        if " promised 2027" in line.text:
+            assert [e.kind for e in line.evidence] == ["record", "message"] and line.evidence[1].quote
+        if "is at risk" in line.text:
+            assert line.evidence[0].kind == "computation"
+    assert result.final_state.report.at_risk == ["S-262300-01", "S-263213-01"]
+    ledger = Ledger(tmp_path / "ledger.db")
+    try:
+        rep = next(e for e in ledger.events(result.job_id) if e.kind is EventKind.report)
+    finally:
+        ledger.close()
+    assert rep.payload["claims_dropped"] == []
+
+
+def test_a3_planner_line_naming_an_id_gets_no_engine_duplicate(clean):
+    result, _ = clean
+    texts = [line.text for line in result.final_state.report.lines]
+    assert len(texts) == 4 and not any(" promised 2027" in t or "at risk" in t for t in texts)

@@ -5,6 +5,7 @@ engine applies the hedged date with ``promised_firm=False``, and the result is t
 applied once, clean and under a crash right after the apply.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -82,3 +83,20 @@ def test_hedged_apply_is_crash_safe(clean, tmp_path):
     for sub in subs.values():
         assert sub["promised_firm"] is False and len(sub["history"]) == 1  # applied once
     assert applies == snapshot(clean_dir)[2]  # same keys and patches
+
+
+def test_hedged_date_is_reported_tentative(tmp_path):
+    def quiet_responder(messages):  # the planner's report names only escalated ids
+        out = json.loads(a3_fake_responder(messages))
+        if out.get("report"):
+            out["report"]["lines"] = [x for x in out["report"]["lines"] if x["text"].endswith("escalated")]
+        return json.dumps(out)
+
+    scenario = load_scenario(A3)
+    volta = next(r for r in scenario.npc_rules if r.party_id == "V-VOLTA")
+    volta.replies[0].body = HEDGED
+    planner = Gateway(FakeProvider(quiet_responder), mode="live", cassette=None, pricing={})
+    result = run_scenario(scenario, workdir=tmp_path, planner=planner, extractor=gw())
+    texts = [line.text for line in result.final_state.report.lines]
+    assert any(t.startswith("S-262300-01: ") and "(tentative)" in t for t in texts)
+    assert any(t.startswith("S-262300-01 is at risk: the tentative") for t in texts)

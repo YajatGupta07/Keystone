@@ -292,7 +292,8 @@ def test_at_risk_list_comes_from_cpm_not_llm(tmp_path):
     state = env.engine.state(job)
     assert state.status == "done"
     assert state.report.at_risk == ["S-262300-01"]  # CPM: 34 > 30; S-262413-01 is 29 <= 35
-    assert [ln.text for ln in state.report.lines] == ["Volta promised 2027-01-15", "Mixed evidence"]
+    # planner lines first; the engine then adds its own verified-date and risk lines (A4)
+    assert [ln.text for ln in state.report.lines][:2] == ["Volta promised 2027-01-15", "Mixed evidence"]
     assert [e.id for e in state.report.lines[1].evidence] == ["cpm-risk:S-262300-01"]
     assert env.engine.next_wake_at(job) is None
 
@@ -833,7 +834,7 @@ def test_claim_check_requires_real_human_refs_and_real_quotes(tmp_path):
 
     texts = [ln.text for ln in env.engine.state(job).report.lines]
     # an escalation subject is not a human decision; only granted/denied approvals are
-    assert texts == ["human approved", "human rejected", "quote ok"]
+    assert texts[:3] == ["human approved", "human rejected", "quote ok"]
 
 
 def test_claims_dropped_reasons_in_report_payload(tmp_path):
@@ -3407,3 +3408,28 @@ def test_two_jobs_apply_the_same_vendor_reply_once(tmp_path):
     env.engine.wake(j1, "inbound")
     env.engine.wake(j2, "inbound")
     assert len(env.submittal("S-262300-01")["history"]) == 1
+
+
+def test_engine_report_lines_skip_named_ids_and_drop_ungrounded(tmp_path):
+    """A4: a planner line naming an id gets no duplicate; a bad engine line is dropped."""
+    from keystone_agent.runtime.decisions import EvidenceRef, Report, ReportLine
+    from keystone_agent.runtime.engine import _Wake
+    from keystone_agent.specialists.cpm import RiskItem
+
+    env = Env(tmp_path, planner(wait_only), extractor({}))
+    job = env.engine.start_job(GOAL)
+    risk = [RiskItem(submittal_id="S-262300-01", at_risk=True, basis="vendor_date",
+                     arrival_day=50, late_start_day=40, margin_days=-10)]
+    ctx = _Wake(job, env.clock.now(), set(), set())
+    state = env.engine.state(job)
+    named = Report(lines=[ReportLine(text="S-262300-01 is late.", confidence=0.9,
+        evidence=[EvidenceRef(kind="record", id="S-262300-01")])])
+    out = env.engine._with_engine_lines(ctx, state, risk, env.engine._claim_check(job, named, risk))
+    assert [line.text for line in out.report.lines] == ["S-262300-01 is late."]
+    out = env.engine._with_engine_lines(ctx, state, risk, env.engine._claim_check(job, Report(), risk))
+    assert [line.text.split(" is at risk")[0] for line in out.report.lines] == ["S-262300-01"]
+    env.engine._engine_lines = lambda *a: [("S-1", ReportLine(
+        text="S-262300-01 promised 2030-01-01.", confidence=1.0,
+        evidence=[EvidenceRef(kind="record", id="S-262300-01")]))]
+    out = env.engine._with_engine_lines(ctx, state, risk, env.engine._claim_check(job, Report(), risk))
+    assert out.report.lines == [] and out.dropped[0].reason == "ungrounded:2030-01-01"
