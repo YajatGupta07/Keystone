@@ -338,6 +338,9 @@ class OpenAICompatProvider:
                 failed = _failed_generation(resp)
                 if failed is not None:  # the repair loop validates it and asks again
                     return RawCompletion(failed, None, None, _provider_error(resp).get("code"))
+                if resp.status_code == 400 and _TOOL_FAILED in resp.text:
+                    # the model emitted a tool call though none was offered: its output, not an outage
+                    return RawCompletion("", None, None, _TOOL_FAILED)
                 raise LLMUnavailable(
                     f"provider returned HTTP {resp.status_code}{_error_detail(resp)}"
                 )
@@ -353,6 +356,9 @@ class OpenAICompatProvider:
             raise LLMUnavailable(f"malformed provider response: {type(e).__name__}") from e
         usage = data.get("usage") or {}
         return RawCompletion(text, usage.get("prompt_tokens"), usage.get("completion_tokens"))
+
+
+_TOOL_FAILED = "tool_use_failed"
 
 
 def _provider_error(resp: httpx.Response) -> dict:
@@ -646,6 +652,12 @@ class Gateway:
             hits.append(hit)
             costs.append(cost)
             last_text = rc.text
+            if rc.provider_error == _TOOL_FAILED:  # no text to validate; replay stores the same marker
+                errors = "the provider rejected a tool call (tool_use_failed)"
+                convo = convo + [
+                    {"role": "user", "content": "Answer with one JSON object only; there are no tools to call."}
+                ]
+                continue
             try:
                 parsed = schema_model.model_validate_json(_clean(rc.text))
             except ValidationError as e:
