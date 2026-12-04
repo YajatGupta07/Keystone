@@ -366,7 +366,7 @@ def test_over_long_card_keeps_late_submittals_with_high_ids(world, store):
     assert ids == sorted(ids)  # kept lines stay in id order
 
 
-def _cpm_items(at_risk_by_index: dict[int, bool | None]) -> list[RiskItem]:
+def _cpm_items(at_risk_by_index: dict[int, bool | None], idx=range(34, 40)) -> list[RiskItem]:
     """Realistic CPM output: one item per filler submittal, most of them ok."""
     return [
         risk()[0].model_copy(
@@ -375,7 +375,7 @@ def _cpm_items(at_risk_by_index: dict[int, bool | None]) -> list[RiskItem]:
                 "at_risk": at_risk_by_index.get(i, False),
             }
         )
-        for i in range(34, 40)  # RISK lines also spend card budget, so keep the list short
+        for i in idx
     ]
 
 
@@ -387,6 +387,32 @@ def test_only_at_risk_or_unknown_records_are_protected(world, store):
     assert "S-50038-01-with" not in rec
     assert "S-50037-01-with" in rec  # unknown outlives ok (S-50036)
     assert "S-50036-01-with" not in rec
+
+
+def _risk_section(card: str) -> str:
+    return card.split("## RISK", 1)[1].split("\n## ", 1)[0]
+
+
+def test_over_the_cap_ok_risk_lines_collapse_before_records_drop(world, store):
+    _fill(store)
+    late = [f"S-ZZ{i}-01-late-with-a-deliberately-long-suffix" for i in range(3)]
+    for sid in late:
+        _add_submittal(store, sid, "2026-12-01")
+    items = _cpm_items({39: True, 38: None}, range(40))
+    card = build_state_card(state(), world, [], items)
+    assert len(card) <= 6000
+    rk = _risk_section(card)
+    assert "S-50039-01-with" in rk and "AT RISK" in rk  # AT RISK line kept
+    assert "S-50038-01-with" in rk and "unknown" in rk  # unknown line kept
+    assert "… 38 submittals ok (details omitted)" in rk
+    assert rk.count("cpm-risk:") == 2
+    assert all(sid in _records_section(card) for sid in late)
+
+
+def test_under_the_cap_risk_lines_are_unchanged(world):
+    card = build_state_card(state(), world, [], risk())
+    assert "details omitted" not in card
+    assert "cpm-risk:S-262300-01: AT RISK" in _risk_section(card)
 
 
 def test_under_the_cap_nothing_is_omitted(world):

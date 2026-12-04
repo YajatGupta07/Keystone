@@ -107,11 +107,15 @@ def _fact_lines(
     return lines
 
 
-def _risk_lines(risk: list[RiskItem] | None) -> list[str]:
+def _risk_lines(risk: list[RiskItem] | None, compact_ok: bool = False) -> list[str]:
     if risk is None:
         return ["(not computed)"]
     lines: list[str] = []
+    n_ok = 0
     for r in sorted(risk, key=lambda r: r.submittal_id):
+        if compact_ok and r.at_risk is False:  # over the cap: ok items collapse to one line
+            n_ok += 1
+            continue
         verdict = "unknown" if r.at_risk is None else ("AT RISK" if r.at_risk else "ok")
         line = (
             f"cpm-risk:{r.submittal_id}: {verdict} basis={r.basis} arrival_day={r.arrival_day} "
@@ -121,6 +125,8 @@ def _risk_lines(risk: list[RiskItem] | None) -> list[str]:
         if quotes:
             line += " | " + "; ".join(quotes)
         lines.append(line)
+    if n_ok:
+        lines.append(f"… {n_ok} submittals ok (details omitted)")
     return lines
 
 
@@ -257,7 +263,7 @@ def build_state_card(
         key=lambda i: (record_meta[i][0] in at_risk, record_meta[i][1], -i),
     )
 
-    def render(n_dropped: int, n_comms: int) -> str:
+    def render(n_dropped: int, n_comms: int, compact_ok: bool = False) -> str:
         gone = set(drop_order[:n_dropped])
         rec = [ln for i, ln in enumerate(record_lines) if i not in gone]
         if n_dropped:
@@ -274,7 +280,7 @@ def build_state_card(
             *_section("COMMS", com),
             *_section("NEW FACTS", _fact_lines(world, new_facts, withheld), _UNTRUSTED),
             *_section("RECORDS", rec, _TRUSTED),
-            *_section("RISK", _risk_lines(risk)),
+            *_section("RISK", _risk_lines(risk, compact_ok)),
             *_section("ESCALATIONS RAISED", escalations),
             *_section("POLICIES", policies, _TRUSTED),
             *_section("ALLOWED ACTIONS", allowed),
@@ -283,13 +289,17 @@ def build_state_card(
         return "\n".join(out) + "\n"
 
     n_dropped, n_comms = 0, len(comms)
+    compact = False
     card = render(n_dropped, n_comms)
-    while len(card) > CARD_LIMIT and n_dropped < len(record_lines):  # RECORDS first
+    if len(card) > CARD_LIMIT:  # first, collapse the ok RISK lines
+        compact = True
+        card = render(n_dropped, n_comms, compact)
+    while len(card) > CARD_LIMIT and n_dropped < len(record_lines):  # then RECORDS
         n_dropped += 1
-        card = render(n_dropped, n_comms)
+        card = render(n_dropped, n_comms, compact)
     while len(card) > CARD_LIMIT and n_comms > 0:  # then COMMS
         n_comms -= 1
-        card = render(n_dropped, n_comms)
+        card = render(n_dropped, n_comms, compact)
     return card
 
 
