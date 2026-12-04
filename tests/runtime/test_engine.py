@@ -3333,8 +3333,16 @@ def test_a_repeated_already_sent_chase_is_blocked_not_swallowed(tmp_path):
     env.engine.wake(job, "timer")
 
     assert len(env.outbound()) == 4
+    # A12: an identical re-proposal is logged with the message it repeats, not asked
     reasons = [e.reason for e in env.engine.state(job).escalations]
-    assert "gate:already_sent" in reasons
+    assert "gate:already_sent" not in reasons
+    notes = [e.payload["redundant_proposal"] for e in env.events(job, EventKind.engine_note)
+             if "redundant_proposal" in e.payload]
+    assert notes and all(n["reason"] == "already_sent" and n["prior"].startswith("M-") for n in notes)
+    assert len({n["key"] for n in notes}) == len(notes)  # once per key
+    env.engine.wake(job, "timer")
+    assert len([e for e in env.events(job, EventKind.engine_note)
+                if "redundant_proposal" in e.payload]) == len(notes)
 
 
 def test_incomplete_done_is_raised_again_for_a_different_gap(tmp_path):
@@ -3728,3 +3736,28 @@ def test_engine_report_lines_dedupe_per_fact_and_drop_ungrounded(tmp_path):
         evidence=[EvidenceRef(kind="record", id="S-262300-01")]))]
     out, lines = texts("")
     assert lines == [] and out.dropped[0].reason == "ungrounded:2030-01-01"
+
+
+# ---- A12: an identical re-proposal is logged, not asked; A13: the engine closes ----------
+
+
+def test_a12_a_changed_chase_is_not_a_redundant_proposal(tmp_path):
+    """A different subject is a different key: it is not 'already sent', the gate decides."""
+    calls = {"n": 0}
+
+    def fn(card):
+        calls["n"] += 1
+        acts = chase_late(card)["actions"]
+        if calls["n"] > 1:
+            for a in acts:
+                a["args"] = {**a["args"], "subject": a["args"]["subject"] + f" (reminder {calls['n']})"}
+        return {"actions": acts, "waits": []}
+
+    env = Env(tmp_path, planner(fn))
+    job = env.engine.start_job(GOAL)
+    for approval in env.engine.wake(job, "start").awaiting:
+        env.engine.approve(approval)
+    env.clock.advance_to(T0 + timedelta(days=3))
+    env.engine.wake(job, "timer")
+    assert not [e for e in env.events(job, EventKind.engine_note) if "redundant_proposal" in e.payload]
+    assert env.engine.state(job).status != "failed"

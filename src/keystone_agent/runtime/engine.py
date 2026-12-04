@@ -4264,7 +4264,7 @@ class Engine:
         ):
             # R67 F8: an earlier decision already sent exactly this; the outbox would swallow
             # the repeat, so say so instead of staying silent
-            self._block(ctx, action, "already_sent")
+            self._block(ctx, action, "already_sent", prior=self._sent_ref(key))
             return
         ctx.proposed.add(key)
         withheld = self._withheld(ctx.job_id)
@@ -4398,7 +4398,14 @@ class Engine:
             reason="effect_failed",
         )
 
-    def _block(self, ctx: _Wake, action: Action, reason: str) -> None:
+    def _sent_ref(self, key: str) -> str:
+        """The message id this idempotency key sent, else the key itself."""
+        return next(
+            (m["id"] for m in self.world.store.query("message") if m.get("idempotency_key") == key),
+            key,
+        )
+
+    def _block(self, ctx: _Wake, action: Action, reason: str, prior: str | None = None) -> None:
         """Escalate a gate block (once per (about, reason)) and log which action it was as
         ``engine_note {blocked: {step_id, key, type, reason}}`` once per key and reason, so
         ``explain`` can tie the block to its action (R49)."""
@@ -4409,8 +4416,10 @@ class Engine:
             for e in self._events(ctx)
         ):
             return  # this action was already blocked and escalated
-        prior = self._redundant_prior(ctx, action, key, reason)
-        if prior is not None:  # A3: the same chase, already sent or awaiting approval
+        # A3: the same chase, already sent or awaiting approval; A12: an identical re-proposal
+        # (``already_sent``, the caller passes the prior) needs no answer from the PM either
+        prior = prior or self._redundant_prior(ctx, action, key, reason)
+        if prior is not None:
             note = {"step_id": action.step_id, "key": key, "reason": reason, "prior": prior}
             if not any(
                 e.kind is EventKind.engine_note
