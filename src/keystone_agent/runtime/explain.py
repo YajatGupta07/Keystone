@@ -144,6 +144,9 @@ class ActionExplanation(BaseModel):
     # engine steps only: the guard escalation raised in the same wake about the same party
     # and message (freeze-/callback- -> fraud_guard:*, reroute- -> auto_reply:*)
     related_escalations: list[EscalationView] = Field(default_factory=list)
+    # A3: a rate_limit block that only delayed a chase already sent (this message id or intent
+    # key); logged as engine_note {redundant_proposal}, never escalated
+    redundant_of: str | None = None
 
 
 class WakeView(BaseModel):
@@ -471,7 +474,12 @@ class Explainer:
             (note for _, note in self._note(events, "blocked") if note.get("key") == key), None
         )
         low = self._escalation_by(events, _about(live), f"low_confidence:{key[:12]}")
-        if block is not None:
+        redundant = next(
+            (n for _, n in self._note(events, "redundant_proposal") if n.get("key") == key), None
+        )
+        if redundant is not None and block is None:
+            gate = GateView(allowed=False, reason=redundant["reason"])
+        elif block is not None:
             gate = GateView(allowed=False, reason=block["reason"])
             esc = self._escalation_by(events, _about(live), f"gate:{block['reason']}")
             if esc is not None:
@@ -518,6 +526,7 @@ class Explainer:
                 for e in sorted({e.seq: e for e in escalations}.values(), key=lambda e: e.seq)
             ],
             related_escalations=[self._escalation_view(e) for e in related],
+            redundant_of=redundant["prior"] if redundant else None,
         )
 
     def _rekeyed(
@@ -722,6 +731,7 @@ class Explainer:
         events = self.ledger.events(job_id)
         keys |= {n["key"] for _, n in self._note(events, "blocked") if n.get("key")}
         keys |= {n["key"] for _, n in self._note(events, "confidence") if n.get("key")}
+        keys |= {n["key"] for _, n in self._note(events, "redundant_proposal") if n.get("key")}
         return keys
 
     def _decision_frame(self, ev: LedgerEvent, out: Explanation) -> None:

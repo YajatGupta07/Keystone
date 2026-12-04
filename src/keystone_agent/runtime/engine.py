@@ -181,7 +181,7 @@ from keystone_agent.runtime.playbooks import (
     learned_playbook,
     load_playbooks,
 )
-from keystone_agent.runtime.policy import RateLimit, active_rules
+from keystone_agent.runtime.policy import RateLimit, active_policies, active_rules, covering_prior
 from keystone_agent.runtime.procure import (
     Finding,
     GoalUnclear,
@@ -4241,6 +4241,17 @@ class Engine:
             for e in self._events(ctx)
         ):
             return  # this action was already blocked and escalated
+        prior = self._redundant_prior(ctx, action, key, reason)
+        if prior is not None:  # A3: the same chase, already sent or awaiting approval
+            note = {"step_id": action.step_id, "key": key, "reason": reason, "prior": prior}
+            if not any(
+                e.kind is EventKind.engine_note
+                and (r := e.payload.get("redundant_proposal"))
+                and (r["key"], r["reason"]) == (key, reason)
+                for e in self._events(ctx)
+            ):
+                self._append(ctx, EventKind.engine_note, {"redundant_proposal": note})
+            return
         # One escalation per blocked ACTION, not per (party, reason): a later, different
         # chase blocked by the same rule must reach the human too. Escalate before the note,
         # so a crash between them repeats the question rather than losing it.
@@ -4259,6 +4270,38 @@ class Engine:
             dedupe=False,
         )
         self._append(ctx, EventKind.engine_note, {"blocked": blocked})
+
+    def _redundant_prior(self, ctx: _Wake, action: Action, key: str, reason: str) -> str | None:
+        """A3: the prior send (message id or intent key) when a rate_limit block only DELAYS a
+        chase this job already sent or has awaiting approval, else None (it escalates).
+        All must hold: a send_email rate_limit with n=1; a prior send of this job to the same
+        party covering every item, inside the window; the rule frees the send no later than
+        the engine's own follow-up would go (``_cadence`` spacing); and the party sent nothing
+        since that prior (a reply makes the re-proposal a new question)."""
+        if action.type != "send_email" or not reason.startswith("policy:"):
+            return None
+        rule = next(
+            (p.rule for p in active_policies(self.world) if p.id == reason.removeprefix("policy:")),
+            None,
+        )
+        spacing, _ = self._cadence()
+        if not isinstance(rule, RateLimit) or rule.n != 1 or spacing is None:
+            return None
+        now = self.world.clock_now()
+        found = covering_prior(rule, action, key, self.state(ctx.job_id), self.world, now)
+        if found is None:
+            return None
+        ref, sent_at = found
+        base = sent_at or now  # an unsent prior goes out about now
+        if self._chase_due(base, rule) > self._chase_due(base, spacing):
+            return None  # the rule stops the follow-up the engine would send: a human must hear
+        party = action.target.get("party_id")
+        if any(
+            m["from_party"] == party and datetime.fromisoformat(m["sent_at"]) >= base
+            for m in self.world.store.query("message")
+        ):
+            return None
+        return ref
 
     def _submit(self, ctx: _Wake, action: Action) -> bool:
         """Gate and submit; False if the gate blocked it (and escalated), else True."""

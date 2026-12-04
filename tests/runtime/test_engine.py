@@ -3407,3 +3407,144 @@ def test_two_jobs_apply_the_same_vendor_reply_once(tmp_path):
     env.engine.wake(j1, "inbound")
     env.engine.wake(j2, "inbound")
     assert len(env.submittal("S-262300-01")["history"]) == 1
+
+
+# ---- A3: a redundant re-proposed chase is logged, not asked ------------------------------
+
+
+def _rechase(step, about, vendor="V-STEADY"):
+    return {
+        "type": "send_email", "step_id": step, "target": {"party_id": vendor},
+        "args": {"subject": f"{step} {about[0]}", "body": "Please confirm.", "about": about},
+        "evidence": [{"kind": "record", "id": about[0]}], "confidence": 0.9, "rationale": "r",
+    }
+
+
+def _a3_env(tmp_path, first, again, extractor_fn=None, again_on="2027-01-11"):
+    """Chase ``first`` on Monday 09:00 (approved), then the planner proposes ``again`` for the
+    day ``again_on`` (it proposes nothing on other days)."""
+    calls = {"n": 0}
+
+    def decide(card):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"actions": [first], "waits": []}
+        if f"## NOW\n{again_on}" in card:
+            return {"actions": [again], "waits": []}
+        return {"waits": [{"what": "later", "until": "2027-02-01T09:00:00"}]}
+
+    env = Env(tmp_path, planner(decide), extractor_fn)
+    job = env.engine.start_job(GOAL)
+    res = env.engine.wake(job, "start")
+    for aid in res.awaiting:
+        env.engine.approve(aid)
+    return env, job, decide
+
+
+def _gate_reasons(engine, job):
+    return [e.reason for e in engine.state(job).escalations if e.reason.startswith("gate:")]
+
+
+def _redundant(env, job):
+    return [
+        e.payload["redundant_proposal"] for e in env.events(job, EventKind.engine_note)
+        if "redundant_proposal" in e.payload
+    ]
+
+
+def test_a3_redundant_rechase_after_restart_is_logged_not_asked(tmp_path):
+    env, job, decide = _a3_env(
+        tmp_path, _rechase("chase-1", [_SID]), _rechase("chase-vendors", [_SID])
+    )
+    assert len(_to_vendor(env)) == 1
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    engine, ledger, world = restarted(env, tmp_path, planner(decide))
+    engine.wake(job, "restart")
+    engine.wake(job, "restart")  # once per (key, reason)
+    assert _gate_reasons(engine, job) == []
+    [note] = [
+        e.payload["redundant_proposal"] for e in ledger.events(job)
+        if e.kind is EventKind.engine_note and "redundant_proposal" in e.payload
+    ]
+    assert note["step_id"] == "chase-vendors" and note["reason"] == "policy:POL-CADENCE-2"
+    assert note["prior"] == "M-0001"
+    assert len([m for m in sent_by_keystone_agent(world) if m.to_party == "V-STEADY"]) == 1
+    # explain shows the note for that key
+    from keystone_agent.runtime.explain import Explainer
+
+    out = Explainer(ledger, world, engine.state, engine.withheld).explain(note["key"], job)
+    [action] = out.actions
+    assert action.redundant_of == "M-0001" and action.gate.reason == "policy:POL-CADENCE-2"
+    assert action.escalations == []
+    # the engine's own follow-up still goes out after 3 business days
+    env.clock.advance_to(_THU)
+    for aid in engine.wake(job, "timer").awaiting:
+        engine.approve(aid)
+    assert len([m for m in sent_by_keystone_agent(world) if m.to_party == "V-STEADY"]) == 2
+
+
+def test_a3_chase_about_a_new_submittal_still_escalates(tmp_path):
+    env, job, _ = _a3_env(
+        tmp_path,
+        _rechase("chase-1", ["S-262300-01"], "V-VOLTA"),
+        _rechase("chase-2", ["S-262300-01", "S-262413-01"], "V-VOLTA"),
+    )
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    env.engine.wake(job, "again")
+    assert _gate_reasons(env.engine, job) == ["gate:policy:POL-CADENCE-2"]
+    assert _redundant(env, job) == []
+
+
+def test_a3_require_before_block_still_escalates(tmp_path):
+    env, job, _ = _a3_env(tmp_path, _rechase("chase-1", [_SID]), _rechase("chase-2", [_SID]))
+    rule = {
+        "kind": "require_before", "id": "POL-A-REQ", "text": "Needs approval first.",
+        "action": "send_email",
+        "prerequisite": {"entity": "submittal", "id": "$about", "field": "status", "equals": "x"},
+    }
+    env.store.append(
+        "entity_upsert",
+        {"entity": "policy", "id": "POL-A-REQ", "data": {
+            "id": "POL-A-REQ", "status": "active", "source": "scenario", "text": rule["text"],
+            "rule": rule}},
+        env.clock.now(),
+    )
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    env.engine.wake(job, "again")
+    assert _gate_reasons(env.engine, job) == ["gate:policy:POL-A-REQ"]
+    assert _redundant(env, job) == []
+
+
+def test_a3_long_window_rule_block_still_escalates(tmp_path):
+    """A 30-day n=1 rule stops the follow-up the engine would send, so the human hears."""
+    env, job, _ = _a3_env(
+        tmp_path, _rechase("chase-1", [_SID]), _rechase("chase-2", [_SID]),
+        again_on="2027-01-14",
+    )
+    rule = {
+        "kind": "rate_limit", "id": "POL-H-1", "text": "One email per vendor per item in 30 days.",
+        "action": "send_email", "count_by": "party_item", "n": 1, "window_days": 30,
+    }
+    env.store.append(
+        "entity_upsert",
+        {"entity": "policy", "id": "POL-H-1", "data": {
+            "id": "POL-H-1", "status": "active", "source": "scenario", "text": rule["text"],
+            "rule": rule}},
+        env.clock.now(),
+    )
+    env.clock.advance_to(_THU)  # POL-CADENCE-2 frees the send; the 30-day rule still blocks
+    env.engine.wake(job, "again")
+    assert set(_gate_reasons(env.engine, job)) == {"gate:policy:POL-H-1"}
+    assert _redundant(env, job) == []
+
+
+def test_a3_rechase_after_a_reply_still_escalates(tmp_path):
+    env, job, _ = _a3_env(
+        tmp_path, _rechase("chase-1", [_SID]), _rechase("chase-2", [_SID]),
+        extractor({"V-STEADY": {**VOLTA_FACTS, "submittal_ids": []}}),
+    )
+    env.clock.advance_to(T0 + timedelta(hours=1))
+    env.deliver("V-STEADY", "Looking into it.")
+    env.engine.wake(job, "inbound")
+    assert _gate_reasons(env.engine, job) == ["gate:policy:POL-CADENCE-2"]
+    assert _redundant(env, job) == []

@@ -56,6 +56,7 @@ __all__ = [
     "action_items",
     "active_rules",
     "check_policy_history",
+    "covering_prior",
     "evaluate",
 ]
 
@@ -189,6 +190,55 @@ def _in_window(sent_at: datetime, now: datetime, rule: RateLimit) -> bool:
 # ---- evaluation ------------------------------------------------------------------------------
 
 
+def _priors(
+    rule: RateLimit, party: str, key: str, intents: list[IntentRecord], store: WorldStore,
+    now: datetime,
+) -> list[tuple[set[str], str, str, str | None]]:
+    """What a rate_limit rule counts: (items it mentions, label naming it, message id or intent
+    key, idempotency key) per prior action. For count_by=party the items are only a marker."""
+    known = _known_ids(store)
+    prior: list[tuple[set[str], str, str, str | None]] = []
+    sent_keys: set[str] = set()
+    if rule.action == "send_email":
+        for m in store.query("message"):
+            if m["from_party"] != AGENT_ID or m["to_party"] != party:
+                continue
+            if m.get("idempotency_key"):
+                sent_keys.add(m["idempotency_key"])
+            if m.get("idempotency_key") == key:
+                continue  # this very action, already sent (crash before confirm)
+            if not _in_window(datetime.fromisoformat(m["sent_at"]), now, rule):
+                continue
+            prior.append((_message_items(m, known), m["id"], m["id"], m.get("idempotency_key")))
+    for record in intents:
+        if record.key == key or record.key in sent_keys:
+            continue
+        if record.status not in OPEN_INTENT_STATUSES or record.action.type != rule.action:
+            continue
+        if _party(record.action) != party:
+            continue
+        label = f"intent {record.action.step_id} ({record.key[:12]}, {record.status})"
+        prior.append((action_items(record.action, known), label, record.key, record.key))
+    return prior
+
+
+def covering_prior(
+    rule: RateLimit, action: Action, key: str, state: JobState, world: WorldService, now: datetime,
+) -> tuple[str, datetime | None] | None:
+    """A prior send of THIS job to the action's party, inside the rule's window, about every
+    item the action is about: (message id or intent key, its sent_at; None for an intent not
+    yet sent), else None. Same counting as the rule."""
+    party, store = _party(action), _store(world)
+    items = action_items(action, _known_ids(store))
+    if party is None or not items:
+        return None
+    for p_items, _, ref, p_key in _priors(rule, party, key, list(state.intents.values()), store, now):
+        if p_key in state.intents and items <= p_items:
+            msg = store.get("message", ref) if ref != p_key else None
+            return ref, datetime.fromisoformat(msg["sent_at"]) if msg else None
+    return None
+
+
 def _rate_limit(
     rule: RateLimit,
     action: Action,
@@ -203,37 +253,13 @@ def _rate_limit(
     party = _party(action)
     if party is None:
         return verdict("pass", "n/a: action names no party")
-    known = _known_ids(store)
     items: set[str] | None = None
     if rule.count_by == "party_item":
-        items = action_items(action, known)
+        items = action_items(action, _known_ids(store))
         if not items:
             return verdict("pass", "n/a: action names no submittal")
 
-    # Each prior action as the set of items it mentions (for count_by=party, a marker), with
-    # a label naming it (message id, or intent step and key prefix) for the verdict detail.
-    prior: list[tuple[set[str], str]] = []
-    sent_keys: set[str] = set()
-    if rule.action == "send_email":
-        for m in store.query("message"):
-            if m["from_party"] != AGENT_ID or m["to_party"] != party:
-                continue
-            if m.get("idempotency_key"):
-                sent_keys.add(m["idempotency_key"])
-            if m.get("idempotency_key") == key:
-                continue  # this very action, already sent (crash before confirm)
-            if not _in_window(datetime.fromisoformat(m["sent_at"]), now, rule):
-                continue
-            prior.append((_message_items(m, known), m["id"]))
-    for record in intents:
-        if record.key == key or record.key in sent_keys:
-            continue
-        if record.status not in OPEN_INTENT_STATUSES or record.action.type != rule.action:
-            continue
-        if _party(record.action) != party:
-            continue
-        label = f"intent {record.action.step_id} ({record.key[:12]}, {record.status})"
-        prior.append((action_items(record.action, known), label))
+    prior = [(i, label) for i, label, _, _ in _priors(rule, party, key, intents, store, now)]
 
     window = f"{rule.window_days} {'business ' if rule.business_days else ''}days"
     if items is None:
