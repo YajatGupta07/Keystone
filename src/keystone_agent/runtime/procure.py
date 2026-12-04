@@ -28,6 +28,7 @@ __all__ = [
     "Reconciled",
     "checked_bids",
     "goal_constraints",
+    "goal_without_constraints",
     "order_action",
     "quote_item_id",
     "quotes_due",
@@ -208,6 +209,20 @@ def goal_constraints(goal: str) -> GoalConstraints | GoalUnclear:
     return GoalConstraints(budget=next(iter(money), None), need_by=next(iter(dates), None), quotes=quotes)
 
 
+_TRIGGERS = re.compile(
+    r"\b(?:budget|of|a|with|within|under|at most|max|maximum|up to|not exceeding|need|needed|by|before|no later than)\b",
+    re.IGNORECASE,
+)
+
+
+def goal_without_constraints(goal: str) -> str:
+    """The goal minus every span ``goal_constraints`` reads (amounts, dates) and the words that
+    introduce them, so the router does not mistake them for extra work (A2 review)."""
+    for rx in (_DATES, _FOREIGN, _RANGE, _MONEY):
+        goal = rx.sub(" ", goal)
+    return _TRIGGERS.sub(" ", goal)
+
+
 def _words(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.lower()))
 
@@ -340,14 +355,19 @@ def reconcile(
         if today > date.fromisoformat(str(spec["need_by"])):
             findings.append(Finding(
                 reason="order_late", about=package, evidence=facts,
-                question=f"Today ({today}) is after the order-by date {spec['need_by']} of "
-                f"{spec['id']}; no order was drafted. Decide how to proceed?",
+                question=f"Today ({today}) is after "
+                + (f"the job's need-by date ({spec['need_by']}, from the goal)" if "need_by" in spec.get("_from_goal", ())
+                   else f"the order-by date {spec['need_by']} of {spec['id']}")
+                + "; no order was drafted. Decide how to proceed?",
             ))
         elif best.computed_total > spec["budget"]:
             findings.append(Finding(
                 reason="over_budget", about=package, evidence=facts,
                 question=f"The best compliant bid {best.doc_id} ({_money(best.computed_total)}) "
-                f"exceeds the budget {_money(spec['budget'])} of {spec['id']}; no order was "
+                f"exceeds "
+                + (f"the job's budget ({_money(spec['budget'])}, from the goal)" if "budget" in spec.get("_from_goal", ())
+                   else f"the budget {_money(spec['budget'])} of {spec['id']}")
+                + "; no order was "
                 "drafted. Raise the budget or negotiate?",
             ))
         else:

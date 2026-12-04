@@ -138,7 +138,8 @@ def test_two_budgets_escalate_and_send_nothing(tmp_path):
     assert out == [] and pos == [] and result.final_state.status == "blocked_on_human"
     esc = result.final_state.escalations[0]
     assert esc.about == "job_scope" and "$150,000" in esc.question and "$200,000" in esc.question
-    assert esc.options == ["use budget $175,000.00", "rephrase the job"]
+    assert esc.options == ["rephrase the job with one budget and one need-by date", "handle it by hand"]
+    assert "the package spec says budget $175,000.00" in esc.question
     assert esc.confidence == 1.0
     assert not any(e.kind is EventKind.plan_proposed for e in events)
     assert not any(e.kind is EventKind.specialist_call and "cascade_id" in e.payload for e in events)
@@ -203,3 +204,39 @@ def test_specialists_over_mcp_get_the_merged_spec(tmp_path):
         mcp.close()
     assert "over_budget" in escalations(result) and result.invariants.violations == []
     assert not any(e.reason.startswith("disagreement") for e in result.final_state.escalations)
+
+
+# ---- review fixes: routing and wording ---------------------------------------------------
+
+ROUTED = [
+    "Order the switchgear package by 2027-03-15 with a budget of $150,000 at most",
+    "Buy the switchgear package for Project Alpha, budget $160k, needed by March 1, 2027",
+    "Procure the 480 V switchgear package under $170,000 no later than 2027-02-28",
+    "Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within budget $150,000",
+    "Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within budget",
+    "Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within $150,000 within $200,000",
+    "Order the switchgear package within €150,000",
+]
+
+
+@pytest.mark.parametrize("goal", ROUTED)
+def test_goals_with_constraints_route_to_the_conductor(goal, tmp_path):
+    from keystone_agent.runtime.jobspec import route_job
+    from keystone_agent.runtime.playbooks import default_playbooks
+
+    store = WorldStore(tmp_path / "world.db")
+    for f in ("base", "procure"):
+        load_seed(store, ROOT / "data" / "alpha" / f"{f}.json", datetime(2027, 1, 22, 9))
+    assert route_job(goal, store, default_playbooks()).route == "procure"
+
+
+def test_over_budget_question_names_the_job_not_the_spec(tmp_path):
+    result, *_ = run("Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within $150,000.", tmp_path)
+    (esc,) = [e for e in result.final_state.escalations if e.reason == "over_budget"]
+    assert "the job's budget ($150,000.00, from the goal)" in esc.question and "SPEC-" not in esc.question.split("budget")[1][:60]
+
+
+def test_order_late_question_names_the_job_not_the_spec(tmp_path):
+    result, *_ = run("Get the 480 V switchgear package for Project Alpha ordered by 2027-01-05 within budget.", tmp_path)
+    (esc,) = [e for e in result.final_state.escalations if e.reason == "order_late"]
+    assert "the job's need-by date (2027-01-05, from the goal)" in esc.question and "of SPEC-" not in esc.question

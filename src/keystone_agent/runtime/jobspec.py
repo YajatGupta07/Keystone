@@ -251,11 +251,11 @@ def route_job(goal: str, store: WorldStore, playbooks: dict[str, Playbook]) -> R
     if proc:  # R72c: one procurement playbook and no item playbook fits
         if len(proc) != 1 or scores:
             return RouteResult("compile")
-        from keystone_agent.runtime.procure import resolve_package
+        from keystone_agent.runtime.procure import goal_without_constraints, resolve_package
 
         pkg = resolve_package(goal, store)
         # no package resolved: the conductor escalates "procure_ambiguous" and acts on nothing
-        if pkg and _extra_words(goal, proc[0], {"package": pkg}, store, loose=True):
+        if pkg and _extra_words(goal_without_constraints(goal), proc[0], {"package": pkg}, store, loose=True):
             return RouteResult("compile")  # an ask the procure playbook never approved
         return RouteResult("procure", playbook=proc[0].id)
     if len(winners) != 1 or (bare and bare[0].id in scores and len(scores) > 1):

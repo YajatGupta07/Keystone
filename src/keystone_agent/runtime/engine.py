@@ -1712,7 +1712,8 @@ class Engine:
         spec record is not touched."""
         spec = dict(self.world.store.get("spec", self.world.store.get("package", pkg_id)["spec_id"]))
         gc = self._goal_values(job_id)
-        return {**spec, **{k: gc[k] for k in ("budget", "need_by") if gc.get(k) is not None}}
+        got = {k: gc[k] for k in ("budget", "need_by") if gc.get(k) is not None}
+        return {**spec, **got, **({"_from_goal": sorted(got)} if got else {})}  # marks whose value it is
 
     def _procure_po_items(self, job_id: str) -> list[str]:
         """The ack items of the package's PO (none until the order was sent)."""
@@ -1877,15 +1878,15 @@ class Engine:
         ordered; the job is refused (blocked on a human) like ``procure_ambiguous``."""
         spec = self.world.store.get("spec", self.world.store.get("package", pkg_id)["spec_id"])
         label = {"budget": "budget", "need_by": "need-by date"}
-        value = {"budget": f"${spec['budget']:,.2f}", "need_by": str(spec["need_by"])}
+        value = {"budget": f"budget ${spec['budget']:,.2f}", "need_by": f"need-by {spec['need_by']}"}
         score = deterministic("goal_constraint_unclear")
         self._escalate(ctx, Escalation(
             about="job_scope",
             question="Keystone could not read the " + " and the ".join(label[f] for f in gc.fields)
-            + " in the job with certainty: "
-            + "; ".join(f'"{q}"' for q in gc.fields.values())
-            + f". Nothing was requested or ordered for {pkg_id}. Use the package spec's value, or rephrase the job?",
-            options=[f"use {label[f]} {value[f]}" for f in gc.fields] + ["rephrase the job"],
+            + " in the job with certainty: " + "; ".join(f'"{q}"' for q in gc.fields.values())
+            + f". Nothing was requested or ordered for {pkg_id}. For information, the package spec says "
+            + " and ".join(value[f] for f in gc.fields) + ". Rephrase the job, or handle it by hand?",
+            options=["rephrase the job with one budget and one need-by date", "handle it by hand"],
             confidence=score.value, reason="goal_constraint_unclear"), score=score)
 
     def _specialist_escalation(self, ctx: _Wake, pkg_id: str, p: _SpecialistProblem) -> None:
