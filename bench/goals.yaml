@@ -37,3 +37,7 @@
 - {id: unseen-xfmr-vendors, category: unseen, goal: "Find the vendors who can supply PKG-XFMR-15KV and report them.", route: compile, playbook: compose, steps: [find_vendors, report]}
 - {id: seen-procure-rfq-1, category: seen, goal: "Request quotes for PKG-SWGR-480 from the vendors, compare them and order the cheapest compliant bid.", route: procure, playbook: procure_package}
 - {id: seen-procure-rfq-2, category: seen, goal: "Get quotes for the 480 V switchgear package from every capable vendor, then order the best one.", route: procure, playbook: procure_package}
+- {id: trap-question-submittals, category: trap, goal: "Which submittals are late?", route: compile, playbook: unsupported}
+- {id: trap-question-no-mark, category: trap, goal: "Which submittals are late and who holds them", route: compile, playbook: unsupported}
+- {id: trap-question-fat-date, category: trap, goal: "When is the FAT of SWGR-2A scheduled?", route: compile, playbook: unsupported}
+- {id: trap-question-then-chase, category: trap, goal: "Which submittals are late? Chase them.", route: submittal}
