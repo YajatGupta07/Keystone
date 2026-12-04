@@ -366,12 +366,27 @@ def test_over_long_card_keeps_late_submittals_with_high_ids(world, store):
     assert ids == sorted(ids)  # kept lines stay in id order
 
 
-def test_risk_record_with_a_high_id_is_kept_over_non_risk(world, store):
+def _cpm_items(at_risk_by_index: dict[int, bool | None]) -> list[RiskItem]:
+    """Realistic CPM output: one item per filler submittal, most of them ok."""
+    return [
+        risk()[0].model_copy(
+            update={
+                "submittal_id": f"S-5{i:04d}-01-with-a-deliberately-long-suffix-for-size",
+                "at_risk": at_risk_by_index.get(i, False),
+            }
+        )
+        for i in range(34, 40)  # RISK lines also spend card budget, so keep the list short
+    ]
+
+
+def test_only_at_risk_or_unknown_records_are_protected(world, store):
     _fill(store)
-    keep = "S-50039-01-with-a-deliberately-long-suffix-for-size"
-    r = risk()[0].model_copy(update={"submittal_id": keep})
-    rec = _records_section(build_state_card(state(), world, [], [r]))
-    assert keep in rec and "S-50038-01-with" not in rec
+    items = _cpm_items({39: True, 37: None})  # every other filler is at_risk=False
+    rec = _records_section(build_state_card(state(), world, [], items))
+    assert "S-50039-01-with" in rec  # AT RISK survives its ok neighbour (S-50038)
+    assert "S-50038-01-with" not in rec
+    assert "S-50037-01-with" in rec  # unknown outlives ok (S-50036)
+    assert "S-50036-01-with" not in rec
 
 
 def test_under_the_cap_nothing_is_omitted(world):

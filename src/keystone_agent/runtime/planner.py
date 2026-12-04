@@ -251,7 +251,7 @@ def build_state_card(
 
     # Drop order when over the cap: not-risk before risk, then smallest days_late, then the
     # higher id first. Kept lines stay in id order.
-    at_risk = {r.submittal_id for r in risk or []}
+    at_risk = {r.submittal_id for r in risk or [] if r.at_risk is not False}  # ok is not protected
     drop_order = sorted(
         range(len(record_lines)),
         key=lambda i: (record_meta[i][0] in at_risk, record_meta[i][1], -i),
