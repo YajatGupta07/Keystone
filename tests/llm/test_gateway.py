@@ -992,3 +992,72 @@ def test_latency_leaves_out_pacing_sleeps():
     _, record = g.complete_json("planner", [{"role": "user", "content": "hi"}], X)
     assert p.waited_s - before == 20.0 and ft.sleeps[-1] == 20.0
     assert record.latency_ms < 20_000  # the 20 s pacing wait is not model time
+
+
+# --- A11: a tool_use_failed 400 is a repairable output ---
+
+TOOL_400 = {"error": {"code": "tool_use_failed", "message": "Tool choice is none, but model called a tool"}}
+OK3 = {"choices": [{"message": {"content": '{"n": 3}'}}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+
+
+def _tool_gateway(replies, keys="k_a", mode="live", cassette=None, fallback=None):
+    bodies, seen = [], []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        seen.append(request.headers["authorization"])
+        return replies.pop(0)
+
+    p = OpenAICompatProvider("http://x.test/v1", "m", keys, transport=httpx.MockTransport(handler))
+    return Gateway(p, mode, cassette, {}, fallback=fallback), p, bodies, seen
+
+
+def test_tool_use_failed_then_valid_json_is_one_repair():
+    g, p, bodies, _ = _tool_gateway([httpx.Response(400, json=TOOL_400), httpx.Response(200, json=OK3)])
+    out, rec = g.complete_json("r", MSGS, Out)
+    assert out.n == 3 and rec.repairs == 1 and rec.provider_errors == ["tool_use_failed"]
+    assert (rec.input_tokens, rec.output_tokens) == (None, None)  # unknown usage on one attempt makes the sum unknown, as for json_validate_failed
+    assert bodies[1]["messages"][-1] == {
+        "role": "user", "content": "Answer with one JSON object only; there are no tools to call.",
+    }  # fmt: skip
+    assert len(bodies[1]["messages"]) == len(MSGS) + 1
+    assert p._cool == {} and p._dead == set()
+
+
+def test_tool_use_failed_every_attempt_raises_output_invalid_with_record():
+    g, p, _, seen = _tool_gateway([httpx.Response(400, json=TOOL_400) for _ in range(3)])
+    with pytest.raises(LLMOutputInvalid) as e:
+        g.complete_json("r", MSGS, Out)
+    assert len(seen) == 3 and e.value.record.repairs == 2
+    assert e.value.record.provider_errors == ["tool_use_failed"] * 3
+    assert p._cool == {} and p._dead == set()
+
+
+def test_tool_use_failed_keeps_keys_and_does_not_use_the_fallback():
+    fb = Scripted('{"n": 9}')
+    g, p, _, seen = _tool_gateway(
+        [httpx.Response(400, json=TOOL_400), httpx.Response(200, json=OK3)], keys=["k_a", "k_b"], fallback=fb
+    )
+    out, _ = g.complete_json("r", MSGS, Out)
+    assert out.n == 3 and fb.calls == []
+    assert p._cool == {} and p._dead == set() and len(seen) == 2
+
+
+def test_tool_use_failed_record_then_replay_same_sequence(tmp_path: Path):
+    path = tmp_path / "c.jsonl"
+    g1, _, _, _ = _tool_gateway(
+        [httpx.Response(400, json=TOOL_400), httpx.Response(200, json=OK3)], mode="record", cassette=Cassette(path)
+    )
+    out1, r1 = g1.complete_json("r", MSGS, Out)
+    g2, _, bodies, _ = _tool_gateway([], mode="replay", cassette=Cassette(path))  # an empty list would raise on any call
+    out2, r2 = g2.complete_json("r", MSGS, Out)
+    assert bodies == [] and out2 == out1 and r2.cassette_hit is True
+    assert r2.repairs == 1 and r2.provider_errors == ["tool_use_failed"]
+    assert (r2.input_tokens, r2.output_tokens) == (r1.input_tokens, r1.output_tokens)
+
+
+def test_another_400_is_still_unavailable():
+    g, _, _, seen = _tool_gateway([httpx.Response(400, json={"error": {"code": "context_length_exceeded"}})])
+    with pytest.raises(LLMUnavailable, match="HTTP 400"):
+        g.complete_json("r", MSGS, Out)
+    assert len(seen) == 1
