@@ -65,6 +65,9 @@ def test_tracked_connector_files_are_synthetic():
     assert files, "connectors.example.toml should be tracked"
     bad = []
     for rel in files:
+        for sid in re.findall(r"\b[UCTW][A-Z0-9]{8,}\b", (ROOT / rel).read_text()):
+            if sid[1:].strip("0"):
+                bad.append(f"{rel}: {sid}")
         for addr in re.findall(r"[\w.+-]+@[\w.-]+", (ROOT / rel).read_text()):
             if not addr.endswith("@example.test"):
                 bad.append(f"{rel}: {addr}")

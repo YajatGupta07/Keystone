@@ -38,12 +38,16 @@ class ConnectorConfig:
 
     def party_for_email(self, addr: str) -> str | None:
         """Match the bare address only (case-insensitive); display names never count."""
-        want = parseaddr(addr)[1].lower()
+        if not addr.isascii():  # str.lower() folds lookalikes such as U+212A to "k"
+            return None
+        want = parseaddr(addr, strict=True)[1].lower()
         if not want:
             return None
         return next((p for p, m in self.parties.items() if m.email and m.email.lower() == want), None)
 
     def party_for_slack(self, user: str) -> str | None:
+        if not user.isascii():
+            return None
         want = user.lower()
         return next(
             (p for p, m in self.parties.items() if m.slack_user and m.slack_user.lower() == want),
@@ -82,6 +86,10 @@ def load_config(path: Path | None = None) -> ConnectorConfig | None:
         for key, val in body.items():
             if not isinstance(val, str):
                 raise ValueError(f"{key!r} of party {pid!r} must be a string")  # noqa: TRY004
+            if not val or not val.isascii():
+                raise ValueError(f"{key!r} of party {pid!r} must be non-empty ASCII")
+            if key == "email" and parseaddr(val, strict=True)[1] != val:
+                raise ValueError(f"'email' of party {pid!r} must be a bare address")
             ident = val.lower()
             if seen.setdefault(f"{key}:{ident}", pid) != pid:
                 raise ValueError(f"{val!r} maps to both {seen[f'{key}:{ident}']!r} and {pid!r}")

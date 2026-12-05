@@ -89,3 +89,41 @@ def test_example_file_loads_and_is_synthetic():
     assert cfg.enabled == {"gmail", "calendar", "slack"}
     addrs = [cfg.keystone_email] + [p.email for p in cfg.parties.values()]
     assert all(a and a.endswith("@example.test") for a in addrs)
+
+
+@pytest.mark.parametrize(
+    "addr",
+    [
+        "pm@example.test, evil@x.test",
+        "P-PM <attacker@evil.test>",
+        "pm@example.test <evil@x.test>",
+    ],
+)
+def test_party_for_email_rejects_multi_or_spoofed_addresses(tmp_path, addr):
+    cfg = load_config(_write(tmp_path, GOOD))
+    assert cfg.party_for_email(addr) is None
+
+
+def test_non_ascii_lookalikes_never_match(tmp_path):
+    text = GOOD + '\n[parties.P-K]\nemail = "kim@example.test"\nslack_user = "UK0000000"\n'
+    cfg = load_config(_write(tmp_path, text))
+    assert cfg.party_for_email("kim@example.test") == "P-K"
+    assert cfg.party_for_email("\u212aim@example.test") is None  # Kelvin sign
+    assert cfg.party_for_slack("\u212a0000000") is None
+    assert cfg.party_for_slack("UK0000000") == "P-K"
+
+
+@pytest.mark.parametrize(
+    "body,field",
+    [
+        ('email = ""', "email"),
+        ('email = "Ana <a@example.test>"', "email"),
+        ('email = "a@example.test, b@example.test"', "email"),
+        ('email = "\u212aim@example.test"', "email"),
+        ('slack_user = ""', "slack_user"),
+    ],
+)
+def test_bad_party_values_name_party_and_field(tmp_path, body, field):
+    text = GOOD + f"\n[parties.P-BAD]\n{body}\n"
+    with pytest.raises(ValueError, match=rf"{field}.*P-BAD"):
+        load_config(_write(tmp_path, text))
