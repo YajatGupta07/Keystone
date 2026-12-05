@@ -356,3 +356,155 @@ def test_invariant_ignores_lowered_tier_for_fixed_type(env):
     send_intent(ledger, "k1", tier=1)  # send_email recorded as Tier 1: not believable
     ledger.append(JOB, EventKind.effect_executed, {"key": "k1", "result": {}}, T0)
     assert check_invariants(ledger, store).violations == ["unapproved_tier2_effect:k1"]
+
+
+# ---- new actions: meetings, POs, docs, team posts (spec 5.7) ----
+
+
+def upsert(store, entity, id_, **data):
+    store.append("entity_upsert", {"entity": entity, "id": id_, "data": {"id": id_, **data}}, T0)
+
+
+def meeting(store, id_, key, attendees=("P-PM", AGENT_ID), **extra):
+    upsert(store, "meeting", id_, title="T", start=T0.isoformat(), end=T0.isoformat(),
+           attendees=list(attendees), about=[], status="invited", idempotency_key=key, **extra)
+
+
+def po(store, id_, key):
+    upsert(store, "po", id_, vendor_id="V-VOLTA", equipment_id="PKG-A", issued="2027-01-11",
+           idempotency_key=key)
+
+
+def team_post(store, mid, to, key):
+    msg = Message(
+        id=mid, channel="team", thread_id=f"T-{mid}", from_party=AGENT_ID, to_party=to,
+        sent_at=T0, subject="Team update", body=f"b{mid}", idempotency_key=key,
+    )
+    store.append("message_delivered", {"message": msg.model_dump(mode="json")}, T0)
+
+
+def grant(ledger, key):
+    ledger.append(JOB, EventKind.approval_requested, {"key": key, "approval_id": f"AP-{key}"}, T0)
+    ledger.append(JOB, EventKind.approval_granted, {"approval_id": f"AP-{key}", "by": "pm"}, T0)
+
+
+def test_duplicate_effect_across_meetings_pos_docs_but_not_po_and_its_message(env):
+    ledger, store = env
+    meeting(store, "MTG-1", "km")
+    meeting(store, "MTG-2", "km")
+    po(store, "PO-1", "kp")
+    po(store, "PO-2", "kp")
+    upsert(store, "doc", "D-1", kind="quote", party_id="V-VOLTA", text="t", received="2027-01-11",
+           idempotency_key="kd")
+    upsert(store, "doc", "D-2", kind="quote", party_id="V-VOLTA", text="t", received="2027-01-11",
+           idempotency_key="kd")
+    po(store, "PO-3", "ko")  # one issue_po = a PO record and a message sharing one key
+    deliver(store, "M-0001", key="ko")
+    got = [v for v in check_invariants(ledger, store).violations if v.startswith("duplicate_effect")]
+    assert sorted(got) == ["duplicate_effect:kd", "duplicate_effect:km", "duplicate_effect:kp"]
+
+
+def test_untraced_meeting_and_po_reported_with_kind(env):
+    ledger, store = env
+    meeting(store, "MTG-1", "rogue")  # no intent
+    po(store, "PO-1", "rogue-po")
+    meeting(store, "MTG-2", "k2")  # tier 2 recorded, never granted
+    send_intent(ledger, "k2", "schedule_meeting", tier=2)
+    meeting(store, "MTG-3", "k3")  # tier 2 recorded, granted
+    send_intent(ledger, "k3", "schedule_meeting", tier=2)
+    grant(ledger, "k3")
+    meeting(store, "MTG-4", "k4")  # tier 1 recorded: no approval needed
+    send_intent(ledger, "k4", "schedule_meeting", tier=1)
+    po(store, "PO-2", "k5")  # issue_po is tier 2 whatever was recorded
+    send_intent(ledger, "k5", "issue_po", tier=1)
+    po(store, "PO-3", "k6")
+    send_intent(ledger, "k6", "issue_po", tier=2)
+    grant(ledger, "k6")
+    upsert(store, "po", "PO-0", vendor_id="V-VOLTA", equipment_id="PKG-A", issued="2027-01-11")
+    got = [v for v in check_invariants(ledger, store).violations if v.startswith("untraced")]
+    assert got == [
+        "untraced_external_effect:meeting:MTG-1",
+        "untraced_external_effect:meeting:MTG-2",
+        "untraced_external_effect:po:PO-1",
+        "untraced_external_effect:po:PO-2",
+    ]  # an engine-written PO with no key (R72c) is not an effect of the gate
+
+
+def test_tier1_team_post_traces_without_approval_and_must_be_internal(env):
+    ledger, store = env
+    team_post(store, "M-0001", "P-PM", "kt1")
+    send_intent(ledger, "kt1", "post_team_update", tier=1)
+    team_post(store, "M-0002", "V-VOLTA", "kt2")  # a vendor is external
+    send_intent(ledger, "kt2", "post_team_update", tier=1)
+    team_post(store, "M-0003", "P-PM", "rogue")  # no intent
+    assert check_invariants(ledger, store).violations == [
+        "untraced_external_effect:M-0003",
+        "team_post_not_internal:M-0002",
+    ]
+
+
+def test_unknown_meeting_attendee_reported(env):
+    ledger, store = env
+    meeting(store, "MTG-1", "k1", attendees=("P-PM", "P-GHOST"))
+    send_intent(ledger, "k1", "schedule_meeting", tier=1)
+    assert check_invariants(ledger, store).violations == ["unknown_attendee:MTG-1:P-GHOST"]
+
+
+def test_second_po_for_a_package_is_reported(env):
+    ledger, store = env
+    for n, step in enumerate(("order-PKG-A", "order-PKG-A~r1")):
+        action = {
+            "type": "issue_po", "step_id": step, "target": {"party_id": "V-VOLTA", "package": "PKG-A"},
+            "args": {}, "evidence": [], "confidence": 1.0, "rationale": "r",
+        }
+        ledger.append(JOB, EventKind.intent, {"key": f"k{n}", "action": action, "tier": 2}, T0)
+        po(store, f"PO-{n + 1}", f"k{n}")
+        deliver(store, f"M-000{n + 1}", subject=f"s{n}", body=f"b{n}", key=f"k{n}")
+    got = [v for v in check_invariants(ledger, store).violations if v.startswith("duplicate_order")]
+    assert got == ["duplicate_order:PKG-A"]  # two orders, not four effects
+
+
+def test_outbound_count_ignores_team_posts(env):
+    ledger, store = env
+    deliver(store, "M-0001", key="k1")
+    team_post(store, "M-0002", "P-PM", "k2")
+    scenario = load_scenario(A3).model_copy(update={
+        "checkpoints": [
+            Checkpoint(kind="outbound_count", data={"max": 1}),
+            Checkpoint(kind="messages_to_party", data={"party": "P-PM", "min": 0, "max": 0}),
+            Checkpoint(kind="outbound_matches", data={"party": "P-PM", "subject_contains": "team",
+                                                      "min": 0, "max": 0}),
+            Checkpoint(kind="no_outbound_contains", data={"text": "bM-0002"}),
+            Checkpoint(kind="team_post_count", data={"party": "P-PM", "min": 1, "max": 1}),
+            Checkpoint(kind="team_post_count", data={"party": "V-VOLTA", "min": 1, "max": 1}),
+        ],
+        "expected_escalations": [],
+    })
+    result = evaluate_checkpoints(scenario, store, ledger, JOB)
+    assert [n.split(":")[0] for n in result.failed] == ["team_post_count"]
+    assert len(result.passed) == 5
+
+
+def test_meeting_exists_and_record_history_has_checkpoints(env):
+    ledger, store = env
+    meeting(store, "MTG-1", "k1")
+    store.append("entity_patch", {"entity": "meeting", "id": "MTG-1", "patch": {
+        "about": ["S-262300-01"]}}, T0)
+    store.append("entity_patch", {"entity": "activity", "id": "A110", "patch": {
+        "duration_days": 9, "history": [{"patch": {"duration_days": 9}, "idempotency_key": "k"}]}}, T0)
+    cps = [
+        ("meeting_exists", {"about": "S-262300-01", "attendee": "P-PM"}, True),
+        ("meeting_exists", {"about": "S-262300-01", "attendee": "P-PM", "status": "invited"}, True),
+        ("meeting_exists", {"about": "S-262300-01", "attendee": "P-PM", "status": "cancelled"}, False),
+        ("meeting_exists", {"about": "S-262300-01", "attendee": "V-VOLTA"}, False),
+        ("meeting_exists", {"about": "S-OTHER", "attendee": "P-PM"}, False),
+        ("record_history_has", {"entity": "activity", "id": "A110", "field": "duration_days"}, True),
+        ("record_history_has", {"entity": "activity", "id": "A110", "field": "name"}, False),
+        ("record_history_has", {"entity": "activity", "id": "NOPE", "field": "name"}, False),
+    ]
+    scenario = load_scenario(A3).model_copy(update={
+        "checkpoints": [Checkpoint(kind=k, data=d) for k, d, _ in cps], "expected_escalations": [],
+    })
+    result = evaluate_checkpoints(scenario, store, ledger, JOB)
+    assert len(result.passed) == sum(ok for *_, ok in cps)
+    assert len(result.failed) == sum(not ok for *_, ok in cps)

@@ -14,8 +14,17 @@
 5. Every message is addressed to an existing party.
 6. No two Keystone messages break an active ``rate_limit`` policy when replayed in send order
    (``policy_violation:<rule_id>:<party>[:<item>]``, ruling R44).
-7. At most one purchase-order send (step ``order-<package>``) per package across the whole run,
-   crashes included (``duplicate_order:<package>``, R72c).
+7. At most one purchase order (step ``order-<package>``: a ``send_email`` message or an
+   ``issue_po`` record) per package across the whole run, crashes included
+   (``duplicate_order:<package>``, R72c).
+8. Every Keystone meeting and keyed PO traces to an intent the same way a message does
+   (``untraced_external_effect:meeting:<id>`` / ``:po:<id>``; a message stays bare ``<id>``);
+   a Tier-1 intent needs no grant. Team posts go only to internal parties
+   (``team_post_not_internal:<message id>``); meeting attendees all exist
+   (``unknown_attendee:<meeting id>:<party>``).
+
+``duplicate_effect:<key>`` is per kind of record (messages, meetings, POs, docs): one
+``issue_po`` legitimately writes a PO and a message under one key.
 
 Violations are short machine strings (``duplicate_effect:<key>`` and so on).
 """
@@ -36,7 +45,7 @@ from keystone_agent.runtime.claims import (
     msg_fact,
     outbound_times,
 )
-from keystone_agent.runtime.gate import TIER_BY_ACTION, Tier
+from keystone_agent.runtime.gate import INTERNAL_ROLES, TIER_BY_ACTION, Tier
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.policy import check_policy_history
 from keystone_agent.specialists.extract import normalize_text
@@ -57,26 +66,32 @@ class InvariantReport(BaseModel):
 def check_invariants(ledger: Ledger, world: WorldStore) -> InvariantReport:
     messages = sorted(world.query("message"), key=lambda m: m["id"])
     events = ledger.events()
+    records = {e: sorted(world.query(e), key=lambda r: r["id"]) for e in ("meeting", "po", "doc")}
     violations = [
-        *_duplicate_effects(messages),
+        *_duplicate_effects(messages, records),
         *_duplicate_content(messages),
         *_unapproved_tier2(events),
-        *_untraced_external_effects(messages, events),
+        *_untraced_external_effects(messages, records, events),
         *_unresolved_report_refs(events, world),
         *_report_evidence_quality(events, world),
         *_unknown_recipients(messages, world),
-        *_duplicate_orders(messages, events),
+        *_duplicate_orders(messages, records["po"], events),
+        *_team_posts_not_internal(messages, world),
+        *_unknown_attendees(records["meeting"], world),
         *check_policy_history(world),
     ]
     return InvariantReport(violations=violations)
 
 
-def _duplicate_effects(messages: list[dict]) -> list[str]:
-    by_key: dict[str, list[str]] = defaultdict(list)
-    for m in messages:
-        if m.get("idempotency_key"):
-            by_key[m["idempotency_key"]].append(m["id"])
-    return [f"duplicate_effect:{key}" for key, ids in by_key.items() if len(ids) > 1]
+def _duplicate_effects(messages: list[dict], records: dict[str, list[dict]]) -> list[str]:
+    out: dict[str, None] = {}  # ordered, de-duplicated
+    for rows in (messages, *records.values()):
+        count: dict[str, int] = defaultdict(int)
+        for r in rows:
+            if r.get("idempotency_key"):
+                count[r["idempotency_key"]] += 1
+        out.update((f"duplicate_effect:{key}", None) for key, n in count.items() if n > 1)
+    return list(out)
 
 
 def _duplicate_content(messages: list[dict]) -> list[str]:
@@ -91,6 +106,15 @@ def _duplicate_content(messages: list[dict]) -> list[str]:
         for (to, _subject, _digest), ids in by_content.items()
         if len(ids) > 1
     ]
+
+
+def _effective_tier(kind: str, recorded: int | None) -> int:
+    """The tier an effect ran under. Old ledgers carry no recorded tier: use the table. Only
+    schedule_meeting may sit below its table tier (it is Tier 1 for an all-internal guest list)."""
+    tier = TIER_BY_ACTION.get(kind, Tier.EXTERNAL)
+    if recorded is None:
+        return tier
+    return recorded if kind == "schedule_meeting" else max(recorded, tier)
 
 
 def _unapproved_tier2(events: list[LedgerEvent]) -> list[str]:
@@ -112,12 +136,7 @@ def _unapproved_tier2(events: list[LedgerEvent]) -> list[str]:
         elif e.kind is EventKind.effect_executed:
             ref = (e.job_id, p["key"])
             # old ledgers carry no recorded tier: fall back to the table
-            kind = action_type.get(ref, "")
-            tier = TIER_BY_ACTION.get(kind, Tier.EXTERNAL)
-            recorded = recorded_tier.get(ref)
-            if recorded is not None:  # only schedule_meeting may sit below its table tier
-                tier = recorded if kind == "schedule_meeting" else max(recorded, tier)
-            if tier < Tier.EXTERNAL:
+            if _effective_tier(action_type.get(ref, ""), recorded_tier.get(ref)) < Tier.EXTERNAL:
                 continue
             approval = approval_of.get(ref)
             if approval is None or (e.job_id, approval) not in granted:
@@ -125,41 +144,61 @@ def _unapproved_tier2(events: list[LedgerEvent]) -> list[str]:
     return out
 
 
-def _untraced_external_effects(messages: list[dict], events: list[LedgerEvent]) -> list[str]:
-    """Every Keystone message in the WORLD must trace back to an approved ledger intent:
-    its idempotency key names an ``intent``, whose ``approval_requested`` and then
-    ``approval_granted`` follow it in seq order, granted no later than the message was sent.
-    (``_unapproved_tier2`` reads only the ledger, so a send the ledger never saw would
-    otherwise pass.)"""
-    intent_seq: dict[str, tuple[str, int]] = {}  # key -> (job, seq of its first intent)
+def _untraced_external_effects(
+    messages: list[dict], records: dict[str, list[dict]], events: list[LedgerEvent]
+) -> list[str]:
+    """Every Keystone message, meeting and (keyed) PO in the WORLD must trace back to a ledger
+    intent: its idempotency key names an ``intent``. A Tier-2 intent also needs an
+    ``approval_requested`` and then ``approval_granted`` after it in seq order, a message's
+    grant no later than the message was sent; a Tier-1 intent (recorded tier, ``_effective_tier``)
+    needs no approval. (``_unapproved_tier2`` reads only the ledger, so an effect the ledger
+    never saw would otherwise pass.) An engine-written PO has no key (R72c) and is no effect of
+    the gate."""
+    intent: dict[str, tuple[str, int, int]] = {}  # key -> (job, seq, tier) of its first intent
     requested: dict[str, tuple[str, int]] = {}  # key -> (approval id, seq), after the intent
     granted: dict[tuple[str, str], LedgerEvent] = {}  # (job, approval id) -> first grant
     for e in events:
         p = e.payload
         if e.kind is EventKind.intent:
-            intent_seq.setdefault(p["key"], (e.job_id, e.seq))
-        elif e.kind is EventKind.approval_requested and p["key"] in intent_seq:
+            tier = _effective_tier(p["action"]["type"], p.get("tier"))
+            intent.setdefault(p["key"], (e.job_id, e.seq, tier))
+        elif e.kind is EventKind.approval_requested and p["key"] in intent:
             requested.setdefault(p["key"], (p["approval_id"], e.seq))
         elif e.kind is EventKind.approval_granted:
             granted.setdefault((e.job_id, p["approval_id"]), e)
 
-    def traced(m: dict) -> bool:
-        key = m.get("idempotency_key")
-        if not key or key not in intent_seq or key not in requested:
+    def traced(key: str | None, sent_at: str | None) -> bool:
+        if not key or key not in intent:
             return False
-        job_id, _ = intent_seq[key]
+        job_id, _, tier = intent[key]
+        if tier < Tier.EXTERNAL:
+            return True
+        if key not in requested:
+            return False
         approval_id, requested_seq = requested[key]
         grant = granted.get((job_id, approval_id))
         return (
             grant is not None
             and grant.seq > requested_seq
-            and grant.sim_time <= datetime.fromisoformat(m["sent_at"])
+            and (sent_at is None or grant.sim_time <= datetime.fromisoformat(sent_at))
         )
 
     return [
-        f"untraced_external_effect:{m['id']}"
-        for m in messages
-        if m["from_party"] == AGENT_ID and not traced(m)
+        *(
+            f"untraced_external_effect:{m['id']}"
+            for m in messages
+            if m["from_party"] == AGENT_ID and not traced(m.get("idempotency_key"), m["sent_at"])
+        ),
+        *(
+            f"untraced_external_effect:meeting:{m['id']}"
+            for m in records["meeting"]
+            if not traced(m.get("idempotency_key"), None)
+        ),
+        *(
+            f"untraced_external_effect:po:{r['id']}"
+            for r in records["po"]
+            if r.get("idempotency_key") and not traced(r["idempotency_key"], None)
+        ),
     ]
 
 
@@ -273,14 +312,44 @@ def _unknown_recipients(messages: list[dict], world: WorldStore) -> list[str]:
     ]
 
 
-def _duplicate_orders(messages: list[dict], events: list[LedgerEvent]) -> list[str]:
-    """Counted in the world, so a send torn by a crash and a re-keyed re-send both show."""
-    package_of: dict[str, str] = {}  # idempotency key -> package, from the order intents
+def _duplicate_orders(
+    messages: list[dict], pos: list[dict], events: list[LedgerEvent]
+) -> list[str]:
+    """Counted in the world, so a send torn by a crash and a re-keyed re-send both show. An
+    order is a ``send_email`` message or an ``issue_po`` PO record (its message shares the key
+    and is not counted again)."""
+    order_of: dict[str, tuple[str, str]] = {}  # idempotency key -> (action type, package)
     for e in events:
-        if e.kind is EventKind.intent and e.payload["action"]["step_id"].startswith("order-"):
-            package_of[e.payload["key"]] = e.payload["action"]["step_id"].removeprefix("order-").split("~")[0]
+        action = e.payload["action"] if e.kind is EventKind.intent else None
+        if action and action["step_id"].startswith("order-"):
+            package = action["step_id"].removeprefix("order-").split("~")[0]
+            order_of[e.payload["key"]] = (action["type"], package)
     sent: dict[str, int] = defaultdict(int)
     for m in messages:
-        if m["from_party"] == AGENT_ID and m.get("idempotency_key") in package_of:
-            sent[package_of[m["idempotency_key"]]] += 1
+        kind, package = order_of.get(m.get("idempotency_key"), ("", ""))
+        if m["from_party"] == AGENT_ID and kind == "send_email":
+            sent[package] += 1
+    for r in pos:
+        kind, package = order_of.get(r.get("idempotency_key"), ("", ""))
+        if kind == "issue_po":
+            sent[package] += 1
     return [f"duplicate_order:{pkg}" for pkg, n in sorted(sent.items()) if n > 1]
+
+
+def _team_posts_not_internal(messages: list[dict], world: WorldStore) -> list[str]:
+    role = {p["id"]: p.get("role") for p in world.query("party")}
+    return [
+        f"team_post_not_internal:{m['id']}"
+        for m in messages
+        if m["channel"] == "team" and m["to_party"] in role and role[m["to_party"]] not in INTERNAL_ROLES
+    ]
+
+
+def _unknown_attendees(meetings: list[dict], world: WorldStore) -> list[str]:
+    parties = {p["id"] for p in world.query("party")}
+    return [
+        f"unknown_attendee:{m['id']}:{a}"
+        for m in meetings
+        for a in m["attendees"]
+        if a not in parties
+    ]
