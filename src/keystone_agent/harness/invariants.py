@@ -112,9 +112,11 @@ def _unapproved_tier2(events: list[LedgerEvent]) -> list[str]:
         elif e.kind is EventKind.effect_executed:
             ref = (e.job_id, p["key"])
             # old ledgers carry no recorded tier: fall back to the table
-            tier = recorded_tier.get(ref)
-            if tier is None:
-                tier = TIER_BY_ACTION.get(action_type.get(ref, ""), Tier.EXTERNAL)
+            kind = action_type.get(ref, "")
+            tier = TIER_BY_ACTION.get(kind, Tier.EXTERNAL)
+            recorded = recorded_tier.get(ref)
+            if recorded is not None:  # only schedule_meeting may sit below its table tier
+                tier = recorded if kind == "schedule_meeting" else max(recorded, tier)
             if tier < Tier.EXTERNAL:
                 continue
             approval = approval_of.get(ref)

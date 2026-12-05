@@ -349,3 +349,10 @@ def test_cpm_risk_ref_must_name_a_real_submittal_and_activity_quotes_are_checked
         "unresolved_report_ref:computation:cpm-risk:S-NOPE",
         "unverified_quote:activity:A100",
     ]
+
+
+def test_invariant_ignores_lowered_tier_for_fixed_type(env):
+    ledger, store = env
+    send_intent(ledger, "k1", tier=1)  # send_email recorded as Tier 1: not believable
+    ledger.append(JOB, EventKind.effect_executed, {"key": "k1", "result": {}}, T0)
+    assert check_invariants(ledger, store).violations == ["unapproved_tier2_effect:k1"]

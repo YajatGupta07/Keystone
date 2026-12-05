@@ -246,3 +246,13 @@ def test_tier_of_fixed_types(world):
 def test_tier_of_unknown_type_is_tier2(world):
     a = Action(type="wire_money", step_id="s", confidence=1, rationale="r")
     assert tier_of(a, world.store) == Tier.EXTERNAL
+
+
+def test_gate_meeting_needs_approval_only_with_external_attendee(world):
+    def with_ev(attendees):
+        return act("schedule_meeting", args={"attendees": attendees})
+
+    internal = Gate().check(with_ev(["P-PM"]), STATE, world)
+    assert internal.tier == 1 and not internal.needs_approval
+    external = Gate().check(with_ev(["P-PM", "V-VOLTA"]), STATE, world)
+    assert external.tier == 2 and external.needs_approval

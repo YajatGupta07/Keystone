@@ -320,3 +320,30 @@ def test_intent_payload_records_tier(env):
     ob.submit(JOB, a, gate(a, world), T0)
     intent = next(e for e in ledger.events(JOB) if e.kind is EventKind.intent)
     assert intent.payload["tier"] == 1
+
+
+def test_intent_payload_records_tier2_for_email(env):
+    ob, ledger, world = make(env)
+    a = act("send_email")
+    ob.submit(JOB, a, gate(a, world), T0)
+    intent = next(e for e in ledger.events(JOB) if e.kind is EventKind.intent)
+    assert intent.payload["tier"] == 2
+
+
+def test_recorded_tier2_meeting_stays_gated_after_role_change(env):
+    _, store = env
+    a = Action(
+        type="schedule_meeting", step_id="m1", args={"attendees": ["P-PM", "V-VOLTA"]},
+        evidence=[EvidenceRef(kind="record", id=SUB)], confidence=0.9, rationale="r",
+    )
+    ob, ledger, world = make(env, hook=crash_at("after_intent:schedule_meeting"))
+    with pytest.raises(SimulatedCrash):
+        ob.submit(JOB, a, gate(a, world), T0)
+    assert kinds(ledger) == [EventKind.intent]
+    store.append(
+        "entity_patch", {"entity": "party", "id": "V-VOLTA", "patch": {"role": "owner"}}, T0
+    )
+    ob2, ledger2, world2 = make(env)
+    out = ob2.submit(JOB, a, gate(a, world2), T0)
+    assert out.status == "awaiting_approval"
+    assert kinds(ledger2) == [EventKind.intent, EventKind.approval_requested]

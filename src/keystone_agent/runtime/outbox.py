@@ -80,7 +80,9 @@ class Outbox:
             return Outcome(status="blocked", key=key)
 
         existing = fold(self.ledger.events(job_id)).intents.get(key)
-        tier = tier_of(action, self.world.store)
+        # The tier recorded with the intent binds on resume: a role change must not lower it.
+        recorded = existing.tier if existing is not None else None
+        tier = recorded if recorded is not None else tier_of(action, self.world.store)
         fresh = existing.fresh if existing is not None else None
         if existing is not None:
             if existing.status in (
@@ -109,7 +111,7 @@ class Outbox:
                 request["fresh"] = fresh
             self.ledger.append(job_id, EventKind.approval_requested, request, sim_time)
             return Outcome(status="awaiting_approval", key=key, approval_id=approval_id)
-        return self._execute(job_id, action, key, sim_time, fresh)
+        return self._execute(job_id, action, key, sim_time, tier, fresh)
 
     def execute_approved(self, job_id: str, key: str, sim_time: datetime) -> Outcome:
         record = fold(self.ledger.events(job_id)).intents.get(key)
@@ -117,7 +119,10 @@ class Outbox:
             raise KeyError(f"no intent {key!r} in job {job_id!r}")
         if record.status != "approved":
             return self._passive_outcome(record)
-        return self._execute(job_id, record.action, key, sim_time, record.fresh)
+        tier = record.tier
+        if tier is None:
+            tier = tier_of(record.action, self.world.store)
+        return self._execute(job_id, record.action, key, sim_time, tier, record.fresh)
 
     def reconcile(self, job_id: str, sim_time: datetime) -> list[str]:
         """Confirm intents whose effect already exists in the world; never re-send."""
@@ -194,11 +199,12 @@ class Outbox:
         action: Action,
         key: str,
         sim_time: datetime,
+        tier: int,
         fresh: dict | None = None,
     ) -> Outcome:
         if (
             fresh is not None
-            and tier_of(action, self.world.store) == Tier.EXTERNAL
+            and tier == Tier.EXTERNAL
             # the world has done the key: it was sent before a crash; confirm, never void
             and self._world_done(action, key) is None
         ):

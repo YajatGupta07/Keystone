@@ -48,9 +48,10 @@ class Tier(IntEnum):
     EXTERNAL = 2
 
 
-# Not listed on purpose (the planner card prints this table, A3 hashes): ``approve_plan`` (R72d),
-# the human's approval of a composed plan. An unknown type is Tier 2, so it rides the intent ->
-# approval -> execute path, and the outbox executor does nothing for it.
+# The planner card prints ``PLANNER_ACTIONS``, not this whole table (A3 hashes the card).
+# ``approve_plan`` (R72d), the human's approval of a composed plan, is not listed on purpose: an
+# unknown type is Tier 2 by default, so it rides the intent -> approval -> execute path, and
+# host.py validates policy action names against this table's keys.
 TIER_BY_ACTION: dict[str, int] = {
     "read": 0, "update_record": 1, "note": 1, "send_email": 2, "issue_po": 2,
     "update_schedule": 1, "post_team_update": 1, "file_document": 1, "schedule_meeting": 2,

@@ -81,6 +81,7 @@ class IntentRecord(BaseModel):
     status: IntentStatus
     approval_id: str | None = None
     fresh: dict | None = None  # R45: {digest, versions} the approval is bound to
+    tier: int | None = None  # the tier recorded with the intent; None on old ledgers
 
     @property
     def digest(self) -> str | None:
@@ -155,6 +156,7 @@ def fold(events: list[LedgerEvent]) -> JobState:
                     action=Action.model_validate(p["action"]),
                     status="recorded",
                     fresh=p.get("fresh"),
+                    tier=p.get("tier"),
                 )
         elif kind is EventKind.approval_requested:
             approvals[p["approval_id"]] = p["key"]
