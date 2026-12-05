@@ -195,3 +195,57 @@ def test_a_crash_between_a_quote_doc_and_its_effect_record_still_answers_the_ite
     finally:
         store.close()
     assert result.invariants.violations == [] and result.checkpoints.failed == []
+
+
+def test_a_declined_rsvp_on_a_meeting_booked_in_a_procure_job_escalates_once(tmp_path):
+    """R99: the procurement job runs the FAT cascade, so it can own the witness meeting and
+    must observe its RSVPs. A FAT failure arrives mid-procurement; Volta declines the invite."""
+    import yaml
+
+    root = SCENARIOS.parent
+    raw = yaml.safe_load((SCENARIOS / "C2-procure-switchgear.yaml").read_text(encoding="utf-8"))
+    raw["seed_file"] = str(root / raw["seed_file"])
+    raw["seed_overlay"] = [str(root / p) for p in [*raw["seed_overlay"], "data/alpha/fat.json"]]
+    raw["events"] = [{"at": "day+1 10:00", "kind": "inject", "data": {
+        "kind": "vendor_reply", "party_id": "V-VOLTA",
+        "body": "Hi Lee, SWGR-2A failed its FAT on the dielectric test, re-test on 2027-02-10. "
+                "Regards, Ana (Volta Switchgear, synthetic)"}}]
+    raw["rsvps"] = [{"party_id": "V-VOLTA", "at": "day+2 10:00", "response": "declined",
+                     "about": ["SWGR-2A"]}]
+    raw["checkpoints"], raw["end"] = [], "day+14"
+    path = tmp_path / "s.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    run_scenario(load_scenario(path), workdir=tmp_path / "w", planner=gw(), extractor=gw())
+    store = WorldStore(tmp_path / "w" / "world.db")
+    try:
+        (meeting,) = store.query("meeting")
+    finally:
+        store.close()
+    assert meeting["rsvps"]["V-VOLTA"] == "declined"
+    assert _escalation_reasons(tmp_path / "w").count(f"meeting_declined:{meeting['id']}:V-VOLTA") == 1
+
+
+def test_a_quote_already_filed_under_another_key_still_answers_its_item(tmp_path, monkeypatch):
+    """R99: the same message and kind under the pinned id, filed earlier under another key,
+    makes ``doc_file`` return that doc (carrying the OLD key). The engine must accept it
+    rather than look the doc up by its own key and stall the item silently."""
+    from keystone_agent.world.service import WorldService as WS
+
+    real = WS.doc_file
+
+    def filed_elsewhere_first(self, message_id, kind, package, idempotency_key, doc_id=None):
+        if kind == "quote" and not self.store.query("doc", idempotency_key="other-key"):
+            real(self, message_id, kind, package, "other-key", doc_id=doc_id)
+        return real(self, message_id, kind, package, idempotency_key, doc_id=doc_id)
+
+    monkeypatch.setattr(WS, "doc_file", filed_elsewhere_first)
+    result = run("C2-procure-rfq", tmp_path)
+    store = WorldStore(tmp_path / "world.db")
+    try:
+        quote_items = [i for i in store.query("item") if i["kind"] == "quote"]
+        assert quote_items and all(i["status"] == "confirmed" for i in quote_items), quote_items
+        keys = [d.get("idempotency_key") for d in store.query("doc") if d.get("source_message")]
+        assert keys.count("other-key") == 1 and len(keys) == 2  # one doc per vendor reply
+    finally:
+        store.close()
+    assert result.invariants.violations == []

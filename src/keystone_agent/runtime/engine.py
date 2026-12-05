@@ -1210,12 +1210,13 @@ class Engine:
         )
         if not self._submit(ctx, filing):
             return False
-        # read the doc by its key, not the effect record: a crash after the doc landed but
-        # before ``effect_recorded`` leaves a confirmed intent with no effect (R99)
-        filed = self.world.store.query("doc", idempotency_key=self._key(ctx.job_id, filing))
-        if not filed:  # not filed (a failure was escalated, or a tool outage retries next wake)
+        # read the pinned doc itself, not the effect record (a crash can leave a confirmed intent
+        # with none) and not by this key (a doc filed earlier under another key keeps that key;
+        # doc_file returns it for the same message and kind) (R99)
+        filed = self.world.store.get("doc", a["value"])
+        if filed is None or filed["source_message"] != mid:  # not filed: failure escalated, or retry
             return False
-        applied_doc[item["id"]] = filed[0]["id"]
+        applied_doc[item["id"]] = filed["id"]
         return True
 
     def _apply_item_answers(self, ctx: _Wake, matched: list[str]) -> None:
@@ -1955,6 +1956,7 @@ class Engine:
         self._observe_inbound(ctx)
         self._apply_facts(ctx)
         self._cascade_fat(ctx)
+        self._observe_meetings(ctx)  # R99: the FAT cascade may have booked a witness meeting
         self._chase_reopened(ctx)
         self._apply_item_answers(ctx, self._procure_items(job))
         try:
