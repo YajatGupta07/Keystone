@@ -158,8 +158,13 @@ class Outbox:
                 continue
             effect = self.world.effects_lookup(key)  # faultable: an outage stops the wake
             result = effect.result if effect is not None else self._world_done(record.action, key)
-            if result is None:
-                result = self._finish_adapter_only(record.action, key)
+            if result is None and not (record.tier == Tier.EXTERNAL and record.approval_id is None):
+                # (an unapproved Tier-2 intent cannot have been delivered: no lookup)
+                try:
+                    result = self._finish_adapter_only(record.action, key)
+                except ConnectorAuthError as exc:  # never silent: the engine escalates it
+                    self._note_auth(job_id, key, exc.channel, sim_time)
+                    continue
             if result is None:
                 continue
             if record.status != "executed":
@@ -292,21 +297,40 @@ class Outbox:
 
     def _finish_adapter_only(self, action: Action, key: str) -> dict | None:
         """Spec 6.3: a routed write the real service already holds but the world does not
-        (crash after delivery). Recorded here, before any gate re-check could strand it: the
-        write is lookup-first, so it cannot resend. Any adapter or world error leaves the
-        intent untouched for the next wake."""
+        (crash after delivery). Recorded here, before any gate re-check could strand it. The
+        external id found is handed to the write, so it cannot look up again and resend. An
+        outage or world error leaves the intent untouched for the next wake;
+        ConnectorAuthError propagates to the caller."""
         try:
-            if not self._delivered_externally(action, key):
+            found = self._external_lookup(action, key)
+            if found is None:
                 return None
+            self.world.adopt_external(key, found)
             return self._call_world(action, key)
-        except (ToolUnavailable, ConnectorAuthError, UnknownParty, KeyError, ValueError):
+        except (ToolUnavailable, UnknownParty, KeyError, ValueError):
             return None
 
+    def _note_auth(self, job_id: str, key: str, channel: str | None, sim_time: datetime) -> None:
+        """Record a reconcile-time auth failure once per run of failures, so the engine's
+        retry path escalates ``connector_auth:<channel>`` even if the gate now refuses."""
+        last = [e for e in self.ledger.events(job_id)
+                if e.kind is EventKind.effect_failed and e.payload["key"] == key]
+        if last and last[-1].payload.get("error") == "connector_auth":
+            return
+        self._fail(job_id, key, "connector_auth", sim_time, channel=channel)
+
     def _delivered_externally(self, action: Action, key: str) -> bool:
-        """Mapped path of ``_world_done`` (spec 6.3): the real service already holds the key
-        though the world has no record yet. Lookup only, never delivers. An outage or auth
-        error here means 'not known to be delivered', so the stale check runs as before and
-        the write itself raises it properly."""
+        """Does the real service already hold the key? Remembers the found id for the write."""
+        found = self._external_lookup(action, key)
+        if found is not None:
+            self.world.adopt_external(key, found)
+        return found is not None
+
+    def _external_lookup(self, action: Action, key: str) -> dict | None:
+        """Mapped path of ``_world_done`` (spec 6.3): ``{channel, id}`` if the real service
+        already holds the key though the world has no record yet. Lookup only, never delivers.
+        A failing lookup raises (ToolUnavailable / ConnectorAuthError): 'unknown' is never read
+        as 'not delivered', so the caller fails the attempt and retries next wake."""
         a = action.args
         try:
             if action.type in ("send_email", "issue_po"):
@@ -329,10 +353,10 @@ class Outbox:
                 )
                 kind = "meeting"
             else:
-                return False
-            return spec is not None and self.world.delivered_externally(kind, *spec, key)
+                return None
+            return None if spec is None else self.world.delivered_externally(kind, *spec, key)
         except KeyError:  # an action missing a field has nothing routed to look up
-            return False
+            return None
 
     def _call_world(self, action: Action, key: str) -> dict:
         if action.type == "send_email":

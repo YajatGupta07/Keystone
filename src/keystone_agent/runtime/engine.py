@@ -4721,12 +4721,25 @@ class Engine:
         witness meeting) is not re-derived by anyone, so it is retried here.
         """
         last_error: dict[str, str] = {}
+        last_channel: dict[str, str | None] = {}
         for ev in self.ledger.events(ctx.job_id):
             if ev.kind is EventKind.effect_failed:
                 last_error[ev.payload["key"]] = ev.payload["error"]
+                last_channel[ev.payload["key"]] = ev.payload.get("channel")
         for record in self.state(ctx.job_id).intents.values():
             if self._rederived(record):
                 continue
+            if record.status == "failed" and last_error.get(record.key) == "connector_auth":
+                # also when the gate now refuses the resubmit (a reconcile-time auth failure)
+                self._escalate(
+                    ctx,
+                    self._auth_escalation(
+                        record.action,
+                        Outcome(status="failed", key=record.key, error="connector_auth",
+                                channel=last_channel.get(record.key)),
+                    ),
+                    score=deterministic("effect_failed"),
+                )
             if (
                 record.status == "failed"
                 and last_error.get(record.key) in RETRYABLE_ERRORS

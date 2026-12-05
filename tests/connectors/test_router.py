@@ -410,3 +410,86 @@ def test_team_post_to_email_only_party_goes_on_gmail(tmp_path):
     assert not rig.adapters["slack"].delivered
     assert rig.world.mail_read(res.message_id).channel == "team"
     assert rig.world.store.effect("tp1") is not None
+
+
+# ---- review round 2 --------------------------------------------------------------
+
+
+def test_reconcile_skips_intents_that_cannot_have_been_delivered(tmp_path):
+    rig = Rig(tmp_path, crash_at="after_intent:send_email")
+    a = email()
+    with pytest.raises(SimulatedCrash):
+        rig.run(a)  # Tier-2 intent recorded, never approved
+    rig.restart()
+    for _ in range(3):
+        rig.outbox.reconcile(JOB, T0)
+    assert rig.adapters["gmail"].lookups == 0
+    b = email(step="s2")  # awaiting approval
+    rig.outbox.submit(JOB, b, Gate().check(b, JobState(job_id=JOB), rig.world), T0)
+    for _ in range(3):
+        rig.outbox.reconcile(JOB, T0)
+    assert rig.adapters["gmail"].lookups == 0
+
+
+def test_found_external_id_is_reused_never_looked_up_twice(tmp_path):
+    rig = Rig(tmp_path, crash_at="after_deliver:send_email")
+    a = email()
+    with pytest.raises(SimulatedCrash):
+        rig.run(a)
+    rig.restart()
+    gmail = rig.adapters["gmail"]
+    real_lookup, calls = gmail.lookup, []
+
+    def once_then_miss(kind, payload, key):  # an eventually consistent API
+        calls.append(key)
+        return real_lookup(kind, payload, key) if len(calls) == 1 else None
+
+    gmail.lookup = once_then_miss
+    (key,) = fold(rig.ledger.events(JOB)).intents
+    assert rig.outbox.reconcile(JOB, T0) == [key]
+    assert len(gmail.delivered) == 1 and len(messages(rig)) == 1 and len(calls) == 1
+    (event,) = [e for e in rig.store.events() if e.kind == "message_delivered"]
+    assert event.payload["external"]["id"] == gmail.delivered[0]["id"]
+
+
+def _engine(rig):
+    plan = {"steps": [{"id": "chase", "description": "Chase", "status": "doing"},
+                      {"id": "wait", "description": "Wait", "status": "todo"},
+                      {"id": "report", "description": "Report", "status": "todo"}]}
+    decision = {"actions": [{
+        "type": "send_email", "step_id": "c1", "target": {"party_id": "V-VOLTA"},
+        "args": {"subject": "S", "body": "B", "about": ["S-262300-01"]},
+        "evidence": [{"kind": "record", "id": "S-262300-01"}],
+        "confidence": 0.9, "rationale": "late"}], "waits": []}
+    plan_prompt = load_prompt("plan")
+
+    def responder(messages):
+        return json.dumps(plan if messages[0]["content"] == plan_prompt else decision)
+
+    gw = Gateway(FakeProvider(responder), "live", None, {})
+    ex = Gateway(FakeProvider(lambda m: "{}"), "live", None, {})
+    return Engine(rig.ledger, rig.world, gw, ex, rig.clock, rig.outbox, Gate(), T0.date())
+
+
+def test_reconcile_auth_failure_escalates_once_even_if_gate_refuses(tmp_path):
+    rig = Rig(tmp_path, crash_at="after_deliver:send_email")
+    engine = _engine(rig)
+    job = engine.start_job("Chase the late submittal")
+    (aid,) = engine.wake(job, "start").awaiting
+    with pytest.raises(SimulatedCrash):
+        engine.approve(aid)
+    rig.restart()
+    rig.store.append(  # the gate would now refuse the chase
+        "entity_patch",
+        {"entity": "submittal", "id": "S-262300-01", "patch": {"ball_in_court": "ARCH"}}, T0,
+    )
+    gmail = rig.adapters["gmail"]
+    gmail.fail_lookup = ConnectorAuthError("401")
+    engine = _engine(rig)
+    for _ in range(2):
+        engine.wake(job, "restart")
+    escs = [e for e in engine.state(job).escalations if e.reason == "connector_auth:gmail"]
+    assert len(escs) == 1 and messages(rig) == [] and len(gmail.delivered) == 1
+    gmail.fail_lookup = None
+    engine.wake(job, "restart")
+    assert len(messages(rig)) == 1 and len(gmail.delivered) == 1

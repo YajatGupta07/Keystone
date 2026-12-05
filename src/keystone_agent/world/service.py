@@ -85,6 +85,7 @@ class WorldService:
         self._on_meeting = on_meeting
         self._router = router
         self._crash_hook = crash_hook
+        self._known: dict[str, dict] = {}
 
     @property
     def store(self) -> WorldStore:
@@ -505,16 +506,29 @@ class WorldService:
         for p in party_ids:
             if self._store.get("party", p) is None:
                 raise UnknownParty(p)
+        known = self._known.pop(key, None)
+        if known is not None:
+            self._crash("after_deliver", action_type)
+            return known
         ext_id = self._router.deliver_once(ADAPTER_KIND[channel], channel, payload, key)
         self._crash("after_deliver", action_type)
         return {"channel": channel, "id": ext_id}
 
-    def delivered_externally(self, kind: str, party_ids: list[str], payload: dict, key: str) -> bool:
-        """Has the real service already got ``key``? False when the write is not mapped."""
+    def delivered_externally(
+        self, kind: str, party_ids: list[str], payload: dict, key: str
+    ) -> dict | None:
+        """``{channel, id}`` if the real service already has ``key``, else None (also None when
+        the write is not mapped). Lookup only."""
         channel = self._route(kind, party_ids)
         if channel is None:
-            return False
-        return self._router.lookup_once(ADAPTER_KIND[channel], channel, payload, key) is not None
+            return None
+        found = self._router.lookup_once(ADAPTER_KIND[channel], channel, payload, key)
+        return None if found is None else {"channel": channel, "id": found}
+
+    def adopt_external(self, key: str, external: dict) -> None:
+        """The next write with ``key`` records this already-found delivery: no second lookup
+        (an eventually consistent API could miss it and resend)."""
+        self._known[key] = external
 
     def external_payload(self, kind: str, **a) -> tuple[list[str], dict] | None:
         """(party ids, adapter payload) for a mapped ``kind`` write, else None (outbox helper)."""
