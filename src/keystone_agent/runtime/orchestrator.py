@@ -14,8 +14,8 @@ wake, and a field set twice in one cascade stops it (no ping-pong between two en
 The FAT chain (O2): ``fat_apply`` -> ``slip_impact`` + ``ship_release_check`` ->
 ``delivery_reconfirm`` + ``pm_alert``; ``schedule_apply`` writes the slip, ``retest_meeting``
 books the witness, ``pm_alert`` also posts to the PM's team channel. The entries act through
-the engine (``ctx.engine``, ``ctx.wake``): every write is an engine apply through the gate, every email a chase through
-``_submit``, so nothing here bypasses the gate, the outbox or the policy rules.
+the engine (``ctx.engine``, ``ctx.wake``): every write is an engine apply through the gate,
+every email a chase through ``_submit``, so nothing here bypasses the gate, the outbox or the policy rules.
 """
 
 from __future__ import annotations
@@ -257,7 +257,8 @@ def _slip_impact_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
 
 def _pm_id(ctx: CascadeCtx) -> str:
     """The project manager: the first party (by id) with role owner."""
-    owners = sorted(p["id"] for p in ctx.engine.world.store.query("party") if p.get("role") == "owner")
+    parties = ctx.engine.world.store.query("party")
+    owners = sorted(p["id"] for p in parties if p.get("role") == "owner")
     if not owners:
         raise ValueError("no party with role owner on file")
     return owners[0]
@@ -270,10 +271,7 @@ def _schedule_apply(ctx: CascadeCtx) -> dict[str, Any]:
     if act is None:
         raise ValueError(f"no FAT activity for {eq}")
     baseline = act.baseline_duration_days or act.duration_days
-    target = baseline + slip  # absolute: baseline plus the total slip, never added to a slipped value
-    if target == act.duration_days:
-        ctx.detail = f"FAT-{eq} already {target} days"
-        return {}
+    target = baseline + slip  # absolute: baseline + total slip, never added to a slipped value
     action = Action(
         type="update_schedule",
         step_id=f"apply-schedule-FAT-{eq}-{ctx.cascade_id}",
@@ -289,17 +287,17 @@ def _schedule_apply(ctx: CascadeCtx) -> dict[str, Any]:
         confidence=1.0,
         rationale="a verified re-test date moves the factory test: write the schedule",
     )
-    eng._submit(ctx.wake, action)
-    if eng._tool_down(ctx.wake.job_id, action):
-        raise ToolUnavailable
+    if target != act.duration_days:  # else already written (a resume, or a repeated date)
+        eng._submit(ctx.wake, action)
+        if eng._tool_down(ctx.wake.job_id, action):
+            raise ToolUnavailable
+    # the output is the same either way, so a resume derives the same call as a clean run
     ctx.shared["schedule"] = (f"FAT-{eq}", target)
     ctx.detail = f"FAT-{eq} set to {target} days (baseline {baseline} + slip {slip})"
     return {"schedule": f"FAT-{eq}={target}"}
 
 
 def _schedule_apply_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
-    if not out:
-        return True, "ok"
     act_id, target = ctx.shared["schedule"]
     held = next((a for a in ctx.engine.world.schedule_get() if a.id == act_id), None)
     ok = held is not None and held.duration_days == target
@@ -331,7 +329,7 @@ def _retest_meeting(ctx: CascadeCtx) -> dict[str, Any]:
         return {}
     eq, fat_date = r["equipment_id"], ctx.values["fat_date"]
     start = datetime.combine(date.fromisoformat(fat_date), time(9, 0))
-    if start < eng.world.clock_now():  # the gate would refuse it as past_meeting
+    if start < ctx.wake.now:  # the gate would refuse it as past_meeting
         ctx.detail = f"re-test {fat_date} is already past: no meeting booked"
         return {"meeting": f"skipped:past:{fat_date}"}
     vendor = eng.world.mail_read(r["message_id"]).from_party
@@ -352,7 +350,7 @@ def _retest_meeting(ctx: CascadeCtx) -> dict[str, Any]:
     if eng._tool_down(ctx.wake.job_id, action):
         raise ToolUnavailable
     ctx.detail = f"re-test witness meeting on {fat_date} with {vendor}"
-    return {"meeting": f"{action.step_id}"}
+    return {"meeting": action.step_id}
 
 
 def _retest_meeting_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
@@ -398,6 +396,7 @@ def _pm_alert(ctx: CascadeCtx) -> dict[str, Any]:
     if ctx.values.get("ship_release") != "block":
         return {}
     r, slip, eng = ctx.values["fat_report"], ctx.shared["slip"], ctx.engine
+    pm = _pm_id(ctx)  # before the escalation: a missing owner must not leave half a step
     block = next(v for v in ctx.shared["policy"] if v.verdict == "block")
     refs = [
         EvidenceRef(kind="message", id=r["message_id"], quote=r["quote"]),
@@ -425,7 +424,7 @@ def _pm_alert(ctx: CascadeCtx) -> dict[str, Any]:
     post = Action(
         type="post_team_update",
         step_id=f"apply-alert-{ctx.cascade_id}",
-        target={"party_id": _pm_id(ctx)},
+        target={"party_id": pm},
         args={"text": question, "about": [r["equipment_id"]]},
         evidence=refs,
         confidence=1.0,
@@ -498,7 +497,7 @@ REGISTRY: list[Entry] = [
            {"ship_release"}, {"delivery"}, _delivery_reconfirm, _delivery_ok,
            "Reopen the carrier's delivery item when shipping is blocked.",
            _ShipIn, _DeliveryOut, 1),
-    _entry("retest_meeting", "a failed test's re-test date books a witness meeting with the vendor and PM",
+    _entry("retest_meeting", "a failed test's re-test date books a witness meeting (vendor, PM)",
            {"fat_date"}, {"meeting"}, _retest_meeting, _retest_meeting_ok,
            "Invite the vendor and the PM to witness the re-test (external, so Tier 2).",
            _FatDateIn, _MeetingOut, 2),

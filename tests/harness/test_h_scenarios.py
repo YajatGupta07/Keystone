@@ -19,6 +19,11 @@ CRASHES = [
     "after_execute:update_record#1",
     "after_execute:update_record#2",
     "after_intent:update_record#3",
+    "after_execute:update_schedule#1",
+    "after_intent:post_team_update#1",
+    "after_execute:post_team_update#1",
+    "after_intent:schedule_meeting#1",
+    "after_execute:schedule_meeting#1",
 ]
 
 

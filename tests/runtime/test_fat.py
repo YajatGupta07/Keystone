@@ -188,15 +188,25 @@ def test_schedule_apply_writes_absolute_duration(tmp_path):
     assert intent["tier"] == 1
 
 
-def test_schedule_apply_noop_when_unchanged(tmp_path):
-    """The same failure again is no news (repeat), so no second update and no second alert."""
-    def edit(sc):
-        again = sc.events[0].model_copy(deep=True)
-        again.at = "day+4 10:00"
-        sc.events.insert(1, again)
+def test_schedule_apply_noop_when_unchanged():
+    """No end-to-end path reaches schedule_apply with the target already written (a repeated
+    report is "no news", and the job is done after a pass), so call the entry directly."""
+    from types import SimpleNamespace
 
-    _, evs = run_with(tmp_path, edit)
-    assert len(_intents(evs, "update_schedule")) == 1
+    from keystone_agent.runtime.orchestrator import CascadeCtx, _schedule_apply
+    from keystone_agent.world.models import Activity
+
+    act = Activity(id="FAT-SWGR-2A", name="FAT", duration_days=24, predecessors=[],
+                   baseline_duration_days=10)
+    submitted = []
+    eng = SimpleNamespace(world=SimpleNamespace(schedule_get=lambda: [act]),
+                          _submit=lambda *a: submitted.append(a))
+    ctx = CascadeCtx("CAS-1", 1, {"fat_report": {"equipment_id": "SWGR-2A", "message_id": "M-1", "quote": "q"},
+                      "slip_days": 14},
+                     lambda c: 0, engine=eng)
+    ctx.shared["slip"] = {"id": "cascade:CAS-1:slip_impact"}
+    out = _schedule_apply(ctx)
+    assert out == {"schedule": "FAT-SWGR-2A=24"} and submitted == []  # 10 + 14 is already 24
 
 
 def test_second_retest_date_one_new_update(tmp_path):
