@@ -27,7 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import IntEnum
 
 from pydantic import BaseModel
@@ -171,19 +171,21 @@ def no_items(action: Action, world: WorldService | WorldStore) -> bool:
 
 
 def _meeting_reason(action: Action, world: WorldService) -> str | None:
-    for attendee in action.args.get("attendees") or []:
+    attendees = action.args.get("attendees") or []
+    if not attendees:
+        return "no_attendees"
+    for attendee in attendees:
         if not isinstance(attendee, str) or world.store.get("party", attendee) is None:
             return "unknown_party"
     try:
-        start = datetime.fromisoformat(str(action.args.get("start")))
-        end = datetime.fromisoformat(str(action.args.get("end")))
+        start, end = (datetime.fromisoformat(str(action.args.get(k))) for k in ("start", "end"))
+        # the sim clock is naive: aware times are converted to naive UTC (as decisions.py does)
+        start, end = (x.astimezone(UTC).replace(tzinfo=None) if x.tzinfo else x for x in (start, end))
         if start >= end:
             return "bad_meeting_time"
         if start < world.clock_now():
             return "past_meeting"
     except ValueError:
-        return "bad_meeting_time"
-    except TypeError:  # a timezone-aware time cannot be compared with the naive virtual clock
         return "bad_meeting_time"
     return None
 
@@ -191,7 +193,8 @@ def _meeting_reason(action: Action, world: WorldService) -> str | None:
 def _filing_reason(action: Action, world: WorldService) -> str | None:
     message_id = action.target.get("message_id")
     message = world.store.get("message", message_id) if isinstance(message_id, str) else None
-    if message is None or message.get("from_party") == AGENT_ID:
+    if (message is None or message.get("to_party") != AGENT_ID
+            or message.get("from_party") == AGENT_ID):
         return "not_inbound"
     kind = action.args.get("kind")
     if kind != "quote" and kind not in AGENT_DOC_KINDS:

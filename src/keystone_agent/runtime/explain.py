@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from keystone_agent.runtime.claims import EvidenceResolver, cited_content_sha256
 from keystone_agent.runtime.decisions import Action, Escalation, EvidenceRef
-from keystone_agent.runtime.gate import idempotency_key
+from keystone_agent.runtime.gate import ENGINE_STEPS, idempotency_key
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.policy import PolicyRecord, RuleVerdict
 from keystone_agent.runtime.state import (
@@ -55,7 +55,6 @@ __all__ = [
 ]
 
 TEXT_LIMIT = 300  # characters of resolved evidence text shown per ref
-ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-")  # engine.py's list
 _HEX = re.compile(r"[0-9a-f]+")
 _REKEYED = re.compile(r"^(?P<base>.+)~r\d+$")
 _LIFECYCLE_KINDS = frozenset(

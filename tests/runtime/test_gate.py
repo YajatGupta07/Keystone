@@ -317,6 +317,25 @@ def test_meeting_end_before_start_blocked(world):
     assert Gate().check(mtg(start="soon"), STATE, world).reason == "bad_meeting_time"
 
 
+def test_meeting_missing_or_empty_time_and_attendees_blocked(world):
+    no_start = act("schedule_meeting", args={"attendees": ["P-PM"], "end": "2027-01-12T11:00:00"})
+    assert Gate().check(no_start, STATE, world).reason == "bad_meeting_time"
+    same = mtg(start="2027-01-12T10:00:00", end="2027-01-12T10:00:00")
+    assert Gate().check(same, STATE, world).reason == "bad_meeting_time"
+    assert Gate().check(mtg([]), STATE, world).reason == "no_attendees"
+
+
+def test_meeting_aware_times_are_normalised_to_utc(world):
+    ok = [("2027-01-12T10:00:00Z", "2027-01-12T11:00:00Z"),
+          ("2027-01-12T15:30:00+05:30", "2027-01-12T16:30:00+05:30"),
+          ("2027-01-12T10:00:00Z", "2027-01-12T11:00:00")]  # one aware, one naive
+    for start, end in ok:
+        assert Gate().check(mtg(start=start, end=end), STATE, world).allowed
+    # 09:00 clock; 13:00+05:30 is 07:30 UTC, before it
+    past = mtg(start="2027-01-11T13:00:00+05:30", end="2027-01-11T14:00:00+05:30")
+    assert Gate().check(past, STATE, world).reason == "past_meeting"
+
+
 def test_meeting_in_past_blocked(world):
     r = Gate().check(mtg(start="2027-01-11T08:00:00", end="2027-01-11T08:30:00"), STATE, world)
     assert r.reason == "past_meeting"
@@ -331,6 +350,8 @@ def test_file_document_outbound_message_blocked(world):
     add_message(world, "M-IN", "V-VOLTA", "KEYSTONE")
     add_message(world, "M-OUT", "KEYSTONE", "V-VOLTA")
     assert Gate().check(filing("M-OUT"), STATE, world).reason == "not_inbound"
+    add_message(world, "M-OTHER", "V-VOLTA", "P-PM")
+    assert Gate().check(filing("M-OTHER"), STATE, world).reason == "not_inbound"
     assert Gate().check(filing("M-NONE"), STATE, world).reason == "not_inbound"
     assert Gate().check(filing(), STATE, world).allowed
 

@@ -822,6 +822,7 @@ REASONS = {
     "gate:engine_only_action": "gate_block",
     "gate:not_internal": "gate_block",
     "gate:bad_meeting_time": "gate_block",
+    "gate:no_attendees": "gate_block",
     "gate:past_meeting": "gate_block",
     "gate:not_inbound": "gate_block",
     "gate:engine_only_kind": "gate_block",
