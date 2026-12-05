@@ -26,7 +26,7 @@ that would move an intent backwards (an existing intent is never re-recorded).
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel
@@ -120,7 +120,12 @@ class Outbox:
             self.crash_hook(f"after_intent:{action.type}")
 
         status = existing.status if existing is not None else "recorded"
-        if tier == Tier.EXTERNAL and status in ("recorded",):
+        # never approved: a fresh Tier 2 intent, or a Tier-1 intent that failed and was since
+        # raised to Tier 2 (rule 6: nothing external runs unapproved)
+        unapproved = status == "recorded" or (
+            status == "failed" and existing is not None and existing.approval_id is None
+        )
+        if tier == Tier.EXTERNAL and unapproved:
             approval_id = "AP-" + key[:10]
             if fresh is None:  # raised from Tier 1 on resume: bind the approval to the world now
                 fresh = snapshot(action, self.world.store)
@@ -236,6 +241,8 @@ class Outbox:
             and tier == Tier.EXTERNAL
             # the world has done the key: it was sent before a crash; confirm, never void
             and self._world_done(action, key) is None
+            # a message carrying the key is out (half-done issue_po): resume, never void
+            and not self.world.store.query("message", idempotency_key=key)
         ):
             reasons = stale_reasons(fresh, action, self.world.store)
             if reasons:
@@ -290,7 +297,6 @@ class Outbox:
             po = self.world.po_issue(
                 action.target["party_id"], action.target["package"], action.args["subject"],
                 action.args["body"], _about(action), key,
-                date.fromisoformat(str(action.args["issued"])),
             )
             return po.model_dump(mode="json")
         if action.type == "update_schedule":

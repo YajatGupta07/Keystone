@@ -15,7 +15,7 @@ from __future__ import annotations
 import copy
 import re
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import datetime
 
 from pydantic import BaseModel
 
@@ -187,7 +187,6 @@ class WorldService:
         body: str,
         about: list[str],
         idempotency_key: str,
-        issued: date,
     ) -> PoResult:
         """The PO email to the vendor and the PO record, as one idempotent effect. Two data
         events (message, then PO) precede ``effect_recorded``; a crash after either is resumed
@@ -206,7 +205,8 @@ class WorldService:
             nums = (re.fullmatch(r"PO-(\d+)", p["id"]) for p in self._store.query("po"))
             n = max((int(m[1]) for m in nums if m), default=0) + 1
             po = Po(
-                id=f"PO-{n}", vendor_id=party_id, equipment_id=package, issued=issued,
+                id=f"PO-{n}", vendor_id=party_id, equipment_id=package,
+                issued=self._clock.now().date(),
                 idempotency_key=idempotency_key,
             ).model_dump(mode="json")
             self._store.append(
@@ -237,8 +237,12 @@ class WorldService:
         if existing:  # crashed after the meeting landed, before effect_recorded
             self._record_effect(idempotency_key, "meeting_create", {"meeting_id": existing[0]["id"]})
             return MeetingResult(meeting_id=existing[0]["id"], duplicate=True)
+        n = len(self._store.query("meeting")) + 1
+        while self._store.get("meeting", f"MTG-{n:04d}") is not None:
+            n += 1
+        meeting_id = f"MTG-{n:04d}"
         meeting = Meeting(
-            id=f"MTG-{len(self._store.query('meeting')) + 1:04d}",
+            id=meeting_id,
             title=title, start=start, end=end, attendees=list(attendees), about=list(about),
             agenda=agenda, rsvps={a: "needsAction" for a in attendees},
             idempotency_key=idempotency_key,

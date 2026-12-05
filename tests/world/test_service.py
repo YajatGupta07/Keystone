@@ -214,7 +214,7 @@ def test_party_remit_status_defaults_active_and_engine_can_freeze(svc):
 def _po(svc, key="po1", **kw):
     args = {
         "party_id": "V-VOLTA", "package": "SWGR-2A", "subject": "PO", "body": "Order.",
-        "about": ["SWGR-2A"], "idempotency_key": key, "issued": T0.date(),
+        "about": ["SWGR-2A"], "idempotency_key": key,
     }
     return svc.po_issue(**{**args, **kw})
 
