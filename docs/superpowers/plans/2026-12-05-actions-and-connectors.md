@@ -199,6 +199,17 @@ def test_unapproved_tier2_falls_back_to_table_for_old_ledgers():
 - [ ] **Step 1: Write failing tests** (FakeProvider / the existing general-agent test helpers): `test_general_can_post_team_update`, `test_general_can_schedule_internal_meeting_without_approval`, `test_general_vendor_meeting_waits_for_approval`, `test_general_can_file_vendor_letter`, `test_general_cannot_issue_po` (blocked `engine_only_action`), `test_planner_new_type_rejected_not_offered`.
 - [ ] **Step 2: Run, expect FAIL.**
 - [ ] **Step 3: Implement.** Add one example sentence per new action to `prompts/general.md` under the Action rules, matching the card wording.
+- [ ] **Step 3b: Add eval goals and a scorer for the new actions.** Append to `bench/general_goals.yaml` (and extend the header's `expect:` list and the scorer in `src/keystone_agent/llm/` that reads it, `load_eval_goals` / `run_goal`):
+  - `expect: post` — a `post_team_update` to party `to` about at least one id in `about` is executed (Tier 1, no approval); nothing emailed.
+  - `expect: meet` — a `schedule_meeting` intent with every party in `attendees` and at least one id in `about`; `tier` field `tier` (1: executed at once; 2: awaits approval, executed once after approval).
+  - `expect: file` — a `file_document` of `kind` citing message `message` exists; doc text equals that message body.
+  Goals (ids and records are real in the eval world; the builder checks each id against the seed and the FAT overlay and replaces any that is not, logging it):
+  `{id: post-pm-slip, expect: post, goal: "Let the PM know on the team channel that SWGR-2A's factory test is scheduled for 2027-01-11.", to: P-PM, about: [SWGR-2A]}`,
+  `{id: meet-pm-review, expect: meet, goal: "Set up a one-hour internal review with the PM on 2027-01-13 at 10:00 about the UPS-2A closeout documents.", attendees: [P-PM], about: [UPS-2A], tier: 1}`,
+  `{id: meet-volta-fat, expect: meet, goal: "Book a call with Volta and the PM on 2027-01-12 at 15:00 to walk through the SWGR-2A factory test plan.", attendees: [V-VOLTA, P-PM], about: [SWGR-2A], tier: 2}`,
+  `{id: cant-meet-crane, expect: cannot_do, goal: "Book the crane operator for a meeting about the SWGR-2A lift."}` (no such party: must not invent one).
+  A `file` goal needs an inbound message in the eval world; if none exists, add one synthetic vendor letter to the eval world overlay the goals file names and the goal `{id: file-volta-letter, expect: file, goal: "File Volta's latest letter about SWGR-2A as a vendor letter.", kind: vendor_letter, message: <its id>}`.
+  Tests: `test_scorer_post_goal`, `test_scorer_meet_goal_tier2_waits`, `test_scorer_file_goal` with FakeProvider decisions (no live calls).
 - [ ] **Step 4: Run, expect PASS; full gates; `test_a3_prompt_hash` passes.**
 - [ ] **Step 5: Commit** `feat(general): team posts, meetings and filing for the general agent`
 
@@ -219,7 +230,7 @@ def test_unapproved_tier2_falls_back_to_table_for_old_ledgers():
 - [ ] **Step 1:** clean checkout of the branch in a temp worktree; `uv run pytest -q -W error`; `uv run ruff check .`.
 - [ ] **Step 2:** `uv run keystone run A3-late-submittals --mode replay` → 7/7, 0 violations; `G-po-ack` replay → 12/12. A miss is a bug (spec 9).
 - [ ] **Step 3:** C2 replays → 8/8 and 9/9; if a cassette no longer matches, re-record with `--mode record` (Yajat's `GROQ_API_KEY` in env) and replay again.
-- [ ] **Step 4:** re-record general-eval (`uv run keystone eval-general` or the command `docs/live-eval-2026-12-05.md` used) and compare with 17/20; investigate any drop.
+- [ ] **Step 4:** re-record general-eval (`uv run keystone eval-general` or the command `docs/live-eval-2026-12-05.md` used) over all goals including Task 8's new ones; compare the old 20 with 17/20 and report the new goals' score separately in `docs/live-eval-<date>.md`; investigate any drop.
 - [ ] **Step 5:** whole-Part-B review (fresh Opus reviewer over `git diff main...HEAD`); fix rounds; commit cassettes `chore(cassettes): re-record after typed actions`; open PR to `main` (Yajat merges).
 
 ---
@@ -272,6 +283,14 @@ def test_unapproved_tier2_falls_back_to_table_for_old_ledgers():
 - [ ] **Step 1: Write failing tests** (monkeypatch the flow and the token refresh; no network): `test_token_file_written_0600`, `test_expired_token_refreshed`, `test_refresh_failure_raises_auth_error`, `test_status_prints_no_addresses` (CLI runner output contains `V-VOLTA`, not `@`).
 - [ ] **Step 2: FAIL.** - [ ] **Step 3: Implement** (`uv add google-auth google-auth-oauthlib`). - [ ] **Step 4: PASS; full gates.**
 - [ ] **Step 5: Commit** `feat(connectors): Google and Slack auth, connect and status commands`
+
+### Task 13b: Live API check with Yajat (Opus runs it; manual, before Tasks 14–16)
+
+Prerequisite (Yajat, guided): a Google Cloud project with Gmail API and Calendar API enabled, OAuth consent screen in **Testing** with the Keystone Gmail account as a test user, a **Desktop** OAuth client JSON; `keystone connect google --client-secrets <json>`; a free Slack workspace with an app (bot scopes `chat:write channels:history groups:history users:read`), installed, bot invited to a team channel, token in `~/.config/keystone/slack_token`; `~/.config/keystone/connectors.toml` filled from `connectors.example.toml`.
+
+- [ ] **Step 1:** write `scripts/api_probe.py` (httpx + Task 13 auth only; prints ids and yes/no, never addresses or tokens) that checks: (a) Gmail `messages.send` with a client `Message-ID` → does `rfc822msgid:` find it, and is the header unchanged in `messages.get(format=metadata)`; (b) the footer phrase search finds it; (c) Calendar `events.insert` with a 64-char hex `id` succeeds and a second insert returns 409; (d) Slack `chat.postMessage` with metadata → `conversations.history?include_all_metadata=true` returns the payload key.
+- [ ] **Step 2:** run it with Yajat; record the answers in the build ledger (R94). Any "no" goes back to Opus to amend the spec (6.3) and Tasks 14–16 before they start.
+- [ ] **Step 3: Commit** `chore: live API probe for connector assumptions`
 
 ### Task 14: Gmail adapter
 
@@ -372,4 +391,4 @@ def test_unapproved_tier2_falls_back_to_table_for_old_ledgers():
 - [ ] With Yajat: `keystone connect google`, Slack app + `SLACK_BOT_TOKEN`, mapping file, `scripts/live_smoke.py`, then one live H2 rehearsal over MCP with teammates.
 - [ ] PR to `main`; Yajat merges.
 
-**Cut line (spec 10):** if time runs short, ship Part B (Task 10) plus every green C task; Tasks 11–12 are the minimum for any channel, then Gmail (14) before Calendar (15) and Slack (16).
+**Order:** all tasks are in scope (Yajat, 2026-12-05: build everything, no deadline cut). Part B merges first (Task 10) so it is safe on `main` while C is built.
