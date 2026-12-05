@@ -72,6 +72,8 @@ def test_cli_help_lists_commands_and_options():
     run_help = runner.invoke(app, ["run", "--help"]).output
     for opt in ("--mode", "--crash-at", "--workdir", "--config"):
         assert opt in run_help
+    assert "--client-secrets" in runner.invoke(app, ["connect", "google", "--help"]).output
+    assert "status" in runner.invoke(app, ["connectors", "--help"]).output
     bench_help = runner.invoke(app, ["bench-models", "--help"]).output
     for opt in ("--models", "--base-url", "--cases"):
         assert opt in bench_help

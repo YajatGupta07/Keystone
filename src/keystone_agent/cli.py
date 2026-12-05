@@ -34,6 +34,7 @@ keystone server and read results from its trail and report.
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import sys
@@ -46,6 +47,8 @@ import typer
 from mcp.server import MCPServer
 
 from keystone_agent.config import PROFILE_ENV, PROFILES, Config, active_profile, load_config
+from keystone_agent.connectors import auth
+from keystone_agent.connectors.config import load_config as load_connector_config
 from keystone_agent.harness.runner import RunResult, run_scenario
 from keystone_agent.harness.scenario import Scenario
 from keystone_agent.harness.simulation import REPO_ROOT, CrashHook, Simulation
@@ -641,3 +644,49 @@ def eval_general(
     if rows and all(r.passed is None for r in rows):
         typer.echo("warning: no model answered; is the provider reachable?", err=True)
         raise typer.Exit(1)
+
+
+connect_app = typer.Typer(help="Connect Keystone to Google or Slack.", no_args_is_help=True)
+connectors_app = typer.Typer(help="Inspect the connector setup.", no_args_is_help=True)
+app.add_typer(connect_app, name="connect")
+app.add_typer(connectors_app, name="connectors")
+
+
+@connect_app.command("google")
+def connect_google(
+    client_secrets: Annotated[Path, typer.Option(help="OAuth client JSON from Google Cloud.")],
+) -> None:
+    """Run the browser OAuth flow and store the token (mode 0600)."""
+    auth.google_login(client_secrets)
+    typer.echo("google: connected")
+
+
+@connect_app.command("slack")
+def connect_slack() -> None:
+    """Read the Slack bot token from a hidden prompt and store it (mode 0600)."""
+    token = getpass.getpass("Slack bot token: ").strip()
+    if not token:
+        raise typer.BadParameter("empty token")
+    auth.slack_save(token)
+    typer.echo("slack: token stored")
+
+
+@connectors_app.command("status")
+def connectors_status() -> None:
+    """Show enabled channels, credential state and mapped party ids. Never prints secrets."""
+    try:
+        cfg = load_connector_config()
+    except ValueError as e:
+        typer.echo(f"connectors: bad config: {e}", err=True)
+        raise typer.Exit(2) from None
+    if cfg is None:
+        typer.echo("connectors: off (no ~/.config/keystone/connectors.toml)")
+        return
+    typer.echo(f"connectors: {', '.join(sorted(cfg.enabled)) or 'none enabled'}")
+    if cfg.enabled & {"gmail", "calendar"}:
+        typer.echo(f"google credential: {auth.google_status()}")
+    if "slack" in cfg.enabled:
+        typer.echo(f"slack credential: {'present' if auth.slack_token() else 'missing'}")
+    for pid, m in cfg.parties.items():
+        chans = [c for c, v in (("gmail", m.email), ("slack", m.slack_user)) if v]
+        typer.echo(f"  {pid}: {', '.join(chans)}")
