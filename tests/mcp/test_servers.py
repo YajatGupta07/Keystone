@@ -926,3 +926,17 @@ async def test_provider_outage_reports_retry_after_and_state(host, monkeypatch):
         assert adv["job_id"] == "J-0001" and adv["sim_time"] and adv["pending_timers"] >= 1
         final, _ = await run_to_done(c)  # the provider is back: the job completes
         assert final["done"] is True
+
+
+def test_approval_view_shows_the_po_subject_and_body(tmp_path):
+    h = Host(fake_config(tmp_path), tmp_path / "runs", mode="live", repo_root=REPO)
+    try:
+        h.load_scenario("C2-procure-switchgear")
+        h.start_job()
+        h.advance()
+        orders = [a for a in h.approvals() if a["type"] == "issue_po"]
+        assert len(orders) == 1
+        assert orders[0]["subject"] == "Purchase order for PKG-SWGR-480"
+        assert "PKG-SWGR-480" in orders[0]["body"] and orders[0]["about"] == ["PKG-SWGR-480"]
+    finally:
+        h.close()

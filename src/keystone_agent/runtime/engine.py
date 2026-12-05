@@ -1204,9 +1204,9 @@ class Engine:
         if not self._submit(ctx, filing):
             return False
         effect = self.world.store.effect(self._key(ctx.job_id, filing))
-        if effect is None:  # failed (escalated by _submit); nothing is stored or used
+        if effect is None:  # not filed (a failure was escalated, or a tool outage retries next wake)
             return False
-        applied_doc[item["id"]] = a["value"] = effect.result["doc_id"]
+        applied_doc[item["id"]] = effect.result["doc_id"]
         return True
 
     def _apply_item_answers(self, ctx: _Wake, matched: list[str]) -> None:
@@ -1298,7 +1298,7 @@ class Engine:
                         args={
                             "patch": {
                                 "status": "confirmed",
-                                "answer": a["value"],
+                                "answer": applied_doc.get(item["id"], a["value"]) if a.get("quote_reply") else a["value"],  # a filed quote: the effect's doc id
                                 "answer_quote": a["quote"],
                             }
                         },
@@ -2140,7 +2140,8 @@ class Engine:
         return rec, seq
 
     def _order(self, ctx: _Wake, cid: str, pkg_id: str, doc_id: str, rec_seq: int) -> None:
-        """Submit the Tier-2 PO email; once it is sent, write the PO and its ack item."""
+        """Submit the Tier-2 ``issue_po`` (the PO email and record, one effect); once it settles,
+        create the PO's ack item from the PO id in the effect result."""
         store, job = self.world.store, ctx.job_id
         pkg = store.get("package", pkg_id)
         spec = self._procure_spec(job, pkg_id)
@@ -2149,7 +2150,7 @@ class Engine:
         parse = parse_quote(doc)
         action = self._rekey_stale(job, order_action(pkg, spec, doc, parse, party))
         order_seq = self._conduct_step(
-            ctx, cid, "place_order", "", "Tier 2: templated PO email, needs a human's approval",
+            ctx, cid, "place_order", "", "Tier 2: templated purchase order, needs a human's approval",
             {"step_id": action.step_id, "vendor": party["id"], "doc_id": doc_id,
              "total": parse.computed_total}, rec_seq,
         )
@@ -2160,6 +2161,12 @@ class Engine:
         effect = store.effect(record.key)  # the executor wrote the PO; its id is the result
         po = store.get("po", effect.result["po_id"]) if effect is not None else None
         if po is None:
+            self._escalate(ctx, Escalation(
+                about=pkg_id, options=["issue the PO by hand", "cancel"], confidence=1.0,
+                question=f"The order for {pkg_id} is recorded as done but its purchase order is "
+                "missing from the world, so no acknowledgement is tracked. Check by hand?",
+                evidence=[EvidenceRef(kind="record", id=doc_id)], reason=f"po_missing:{pkg_id}",
+            ), score=deterministic("po_missing"))
             return
         iid = f"IT-{po['id']}"
         item = TrackedItem(

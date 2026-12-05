@@ -580,7 +580,7 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 html = _card("record" + bad, seq, title,
                              f"{ch}{_chips(a.get('evidence'), parties)}{pol}{status}{dup}"
                              + rec.replace("already sent", "already applied").replace("NOT resent", "NOT repeated"))
-            elif a and a.get("type") in (None, "send_email") and ("body" in args or s.get("msg")):
+            elif a and a.get("type") in (None, "send_email", "issue_po") and ("body" in args or s.get("msg")):
                 m = msgs.get(s.get("msg"), {})
                 to = (a.get("target") or {}).get("party_id") or m.get("to_party")
                 subject = args.get("subject") or m.get("subject")

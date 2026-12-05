@@ -282,3 +282,9 @@ def test_rfq_cards_say_what_happened_in_plain_words(tmp_path):
     assert "Asked 2 vendors who had not quoted to send a quote" in html
     assert "Request for quotation: PKG-SWGR-480" in html
     assert "sent a quote" in html and "Quote received and read by code" in html
+
+
+def test_po_order_renders_as_the_email_card(tmp_path):
+    run("C2-procure-disagreement", tmp_path)
+    html = page(tmp_path, "C2-procure-disagreement")
+    assert 'class="card email' in html and "Purchase order for PKG-SWGR-480" in html

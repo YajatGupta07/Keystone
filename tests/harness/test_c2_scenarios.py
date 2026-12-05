@@ -1,5 +1,6 @@
 """R72c C5: the procurement conductor, clean and under a crash. FakeProvider only, no network."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -100,18 +101,17 @@ def test_unresolvable_package_escalates_without_a_model_call(tmp_path):
 
 
 def test_order_and_quotes_go_through_the_executors(tmp_path):
-    from keystone_agent.runtime.state import fold as _fold
-
     result = run("C2-procure-rfq", tmp_path)  # the quotes arrive as vendor replies
     assert result.invariants.violations == []
-    store = WorldStore(tmp_path / "world.db")
+    seed_file = load_scenario(SCENARIOS / "C2-procure-rfq.yaml").seed_file
+    seed = {p["id"] for p in json.loads((SCENARIOS.parent / seed_file).read_text())["po"]}
+    store, ledger = WorldStore(tmp_path / "world.db"), Ledger(tmp_path / "ledger.db")
     try:
-        pos = store.query("po")
-        ledger = Ledger(tmp_path / "ledger.db")
-        intents = [r for j in {e.job_id for e in ledger.events()} for r in _fold(ledger.events(j)).intents.values()]
+        intents = [r for j in {e.job_id for e in ledger.events()} for r in fold(ledger.events(j)).intents.values()]
+        new = [p for p in store.query("po") if p["id"] not in seed]
         po_intents = [r for r in intents if r.action.type == "issue_po"]
-        assert len(pos) >= 1 and all(p["idempotency_key"] for p in pos if p["idempotency_key"] is not None)
-        assert [p["idempotency_key"] for p in pos if p["idempotency_key"]] == [r.key for r in po_intents]
+        assert len(new) == 1 and len(po_intents) == 1
+        assert new[0]["idempotency_key"] == po_intents[0].key
         filed = [r for r in intents if r.action.type == "file_document"]
         assert filed and all(r.action.step_id.startswith("docs-quote-") for r in filed)
         for r in filed:
@@ -120,3 +120,17 @@ def test_order_and_quotes_go_through_the_executors(tmp_path):
             assert doc["text"] == msg["body"] and doc["idempotency_key"] == r.key
     finally:
         store.close()
+        ledger.close()
+
+
+def test_a_settled_order_without_its_po_escalates_once(tmp_path, monkeypatch):
+    real = WorldStore.get
+    monkeypatch.setattr(WorldStore, "get", lambda self, e, i: None if e == "po" else real(self, e, i))
+    result = run("C2-procure-switchgear", tmp_path)
+    ledger = Ledger(tmp_path / "ledger.db")
+    try:
+        raised = [e.payload["escalation"]["reason"] for e in ledger.events() if e.kind is EventKind.escalation]
+        assert raised.count("po_missing:PKG-SWGR-480") == 1
+    finally:
+        ledger.close()
+    assert result is not None

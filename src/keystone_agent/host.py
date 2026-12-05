@@ -250,7 +250,7 @@ class Host:
             "rationale": action.rationale,
             "digest": intent.digest,  # R45: what the approval is bound to
         }
-        if action.type == "send_email":
+        if action.type in ("send_email", "issue_po"):
             view["subject"] = action.args.get("subject")
             view["body"] = action.args.get("body")
             view["about"] = list(action.args.get("about", []))
