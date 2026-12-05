@@ -94,8 +94,9 @@ def build_gateways(
 class Host:
     def __init__(
         self, config: Config, workdir: Path, mode: Mode, repo_root: Path | None = None,
-        specialists=None,
+        specialists=None, connectors=None,
     ) -> None:
+        self.connectors = connectors  # (ConnectorConfig, adapters) or None: simulated only
         self.specialists = specialists  # R77a: None = in process; the creator closes an MCP client
         self.config = config
         self.workdir = Path(workdir)
@@ -141,6 +142,7 @@ class Host:
             auto_approve=auto_approve,
             repo_root=self.repo_root,
             specialists=self.specialists,
+            connectors=self.connectors,
         )
         self._scenario_id, self._seed = scenario.id, seed
         return {

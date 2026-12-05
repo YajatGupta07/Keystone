@@ -19,6 +19,7 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
+from keystone_agent.connectors.router import ADAPTER_KIND, ChannelRouter
 from keystone_agent.harness.clock import VirtualClock
 from keystone_agent.harness.faults import FaultInjector
 from keystone_agent.world.models import (
@@ -74,12 +75,16 @@ class WorldService:
         faults: FaultInjector | None = None,
         on_outbound: Callable[[Message], None] | None = None,
         on_meeting: Callable[[dict], None] | None = None,
+        router: ChannelRouter | None = None,
+        crash_hook: Callable[[str], None] | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
         self._faults = faults
         self._on_outbound = on_outbound
         self._on_meeting = on_meeting
+        self._router = router
+        self._crash_hook = crash_hook
 
     @property
     def store(self) -> WorldStore:
@@ -120,7 +125,18 @@ class WorldService:
             message_id = existing[0]["id"]
             self._record_effect(idempotency_key, "mail_send", {"message_id": message_id})
             return SendResult(message_id=message_id, duplicate=True)
-        message = self._deliver("email", to_party, subject, body, thread_id, idempotency_key, about)
+        external = None
+        if self._route("email", [to_party]) is not None:
+            external = self._deliver_external(
+                "email", "gmail", [to_party],
+                self._email_payload(to_party, subject, body, thread_id, about),
+                idempotency_key, "send_email",
+            )
+        message = self._deliver(
+            "email", to_party, subject, body, thread_id, idempotency_key, about, external
+        )
+        if external is not None:
+            self._crash("after_data", "send_email")
         message_id = message.id
         self._record_effect(idempotency_key, "mail_send", {"message_id": message_id})
         if self._on_outbound is not None:
@@ -136,8 +152,10 @@ class WorldService:
         thread_id: str | None,
         key: str,
         about: list[str] | None,
+        external: dict | None = None,
     ) -> Message:
-        """Append the ``message_delivered`` data event (no effect record, no outbound hook)."""
+        """Append the ``message_delivered`` data event (no effect record, no outbound hook).
+        ``external`` (a real delivery already made) rides on the event, not the message."""
         if self._store.get("party", to_party) is None:
             raise UnknownParty(to_party)
         now = self._clock.now()
@@ -154,7 +172,10 @@ class WorldService:
             idempotency_key=key,
             about=list(about or []),
         )
-        self._store.append("message_delivered", {"message": message.model_dump(mode="json")}, now)
+        payload: dict = {"message": message.model_dump(mode="json")}
+        if external is not None:
+            payload["external"] = external
+        self._store.append("message_delivered", payload, now)
         return message
 
     def team_post(
@@ -173,9 +194,18 @@ class WorldService:
         if existing:  # crashed after message_delivered, before effect_recorded
             self._record_effect(idempotency_key, "team_post", {"message_id": existing[0]["id"]})
             return SendResult(message_id=existing[0]["id"], duplicate=True)
+        external, channel = None, self._route("team", [party_id])
+        if channel is not None:
+            external = self._deliver_external(
+                "team", channel, [party_id],
+                self._team_payload(party_id, channel, text, thread_id, about),
+                idempotency_key, "post_team_update",
+            )
         message = self._deliver(
-            "team", party_id, "Team update", text, thread_id, idempotency_key, about
+            "team", party_id, "Team update", text, thread_id, idempotency_key, about, external
         )
+        if external is not None:
+            self._crash("after_data", "post_team_update")
         self._record_effect(idempotency_key, "team_post", {"message_id": message.id})
         if self._on_outbound is not None:
             self._on_outbound(message)
@@ -201,8 +231,19 @@ class WorldService:
         po = next(iter(self._store.query("po", idempotency_key=idempotency_key)), None)
         had_po, sent = po is not None, None
         if message is None:
-            sent = self._deliver("email", party_id, subject, body, None, idempotency_key, about)
+            external = None
+            if self._route("email", [party_id]) is not None:
+                external = self._deliver_external(
+                    "email", "gmail", [party_id],
+                    self._email_payload(party_id, subject, body, None, about),
+                    idempotency_key, "issue_po",
+                )
+            sent = self._deliver(
+                "email", party_id, subject, body, None, idempotency_key, about, external
+            )
             message = sent.model_dump(mode="json")
+            if external is not None:
+                self._crash("after_data", "issue_po")
         if po is None:
             nums = (re.fullmatch(r"PO-(\d+)", p["id"]) for p in self._store.query("po"))
             n = max((int(m[1]) for m in nums if m), default=0) + 1
@@ -241,6 +282,13 @@ class WorldService:
             if self._on_meeting is not None:  # the crash may have come before the callback
                 self._on_meeting(existing[0])
             return MeetingResult(meeting_id=existing[0]["id"], duplicate=True)
+        external = None
+        if self._route("meeting", list(attendees)) is not None:
+            external = self._deliver_external(
+                "meeting", "calendar", [a for a in attendees if self._store.get("party", a)],
+                self._meeting_payload(title, start, end, attendees, about, agenda),
+                idempotency_key, "schedule_meeting",
+            )
         n = len(self._store.query("meeting")) + 1
         while self._store.get("meeting", f"MTG-{n:04d}") is not None:
             n += 1
@@ -250,12 +298,14 @@ class WorldService:
             title=title, start=start, end=end, attendees=list(attendees), about=list(about),
             agenda=agenda, rsvps={a: "needsAction" for a in attendees},
             idempotency_key=idempotency_key,
+            external_id=external["id"] if external else None,
         )
-        self._store.append(
-            "entity_upsert",
-            {"entity": "meeting", "id": meeting.id, "data": meeting.model_dump(mode="json")},
-            self._clock.now(), cause="engine",
-        )
+        upsert: dict = {"entity": "meeting", "id": meeting.id, "data": meeting.model_dump(mode="json")}
+        if external is not None:
+            upsert["external"] = external
+        self._store.append("entity_upsert", upsert, self._clock.now(), cause="engine")
+        if external is not None:
+            self._crash("after_data", "schedule_meeting")
         self._record_effect(idempotency_key, "meeting_create", {"meeting_id": meeting.id})
         if self._on_meeting is not None:
             self._on_meeting(meeting.model_dump(mode="json"))
@@ -413,6 +463,75 @@ class WorldService:
     def clock_now(self) -> datetime:
         self._fault("clock_now")
         return self._clock.now()
+
+    # ---- real channels (spec 6.3: deliver first, then record) ------------------
+
+    def _crash(self, point: str, action_type: str) -> None:
+        if self._crash_hook is not None:
+            self._crash_hook(f"{point}:{action_type}")
+
+    def _route(self, kind: str, party_ids: list[str]) -> str | None:
+        return None if self._router is None else self._router.route(kind, party_ids)  # type: ignore[arg-type]
+
+    def _email_payload(self, to_party: str, subject: str, body: str, thread_id, about) -> dict:
+        m = self._router.config.parties[to_party]
+        return {"to": m.email, "party_id": to_party, "subject": subject, "body": body,
+                "thread_id": thread_id, "about": list(about or [])}
+
+    def _team_payload(self, party_id: str, channel: str, text: str, thread_id, about) -> dict:
+        m = self._router.config.parties[party_id]
+        who = {"slack_user": m.slack_user} if channel == "slack" else {"to": m.email}
+        return {**who, "party_id": party_id, "text": text, "subject": "Team update",
+                "body": text, "thread_id": thread_id, "about": list(about or [])}
+
+    def _meeting_payload(self, title, start, end, attendees, about, agenda) -> dict:
+        parties = self._router.config.parties
+        mapped = [{"party_id": a, "email": parties[a].email}
+                  for a in attendees if a in parties and parties[a].email]
+        return {"title": title, "start": start.isoformat(), "end": end.isoformat(),
+                "attendees": mapped, "unmapped": [a for a in attendees if a not in
+                                                  {m["party_id"] for m in mapped}],
+                "about": list(about), "agenda": agenda}
+
+    def _deliver_external(
+        self, kind: str, channel: str, party_ids: list[str], payload: dict, key: str,
+        action_type: str,
+    ) -> dict:
+        """Step 3: nothing is written to the world before this returns. An unknown party is
+        refused first so nothing leaves for a party the world does not have."""
+        for p in party_ids:
+            if self._store.get("party", p) is None:
+                raise UnknownParty(p)
+        ext_id = self._router.deliver_once(ADAPTER_KIND[channel], channel, payload, key)
+        self._crash("after_deliver", action_type)
+        return {"channel": channel, "id": ext_id}
+
+    def delivered_externally(self, kind: str, party_ids: list[str], payload: dict, key: str) -> bool:
+        """Has the real service already got ``key``? False when the write is not mapped."""
+        channel = self._route(kind, party_ids)
+        if channel is None:
+            return False
+        return self._router.lookup_once(ADAPTER_KIND[channel], channel, payload, key) is not None
+
+    def external_payload(self, kind: str, **a) -> tuple[list[str], dict] | None:
+        """(party ids, adapter payload) for a mapped ``kind`` write, else None (outbox helper)."""
+        if self._router is None:
+            return None
+        if kind == "email":
+            ids = [a["party_id"]]
+            if self._route("email", ids) is None:
+                return None
+            return ids, self._email_payload(a["party_id"], a["subject"], a["body"], None, a["about"])
+        if kind == "team":
+            ids = [a["party_id"]]
+            ch = self._route("team", ids)
+            if ch is None:
+                return None
+            return ids, self._team_payload(a["party_id"], ch, a["text"], a.get("thread_id"), a["about"])
+        ids = list(a["attendees"])
+        if self._route("meeting", ids) is None:
+            return None
+        return ids, self._meeting_payload(a["title"], a["start"], a["end"], ids, a["about"], a["agenda"])
 
     # ---- internals ----------------------------------------------------
 

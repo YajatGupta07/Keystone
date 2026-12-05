@@ -31,6 +31,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from keystone_agent.connectors.base import ConnectorAuthError
 from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.runtime.decisions import Action
 from keystone_agent.runtime.freshness import snapshot, stale_reasons
@@ -54,6 +55,7 @@ class Outcome(BaseModel):
     key: str
     approval_id: str | None = None
     error: str | None = None  # set when status is "failed" on this call
+    channel: str | None = None  # the channel of a connector_auth failure
 
 
 def _about(action: Action) -> list[str]:
@@ -243,6 +245,8 @@ class Outbox:
             and self._world_done(action, key) is None
             # a message carrying the key is out (half-done issue_po): resume, never void
             and not self.world.store.query("message", idempotency_key=key)
+            # delivered on a real channel but not yet recorded: finish it, never void
+            and not self._delivered_externally(action, key)
         ):
             reasons = stale_reasons(fresh, action, self.world.store)
             if reasons:
@@ -258,6 +262,8 @@ class Outbox:
             result = self._call_world(action, key)
         except ToolUnavailable:
             return self._fail(job_id, key, "tool_unavailable", sim_time)
+        except ConnectorAuthError as exc:
+            return self._fail(job_id, key, "connector_auth", sim_time, channel=exc.channel)
         except (UnknownParty, KeyError, ValueError) as exc:
             return self._fail(job_id, key, type(exc).__name__, sim_time)
         self.crash_hook(f"after_execute:{action.type}")
@@ -267,11 +273,46 @@ class Outbox:
         self.ledger.append(job_id, EventKind.effect_confirmed, {"key": key}, sim_time)
         return Outcome(status="executed", key=key)
 
-    def _fail(self, job_id: str, key: str, error: str, sim_time: datetime) -> Outcome:
-        self.ledger.append(
-            job_id, EventKind.effect_failed, {"key": key, "error": error}, sim_time
-        )
-        return Outcome(status="failed", key=key, error=error)
+    def _fail(
+        self, job_id: str, key: str, error: str, sim_time: datetime, channel: str | None = None
+    ) -> Outcome:
+        payload: dict = {"key": key, "error": error}
+        if channel is not None:
+            payload["channel"] = channel
+        self.ledger.append(job_id, EventKind.effect_failed, payload, sim_time)
+        return Outcome(status="failed", key=key, error=error, channel=channel)
+
+    def _delivered_externally(self, action: Action, key: str) -> bool:
+        """Mapped path of ``_world_done`` (spec 6.3): the real service already holds the key
+        though the world has no record yet. Lookup only, never delivers. An outage or auth
+        error here means 'not known to be delivered', so the stale check runs as before and
+        the write itself raises it properly."""
+        a = action.args
+        try:
+            if action.type in ("send_email", "issue_po"):
+                spec = self.world.external_payload(
+                    "email", party_id=action.target["party_id"], subject=a["subject"],
+                    body=a["body"], about=_about(action),
+                )
+                kind = "email"
+            elif action.type == "post_team_update":
+                spec = self.world.external_payload(
+                    "team", party_id=action.target["party_id"], text=a["text"],
+                    thread_id=a.get("thread_id"), about=_about(action),
+                )
+                kind = "team"
+            elif action.type == "schedule_meeting":
+                spec = self.world.external_payload(
+                    "meeting", title=a["title"], start=_dt(a["start"]), end=_dt(a["end"]),
+                    attendees=list(a["attendees"]), about=_about(action),
+                    agenda=a.get("agenda", ""),
+                )
+                kind = "meeting"
+            else:
+                return False
+            return spec is not None and self.world.delivered_externally(kind, *spec, key)
+        except (ToolUnavailable, ConnectorAuthError, KeyError):
+            return False
 
     def _call_world(self, action: Action, key: str) -> dict:
         if action.type == "send_email":

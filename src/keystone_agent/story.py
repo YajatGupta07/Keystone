@@ -265,7 +265,8 @@ def render_story(scenario: str, data: dict) -> str:
 
 
 _REASONS = {"approval_stale": "the records changed after it was drafted",
-            "tool_unavailable": "the mail tool was down"}
+            "tool_unavailable": "the mail tool was down",
+            "connector_auth": "the real channel needed re-authorising"}
 
 
 def _policy_line(v: dict, policies: dict) -> str:

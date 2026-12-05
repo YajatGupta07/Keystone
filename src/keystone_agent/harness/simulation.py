@@ -28,8 +28,10 @@ crash hook are the simulated outside world, so they survive.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
+import uuid
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -38,6 +40,9 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from keystone_agent.connectors.base import ChannelAdapter
+from keystone_agent.connectors.config import ConnectorConfig
+from keystone_agent.connectors.router import ChannelRouter
 from keystone_agent.harness.clock import Timer, VirtualClock, add_business_days
 from keystone_agent.harness.faults import FaultInjector, FaultRule, SimulatedCrash
 from keystone_agent.harness.inject import (
@@ -131,6 +136,7 @@ class Simulation:
         branch_id: str = "main",
         learned_dir: Path | None = None,
         specialists: Any = None,
+        connectors: tuple[ConnectorConfig, dict[str, ChannelAdapter]] | None = None,
     ) -> None:
         self.specialists = specialists  # R77a: shared by every engine a restart builds; the caller closes it
         # R72d: learned playbooks live in the run directory unless told otherwise, never the repo
@@ -181,6 +187,10 @@ class Simulation:
         self._engine: Engine
 
         self.workdir.mkdir(parents=True, exist_ok=True)
+        self.run_id = self._load_run_id(connectors is not None)
+        self._router = (
+            ChannelRouter(connectors[0], connectors[1], self.run_id) if connectors else None
+        )
         self._open()
         load_seed(self._store, self.repo_root / scenario.seed_file, self.start)
         overlays = scenario.seed_overlay or []  # R69, R72b: stacked in order
@@ -257,12 +267,23 @@ class Simulation:
 
     # ---- process lifecycle ------------------------------------------------------
 
+    def _load_run_id(self, live_channels: bool) -> str:
+        """run.json is written once, at scenario load; a restart reads it back, never
+        regenerates (the real-service keys must stay the same inside one run)."""
+        path = self.workdir / "run.json"
+        if path.is_file():
+            return json.loads(path.read_text())["run_id"]
+        run_id = uuid.uuid4().hex
+        meta = {"run_id": run_id, "scenario": self.scenario.id, "live_channels": live_channels}
+        path.write_text(json.dumps(meta))
+        return run_id
+
     def _open(self) -> None:
         self._store = WorldStore(self.workdir / "world.db", branch_id=self.branch_id)
         self._ledger = Ledger(self.workdir / "ledger.db", branch_id=self.branch_id)
         self._service = WorldService(
             self._store, self._clock, self.faults, on_outbound=self._on_outbound,
-            on_meeting=self._on_meeting,
+            on_meeting=self._on_meeting, router=self._router, crash_hook=self.crash_hook,
         )
         if self.npc is None:
             self.npc = NpcEngine(self.scenario, self._service, self._clock)

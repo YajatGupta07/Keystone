@@ -391,9 +391,13 @@ def _instant(value: object) -> datetime:
     return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
+# Failures a later wake retries on its own: an outage, or credentials that need renewing.
+RETRYABLE_ERRORS = ("tool_unavailable", "connector_auth")
+
+
 def _is_permanent_failure(outcome: Outcome) -> bool:
     """The world refused the effect for a reason a retry cannot fix (not an outage)."""
-    return outcome.status == "failed" and outcome.error not in (None, "tool_unavailable")
+    return outcome.status == "failed" and outcome.error not in (None, *RETRYABLE_ERRORS)
 
 
 class WakeResult(BaseModel):
@@ -549,8 +553,12 @@ class Engine:
             self.ledger.append(
                 job_id, EventKind.engine_note, {"key": record.key, "outcome": APPROVAL_STALE}, now
             )
-        if _is_permanent_failure(outcome):
-            esc = self._failure_escalation(record.action, outcome)
+        if _is_permanent_failure(outcome) or outcome.error == "connector_auth":
+            esc = (
+                self._auth_escalation(record.action, outcome)
+                if outcome.error == "connector_auth"
+                else self._failure_escalation(record.action, outcome)
+            )
             raised = {(e.about, e.reason) for e in self.state(job_id).escalations}
             if (esc.about, esc.reason) not in raised:
                 self.ledger.append(
@@ -655,7 +663,7 @@ class Engine:
         retry = any(
             i.status == "failed"
             and i.key not in closed
-            and last_error.get(i.key) == "tool_unavailable"
+            and last_error.get(i.key) in RETRYABLE_ERRORS
             for i in state.intents.values()
         )
         # The latest wake stopped early: retry it in an hour. After three invalid planner
@@ -4223,7 +4231,7 @@ class Engine:
             for e in self.ledger.events(ctx.job_id)
             if e.kind is EventKind.effect_failed
             and e.payload.get("key") == intent.key
-            and e.payload.get("error") != "tool_unavailable"  # an outage is retried, not counted
+            and e.payload.get("error") not in RETRYABLE_ERRORS  # retried, not counted
         )
         if failures < MAX_ATTEMPTS:
             return False
@@ -4512,6 +4520,20 @@ class Engine:
             reason="effect_failed",
         )
 
+    @classmethod
+    def _auth_escalation(cls, action: Action, outcome: Outcome) -> Escalation:
+        """Once per channel (``about`` is the channel): reconnect it, and the next wake retries."""
+        channel = outcome.channel or "unknown"
+        return Escalation(
+            about=channel,
+            question=f"The {channel} connector refused our credentials, so {action.type} "
+            f"(step {action.step_id}) was not sent. Reconnect {channel}; the next wake retries.",
+            options=["reconnect"],
+            evidence=action.evidence,
+            confidence=deterministic("effect_failed").value,
+            reason=f"connector_auth:{channel}",
+        )
+
     def _sent_ref(self, key: str) -> str:
         """The message id this idempotency key sent, else the key itself."""
         return next(
@@ -4659,6 +4681,10 @@ class Engine:
             self._escalate(
                 ctx, self._failure_escalation(action, outcome), score=deterministic("effect_failed")
             )
+        elif outcome.error == "connector_auth":
+            self._escalate(
+                ctx, self._auth_escalation(action, outcome), score=deterministic("effect_failed")
+            )
         return True
 
     def _tool_down(self, job_id: str, action: Action) -> bool:
@@ -4669,7 +4695,7 @@ class Engine:
             return False
         errs = [e.payload["error"] for e in self.ledger.events(job_id)
                 if e.kind is EventKind.effect_failed and e.payload["key"] == key]
-        return bool(errs) and errs[-1] == "tool_unavailable"
+        return bool(errs) and errs[-1] in RETRYABLE_ERRORS
 
     def _other_intents_cached(self, ctx: _Wake) -> list[IntentRecord]:
         if ctx.other_intents is None:
@@ -4703,7 +4729,7 @@ class Engine:
                 continue
             if (
                 record.status == "failed"
-                and last_error.get(record.key) == "tool_unavailable"
+                and last_error.get(record.key) in RETRYABLE_ERRORS
                 and not self._submit(ctx, record.action)
             ):
                 # R67 F6: the gate now refuses it (escalated once by _block); settle it, or

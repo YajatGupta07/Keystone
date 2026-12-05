@@ -225,3 +225,30 @@ def test_failed_timer_wake_skips_the_merged_wake_but_handles_every_timer(tmp_pat
         assert handled == ["boom", "wake"] and wakes == []  # no timer lost, no second LLM call
     finally:
         s.close()
+
+
+def test_run_json_written_once_and_kept_on_restart(tmp_path):
+    import json
+
+    s = sim(tmp_path)
+    try:
+        meta = json.loads((tmp_path / "run.json").read_text())
+        assert set(meta) == {"run_id", "scenario", "live_channels"}
+        assert meta["scenario"] == "A3" and meta["live_channels"] is False
+        assert len(meta["run_id"]) == 32 and s.run_id == meta["run_id"]
+        s.start_job()
+        s.restart()
+        assert json.loads((tmp_path / "run.json").read_text()) == meta
+    finally:
+        s.close()
+    s2 = sim(tmp_path)  # a process resuming over the same run directory
+    try:
+        assert s2.run_id == meta["run_id"]
+    finally:
+        s2.close()
+    other = tmp_path / "other"
+    s3 = sim(other)  # a new load is a new run
+    try:
+        assert s3.run_id != meta["run_id"]
+    finally:
+        s3.close()
