@@ -51,7 +51,7 @@ def _load_google(token_path: Path, channel: str = "gmail") -> Credentials:
     try:
         info = json.loads(token_path.read_text(encoding="utf-8"))
         if not isinstance(info, dict):
-            raise ValueError("token file is not a JSON object")
+            raise TypeError("token file is not a JSON object")
         return Credentials.from_authorized_user_info(info, GOOGLE_SCOPES)
     except Exception as e:  # any unreadable or malformed token is an auth problem, never a crash
         raise ConnectorAuthError("no usable Google token: run `keystone connect google`",
