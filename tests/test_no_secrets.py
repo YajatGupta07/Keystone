@@ -12,6 +12,10 @@ PATTERNS = {
     "openai/anthropic": re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}"),
     "github-pat": re.compile(r"ghp_[A-Za-z0-9]{30,}"),
     "github-fine-pat": re.compile(r"github_pat_[A-Za-z0-9_]{30,}"),
+    "slack-token": re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"),
+    "google-oauth": re.compile(r"ya29\.[A-Za-z0-9_-]{20,}"),
+    "google-refresh": re.compile(r"1//[A-Za-z0-9_-]{20,}"),
+    "google-client-secret": re.compile(r"GOCSPX-[A-Za-z0-9_-]{10,}"),
 }
 
 
@@ -43,3 +47,25 @@ def test_no_provider_key_in_tracked_files():
 
 def test_scanner_flags_synthetic_key():
     assert _hits("x = '" + "gsk_" + "A" * 24 + "'") == [(1, "groq")]
+
+
+def test_scanner_flags_synthetic_slack_token():
+    assert _hits("t = '" + "xoxb-" + "1" * 12 + "'") == [(1, "slack-token")]
+
+
+def test_tracked_connector_files_are_synthetic():
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z", "--", "connectors*.toml", "**/connectors*.toml"],
+            cwd=ROOT, capture_output=True, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("git or repo unavailable")
+    files = [f for f in out.decode().split("\0") if f]
+    assert files, "connectors.example.toml should be tracked"
+    bad = []
+    for rel in files:
+        for addr in re.findall(r"[\w.+-]+@[\w.-]+", (ROOT / rel).read_text()):
+            if not addr.endswith("@example.test"):
+                bad.append(f"{rel}: {addr}")
+    assert not bad, "non-synthetic address in tracked connector file: " + ", ".join(bad)

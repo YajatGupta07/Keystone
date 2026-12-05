@@ -1,0 +1,17 @@
+# Copy to ~/.config/keystone/connectors.toml and put real values there (outside the repo).
+# Everything below is synthetic. Never commit real addresses, Slack ids or tokens.
+enabled = ["gmail", "calendar", "slack"]
+keystone_email = "keystone@example.test"
+calendar_id = "primary"
+slack_team_channel = "C0000000000"
+slack_jobs_channel = "C0000000000"
+
+[parties.P-PM]
+email = "pm@example.test"
+slack_user = "U0000000000"
+
+[parties.V-VOLTA]
+email = "volta@example.test"
+
+[parties.P-CARRIER]
+email = "carrier@example.test"
