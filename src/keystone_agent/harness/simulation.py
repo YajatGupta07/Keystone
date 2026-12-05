@@ -38,7 +38,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from keystone_agent.harness.clock import Timer, VirtualClock
+from keystone_agent.harness.clock import Timer, VirtualClock, add_business_days
 from keystone_agent.harness.faults import FaultInjector, FaultRule, SimulatedCrash
 from keystone_agent.harness.inject import (
     ApproverAway,
@@ -66,7 +66,7 @@ __all__ = ["REPO_ROOT", "CrashHook", "Simulation"]
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MAX_ITERATIONS = 500
 _CRASH_SPEC = re.compile(r"^([a-z_]+):([A-Za-z_]+)(?:#(\d+))?$")
-_BLOCKING_KINDS = ("npc_reply", "approve", "inject")  # a done job still waits for these
+_BLOCKING_KINDS = ("npc_reply", "approve", "inject", "rsvp")  # a done job still waits for these
 
 
 class CrashHook:
@@ -209,6 +209,10 @@ class Simulation:
                 self.start,
                 cause="scenario",
             )
+        for i, rsvp in enumerate(scenario.rsvps):
+            self._clock.schedule(
+                parse_offset(rsvp.at, self.start), {"kind": "rsvp", "index": i, "tries": 0}
+            )
         for ev in scenario.events:
             if ev.kind == "inject":  # R46: a scripted injection; its ids must exist now
                 validate_against_world(parse_event(ev.data), self._store)
@@ -257,7 +261,8 @@ class Simulation:
         self._store = WorldStore(self.workdir / "world.db", branch_id=self.branch_id)
         self._ledger = Ledger(self.workdir / "ledger.db", branch_id=self.branch_id)
         self._service = WorldService(
-            self._store, self._clock, self.faults, on_outbound=self._on_outbound
+            self._store, self._clock, self.faults, on_outbound=self._on_outbound,
+            on_meeting=self._on_meeting,
         )
         if self.npc is None:
             self.npc = NpcEngine(self.scenario, self._service, self._clock)
@@ -279,6 +284,38 @@ class Simulation:
     def _on_outbound(self, msg: Any) -> None:
         assert self.npc is not None
         self.npc.on_outbound(msg)
+
+    def _on_meeting(self, meeting: dict) -> None:
+        assert self.npc is not None
+        self.npc.on_meeting(meeting)
+
+    def _fire_rsvp(self, p: dict, now: datetime) -> str | None:
+        """A scripted RSVP: patch the newest meeting whose ``about`` intersects the script's
+        (newest = highest MTG number). No such meeting yet: try again one business day later,
+        at most 5 tries in all, then drop it with a ``sim_event``."""
+        r = self.scenario.rsvps[p["index"]]
+        found = [
+            m for m in self._store.query("meeting")
+            if set(m.get("about") or []) & set(r.about)
+        ]
+        if not found:
+            if p["tries"] + 1 >= 5:
+                self._store.append(
+                    "sim_event",
+                    {"rsvp_dropped": {"party_id": r.party_id, "about": r.about, "tries": 5}},
+                    now, cause="npc",
+                )
+            else:
+                self._clock.schedule(
+                    add_business_days(now, 1), {**p, "tries": p["tries"] + 1}
+                )
+            return None
+        m = max(found, key=lambda x: int(re.sub(r"\D", "", x["id"]) or 0))
+        self._service.records_update(
+            "meeting", m["id"], {"rsvps": {**m["rsvps"], r.party_id: r.response}},
+            f"rsvp:{p['index']}:{m['id']}", [], cause="npc",
+        )
+        return "inbound"
 
     def close(self) -> None:
         for resource in ("_ledger", "_store"):
@@ -531,6 +568,8 @@ class Simulation:
             assert self.npc is not None
             self.npc.fire(p)
             return "inbound"
+        if kind == "rsvp":
+            return self._fire_rsvp(p, now)
         if kind == "approve":
             awaiting = any(
                 i.approval_id == p["approval_id"] and i.status == "awaiting_approval"

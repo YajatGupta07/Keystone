@@ -73,11 +73,13 @@ class WorldService:
         clock: VirtualClock,
         faults: FaultInjector | None = None,
         on_outbound: Callable[[Message], None] | None = None,
+        on_meeting: Callable[[dict], None] | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
         self._faults = faults
         self._on_outbound = on_outbound
+        self._on_meeting = on_meeting
 
     @property
     def store(self) -> WorldStore:
@@ -253,6 +255,8 @@ class WorldService:
             self._clock.now(), cause="engine",
         )
         self._record_effect(idempotency_key, "meeting_create", {"meeting_id": meeting.id})
+        if self._on_meeting is not None:
+            self._on_meeting(meeting.model_dump(mode="json"))
         return MeetingResult(meeting_id=meeting.id, duplicate=False)
 
     def doc_file(
@@ -337,7 +341,8 @@ class WorldService:
         return self._store.query(entity, **filters)
 
     def records_update(
-        self, entity: str, id: str, patch: dict, idempotency_key: str, evidence: list[dict]
+        self, entity: str, id: str, patch: dict, idempotency_key: str, evidence: list[dict],
+        cause: str | None = None,
     ) -> UpdateResult:
         self._fault("records_update")
         if self._store.effect(idempotency_key) is not None:
@@ -366,6 +371,7 @@ class WorldService:
             "entity_patch",
             {"entity": entity, "id": id, "patch": {**patch, "history": [*history, entry]}},
             now,
+            cause=cause,
         )
         self._record_effect(idempotency_key, "records_update", {"entity": entity, "id": id})
         return UpdateResult(applied=True, duplicate=False)

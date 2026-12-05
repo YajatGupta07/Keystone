@@ -38,11 +38,21 @@ class NpcReply(BaseModel):
     subject: str = ""
     body: str
     language: str = "en"
+    channel: Literal["email", "team"] = "email"
 
 
 class NpcRule(BaseModel):
     party_id: str
     replies: list[NpcReply] = Field(default_factory=list)
+
+
+class ScriptedRsvp(BaseModel):
+    """A sim party answers the newest meeting whose ``about`` intersects ``about`` (spec 5.6)."""
+
+    party_id: str
+    at: str
+    response: Literal["accepted", "declined", "tentative"]
+    about: list[str]
 
 
 class TimedEvent(BaseModel):
@@ -123,6 +133,7 @@ class Scenario(BaseModel):
     start: datetime
     job: str
     npc_rules: list[NpcRule] = Field(default_factory=list)
+    rsvps: list[ScriptedRsvp] = Field(default_factory=list)
     events: list[TimedEvent] = Field(default_factory=list)
     approvals: ApprovalPolicy
     checkpoints: list[Checkpoint] = Field(default_factory=list)

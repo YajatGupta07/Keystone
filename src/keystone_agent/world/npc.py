@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from keystone_agent.harness.clock import VirtualClock, add_business_days
 from keystone_agent.harness.scenario import Scenario, parse_offset
-from keystone_agent.world.models import Message
+from keystone_agent.world.models import Meeting, Message
 from keystone_agent.world.service import AGENT_ID, WorldService
 
 
@@ -20,10 +20,19 @@ class NpcEngine:
         """WorldService on_outbound callback: schedule replies a Keystone message triggers."""
         if msg.from_party != AGENT_ID:
             return
-        rule = self._rules.get(msg.to_party)
+        self._react(msg.to_party, f"{msg.subject}\n{msg.body}", msg.thread_id, msg.subject)
+
+    def on_meeting(self, meeting: dict | Meeting) -> None:
+        """WorldService on_meeting callback: an invite's title and agenda are its text."""
+        m = meeting if isinstance(meeting, dict) else meeting.model_dump(mode="json")
+        for party in m["attendees"]:
+            if party != AGENT_ID:
+                self._react(party, f"{m['title']}\n{m['agenda']}", f"T-{m['id']}", m["title"])
+
+    def _react(self, party_id: str, text: str, thread_id: str, subject: str) -> None:
+        rule = self._rules.get(party_id)
         if rule is None:
             return
-        text = f"{msg.subject}\n{msg.body}"
         now = self._clock.now()
         for index, reply in enumerate(rule.replies):
             key = (rule.party_id, index)
@@ -38,8 +47,8 @@ class NpcEngine:
                     "kind": "npc_reply",
                     "party_id": rule.party_id,
                     "reply_index": index,
-                    "thread_id": msg.thread_id,
-                    "subject": "Re: " + msg.subject,
+                    "thread_id": thread_id,
+                    "subject": "Re: " + subject,
                 },
             )
 
@@ -49,7 +58,7 @@ class NpcEngine:
         now = self._clock.now()
         msg = Message(
             id=self._service.next_message_id(),
-            channel="email",
+            channel=reply.channel,
             thread_id=payload["thread_id"],
             from_party=payload["party_id"],
             to_party=AGENT_ID,

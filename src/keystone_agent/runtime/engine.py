@@ -714,6 +714,7 @@ class Engine:
         #    wake for every hedged date this job applied (R48)
         self._apply_facts(ctx)
         self._cascade_fat(ctx)  # R70: a FAT result in any job's mail starts its cascade
+        self._observe_meetings(ctx)
         self._chase_reopened(ctx)
         self._schedule_reconfirms(ctx)
 
@@ -1482,6 +1483,7 @@ class Engine:
         new_facts = self._observe_inbound(ctx)
         self._apply_facts(ctx)  # the fraud, away and price guards read every observation
         self._cascade_fat(ctx)
+        self._observe_meetings(ctx)
         self._chase_reopened(ctx)
         withheld = self._withheld(job)
         risk_cache: list = []
@@ -2449,6 +2451,28 @@ class Engine:
                 "date": None, "quote": None, "ok": False, "reason": "model_saw_no_result",
             }
         return out
+
+    def _observe_meetings(self, ctx: _Wake) -> None:
+        """A declined RSVP escalates once per (meeting, party), with the meeting as evidence.
+        Accepted and tentative answers never escalate."""
+        for m in sorted(self.world.store.query("meeting"), key=lambda r: r["id"]):
+            for party, response in sorted(m["rsvps"].items()):
+                if response != "declined":
+                    continue
+                score = deterministic("meeting_declined")
+                self._escalate(
+                    ctx,
+                    Escalation(
+                        about=m["id"],
+                        question=f"{party} declined the meeting {m['title']!r} ({m['id']}). "
+                        "Reschedule, or proceed without them?",
+                        options=["reschedule", "proceed without them"],
+                        evidence=[EvidenceRef(kind="record", id=m["id"])],
+                        confidence=score.value,
+                        reason=f"meeting_declined:{m['id']}:{party}",
+                    ),
+                    score=score,
+                )
 
     def _cascade_fat(self, ctx: _Wake) -> None:
         """Run one cascade per verified FAT observation, in ledger order, once each. A cascade

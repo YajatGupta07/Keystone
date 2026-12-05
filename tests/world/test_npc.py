@@ -68,3 +68,82 @@ def test_npc_reply_uses_thread(rig):
     assert reply.id == "M-0002" and reply.language == "en"
     assert "2027-01-15" in reply.body and reply.body.startswith("Hi Lee, apologies")
     assert store.get("message", reply.id) is not None
+
+
+# ---- team posts, meeting invites, scripted RSVPs (spec 5.6) ----
+
+
+def test_npc_reply_fires_on_team_post(rig):
+    svc, clock, npc, _store = rig
+    sent = svc.team_post("V-VOLTA", "FYI S-262300-01 is tracked", [], None, "kt1")
+    (timer,) = clock.pop_due(datetime(2027, 1, 20))
+    assert timer.payload["kind"] == "npc_reply"
+    assert timer.payload["thread_id"] == svc.mail_read(sent.message_id).thread_id
+    clock.advance_to(timer.at)
+    assert npc.fire(timer.payload).channel == "email"  # a rule with no channel replies by email
+
+
+def test_npc_reply_channel_follows_the_rule_and_meeting_invites_trigger(rig):
+    svc, clock, npc, store = rig
+    npc._rules["V-VOLTA"].replies[0].channel = "team"
+    svc.meeting_create(
+        "Review S-262300-01", datetime(2027, 1, 20, 10), datetime(2027, 1, 20, 11),
+        ["P-PM", "V-VOLTA"], [], "agenda", "km1",
+    )
+    npc.on_meeting(store.get("meeting", "MTG-0001"))
+    (timer,) = clock.pop_due(datetime(2027, 1, 20))
+    clock.advance_to(timer.at)
+    reply = npc.fire(timer.payload)
+    assert reply.channel == "team" and reply.subject == "Re: Review S-262300-01"
+
+
+def _rsvp_sim(tmp_path, rsvps):
+    from keystone_agent.harness.simulation import Simulation
+    from keystone_agent.llm.gateway import FakeProvider, Gateway
+    from keystone_agent.testing.fake_policy import a3_fake_responder
+
+    scenario = load_scenario(ROOT / "scenarios" / "A3-late-submittals.yaml")
+    scenario = scenario.model_copy(update={"rsvps": rsvps})
+    gw = Gateway(FakeProvider(a3_fake_responder), mode="live", cassette=None, pricing={})
+    return Simulation(scenario, tmp_path, gw, gw)
+
+
+def test_scripted_rsvp_patches_meeting(tmp_path):
+    from keystone_agent.harness.clock import Timer
+    from keystone_agent.harness.scenario import ScriptedRsvp
+
+    rsvp = ScriptedRsvp(party_id="V-VOLTA", at="day+1 10:00", response="declined",
+                        about=["S-262300-01"])
+    sim = _rsvp_sim(tmp_path, [rsvp])
+    try:
+        timer = Timer(0, datetime(2027, 1, 12, 10), {"kind": "rsvp", "index": 0, "tries": 0})
+        assert sim._handle(timer) is None  # no meeting yet: re-scheduled, no wake
+        assert sim.clock.next_at() is not None
+        for i in (1, 2):  # an older meeting about the item, then a newer one
+            sim.world.meeting_create(
+                "M", datetime(2027, 1, 20), datetime(2027, 1, 20, 1), ["P-PM", "V-VOLTA"],
+                ["S-262300-01"], "", f"km{i}",
+            )
+        assert sim._handle(timer) == "inbound"
+        assert sim.store.get("meeting", "MTG-0002")["rsvps"]["V-VOLTA"] == "declined"
+        assert sim.store.get("meeting", "MTG-0001")["rsvps"]["V-VOLTA"] == "needsAction"
+        history = sim.store.get("meeting", "MTG-0002")["history"]
+        assert history[0]["patch"] == {"rsvps": {"P-PM": "needsAction", "V-VOLTA": "declined"}}
+        assert [e.cause for e in sim.store.events() if e.payload.get("id") == "MTG-0002"][-1] == "npc"
+    finally:
+        sim.close()
+
+
+def test_scripted_rsvp_dropped_after_five_tries(tmp_path):
+    from keystone_agent.harness.clock import Timer
+    from keystone_agent.harness.scenario import ScriptedRsvp
+
+    rsvp = ScriptedRsvp(party_id="V-VOLTA", at="day+1", response="accepted", about=["S-1"])
+    sim = _rsvp_sim(tmp_path, [rsvp])
+    try:
+        assert sim._handle(Timer(0, T0, {"kind": "rsvp", "index": 0, "tries": 4})) is None
+        assert sim.clock.next_at() is not None  # only the scenario's own timers remain
+        sim_events = [e for e in sim.store.events() if e.kind == "sim_event"]
+        assert sim_events[-1].payload["rsvp_dropped"]["party_id"] == "V-VOLTA"
+    finally:
+        sim.close()
