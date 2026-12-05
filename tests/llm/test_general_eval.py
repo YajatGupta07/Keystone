@@ -161,3 +161,39 @@ def test_tier2_meet_scorer_counts_only_the_goals_own_meeting():
     assert _score_world_action(_fake_sim("executed", pre, [other, own]), g)[0] is True
     # its own meeting existing before approval: fails
     assert _score_world_action(_fake_sim("executed", [own], [own]), g)[0] is False
+
+
+def test_the_letter_exists_before_the_first_wake_reads_mail(tmp_path):
+    """The eval's letter is M-0001 when the first round runs: read_mail's result shows it."""
+    g = GOALS["file-volta-letter"]
+    seen: list[str] = []
+
+    def respond(messages):
+        system, card = messages[0]["content"], messages[-1]["content"]
+        if "Compile it into one JobSpec" in system:
+            return json.dumps({"primitive": "unsupported", "reason": "no playbook"})
+        if "Keystone's general agent" not in system:
+            return json.dumps({"message_id": "M-0001", "submittal_ids": [], "intent": "no_info",
+                               "promised_date": None, "quotes": [], "suspicious_instruction": False,
+                               "confidence": 0.9})
+        if "TOOL RESULTS (this wake)\n(none)" not in card:  # a round that has a tool result
+            seen.append(card.split("TOOL RESULTS")[1])
+            return json.dumps({**_EMPTY, "done": False})
+        return json.dumps({**_EMPTY, "tool_calls": [{"tool": "read_mail", "args": {}}]})
+
+    gw = Gateway(FakeProvider(respond), mode="live", cassette=None, pricing={})
+    run_goal(g, tmp_path, gw, gw)
+    assert seen and "M-0001" in seen[0] and "no messages" not in seen[0], seen[:1]
+
+
+def test_render_markdown_reports_the_models_that_answered():
+    from keystone_agent.llm.general_eval import EvalRow, render_markdown
+
+    rows = [
+        EvalRow("a", "answer", "general", True, "ok", 3, models={"fallback-m": 2, "primary-m": 1}),
+        EvalRow("b", "act", "general", False, "no", 1, models={"fallback-m": 1}),
+    ]
+    out = render_markdown(rows, "primary-m")
+    assert "Models that answered: `fallback-m` x3, `primary-m` x1." in out
+    assert "fallback-m x2, primary-m x1" in out  # per row
+    assert "none (configured: `primary-m`)" in render_markdown([EvalRow("c", "act", "?", None, "x")], "primary-m")
