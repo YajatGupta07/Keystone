@@ -2454,8 +2454,12 @@ class Engine:
 
     def _observe_meetings(self, ctx: _Wake) -> None:
         """A declined RSVP escalates once per (meeting, party), with the meeting as evidence.
-        Accepted and tentative answers never escalate."""
+        Only this job's meetings (the key of one of its intents). Accepted and tentative
+        answers never escalate."""
+        mine = set(self.state(ctx.job_id).intents)  # this job's intent keys
         for m in sorted(self.world.store.query("meeting"), key=lambda r: r["id"]):
+            if m.get("idempotency_key") not in mine:
+                continue
             for party, response in sorted(m["rsvps"].items()):
                 if response != "declined":
                     continue

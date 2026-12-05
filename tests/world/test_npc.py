@@ -105,7 +105,9 @@ def _rsvp_sim(tmp_path, rsvps):
     scenario = load_scenario(ROOT / "scenarios" / "A3-late-submittals.yaml")
     scenario = scenario.model_copy(update={"rsvps": rsvps})
     gw = Gateway(FakeProvider(a3_fake_responder), mode="live", cassette=None, pricing={})
-    return Simulation(scenario, tmp_path, gw, gw)
+    sim = Simulation(scenario, tmp_path, gw, gw)
+    sim.clock.pop_due(datetime(2100, 1, 1))  # drop the start-up timers: tests fire by hand
+    return sim
 
 
 def test_scripted_rsvp_patches_meeting(tmp_path):
@@ -118,7 +120,8 @@ def test_scripted_rsvp_patches_meeting(tmp_path):
     try:
         timer = Timer(0, datetime(2027, 1, 12, 10), {"kind": "rsvp", "index": 0, "tries": 0})
         assert sim._handle(timer) is None  # no meeting yet: re-scheduled, no wake
-        assert sim.clock.next_at() is not None
+        retry = [t for t in sim.clock.pop_due(datetime(2027, 3, 1)) if t.payload["kind"] == "rsvp"]
+        assert [(t.at, t.payload["tries"]) for t in retry] == [(datetime(2027, 1, 12, 9), 1)]  # clock now + 1 business day
         for i in (1, 2):  # an older meeting about the item, then a newer one
             sim.world.meeting_create(
                 "M", datetime(2027, 1, 20), datetime(2027, 1, 20, 1), ["P-PM", "V-VOLTA"],
@@ -142,8 +145,35 @@ def test_scripted_rsvp_dropped_after_five_tries(tmp_path):
     sim = _rsvp_sim(tmp_path, [rsvp])
     try:
         assert sim._handle(Timer(0, T0, {"kind": "rsvp", "index": 0, "tries": 4})) is None
-        assert sim.clock.next_at() is not None  # only the scenario's own timers remain
+        assert not [t for t in sim.clock.pop_due(datetime(2030, 1, 1))
+                    if t.payload["kind"] == "rsvp"]  # nothing left pending
         sim_events = [e for e in sim.store.events() if e.kind == "sim_event"]
         assert sim_events[-1].payload["rsvp_dropped"]["party_id"] == "V-VOLTA"
+    finally:
+        sim.close()
+
+
+def test_scripted_rsvp_requires_attendee(tmp_path):
+    from keystone_agent.harness.clock import Timer
+    from keystone_agent.harness.scenario import ScriptedRsvp
+
+    rsvp = ScriptedRsvp(party_id="V-VOLTA", at="day+1 10:00", response="accepted",
+                        about=["S-262300-01"])
+    sim = _rsvp_sim(tmp_path, [rsvp])
+    try:
+        timer = Timer(0, datetime(2027, 1, 12, 10), {"kind": "rsvp", "index": 0, "tries": 0})
+        for i, who in enumerate((["P-PM", "V-VOLTA"], ["P-PM", "V-POLAR"]), 1):
+            sim.world.meeting_create(
+                "M", datetime(2027, 1, 20), datetime(2027, 1, 20, 1), who, ["S-262300-01"], "",
+                f"km{i}",
+            )
+        assert sim._handle(timer) == "inbound"
+        assert sim.store.get("meeting", "MTG-0001")["rsvps"]["V-VOLTA"] == "accepted"
+        assert "V-VOLTA" not in sim.store.get("meeting", "MTG-0002")["rsvps"]
+        other = ScriptedRsvp(party_id="V-STEADY", at="day+1", response="accepted",
+                             about=["S-262300-01"])
+        sim.scenario.rsvps.append(other)  # in neither meeting: the "not there yet" path
+        assert sim._handle(Timer(1, datetime(2027, 1, 12, 10),
+                                 {"kind": "rsvp", "index": 1, "tries": 0})) is None
     finally:
         sim.close()

@@ -319,3 +319,22 @@ def test_doc_file_explicit_id_and_conflict(svc, store):
 def test_doc_file_rejects_unknown_message(svc):
     with pytest.raises(KeyError):
         svc.doc_file("M-9999", "ack", None, "d1")
+
+
+def test_meeting_create_on_meeting_fires_once_incl_torn_repair(store, clock):
+    seen = []
+    svc = WorldService(store, clock, on_meeting=seen.append)
+    start = T0 + timedelta(days=3)
+    args = {
+        "title": "FAT", "start": start, "end": start + timedelta(hours=1),
+        "attendees": ["P-PM", "V-VOLTA"], "about": [], "agenda": "", "idempotency_key": "m1",
+    }
+    svc.meeting_create(**args)
+    svc.meeting_create(**args)  # effect already recorded: no callback
+    assert [m["id"] for m in seen] == ["MTG-0001"]
+    (m,) = store.query("meeting")
+    store.append("entity_upsert", {"entity": "meeting", "id": "MTG-0009",
+                                   "data": {**m, "id": "MTG-0009", "idempotency_key": "m2"}}, T0)
+    svc.meeting_create(**{**args, "idempotency_key": "m2"})  # torn repair: fires once
+    svc.meeting_create(**{**args, "idempotency_key": "m2"})
+    assert [m["id"] for m in seen] == ["MTG-0001", "MTG-0009"]

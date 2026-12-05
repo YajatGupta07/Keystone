@@ -11,3 +11,4 @@ runs/
 *.key
 .groq_key
 .gemini_key
+.DS_Store

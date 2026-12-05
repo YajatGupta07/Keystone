@@ -290,13 +290,13 @@ class Simulation:
         self.npc.on_meeting(meeting)
 
     def _fire_rsvp(self, p: dict, now: datetime) -> str | None:
-        """A scripted RSVP: patch the newest meeting whose ``about`` intersects the script's
+        """A scripted RSVP: patch the newest meeting the party attends whose ``about`` intersects the script's
         (newest = highest MTG number). No such meeting yet: try again one business day later,
         at most 5 tries in all, then drop it with a ``sim_event``."""
         r = self.scenario.rsvps[p["index"]]
         found = [
             m for m in self._store.query("meeting")
-            if set(m.get("about") or []) & set(r.about)
+            if set(m.get("about") or []) & set(r.about) and r.party_id in m["attendees"]
         ]
         if not found:
             if p["tries"] + 1 >= 5:

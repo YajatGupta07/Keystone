@@ -3867,7 +3867,18 @@ def _meeting_env(tmp_path, response):
         "meeting", "MTG-0001", {"rsvps": {"P-PM": "needsAction", "V-VOLTA": response}}, "rv1", [],
     )
     job = env.engine.start_job(GOAL)
+    _own(env, job, "km1")
     return env, job
+
+
+def _own(env, job, key):
+    """Give the job an intent whose key is the meeting's idempotency key."""
+    action = {
+        "type": "schedule_meeting", "step_id": "m", "target": {},
+        "args": {"title": "x", "start": "2027-01-20T10:00:00", "attendees": ["P-PM"], "about": []},
+        "evidence": [{"kind": "record", "id": "S-262300-01"}], "confidence": 0.9, "rationale": "r",
+    }
+    env.ledger.append(job, EventKind.intent, {"key": key, "action": action, "tier": 1}, T0)
 
 
 def _declines(env, job):
@@ -3893,3 +3904,11 @@ def test_accepted_rsvp_no_escalation(tmp_path):
         env, job = _meeting_env(tmp_path / response, response)
         env.engine.wake(job, "start")
         assert _declines(env, job) == []
+
+
+def test_decline_escalates_only_in_the_job_that_owns_the_meeting(tmp_path):
+    env, job_a = _meeting_env(tmp_path, "declined")
+    job_b = env.engine.start_job(GOAL)
+    env.engine.wake(job_b, "start")
+    env.engine.wake(job_a, "start")
+    assert len(_declines(env, job_a)) == 1 and _declines(env, job_b) == []

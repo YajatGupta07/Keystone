@@ -238,6 +238,8 @@ class WorldService:
         existing = self._store.query("meeting", idempotency_key=idempotency_key)
         if existing:  # crashed after the meeting landed, before effect_recorded
             self._record_effect(idempotency_key, "meeting_create", {"meeting_id": existing[0]["id"]})
+            if self._on_meeting is not None:  # the crash may have come before the callback
+                self._on_meeting(existing[0])
             return MeetingResult(meeting_id=existing[0]["id"], duplicate=True)
         n = len(self._store.query("meeting")) + 1
         while self._store.get("meeting", f"MTG-{n:04d}") is not None:
