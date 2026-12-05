@@ -131,3 +131,101 @@ def test_status_prints_no_addresses(home, monkeypatch):
     assert "slack credential: present" in r.output
     for secret in ("@", "U123ABC", "xoxb", "tok-old"):
         assert secret not in r.output
+
+
+@pytest.mark.parametrize("content", ["[]", "null", '"x"', "{}"])
+def test_non_object_token_file_raises_auth_error_and_status_is_invalid(home, content):
+    home.mkdir()
+    (home / "google_token.json").write_text(content)
+    with pytest.raises(ConnectorAuthError):
+        auth.google_access_token(home / "google_token.json")
+    (home / "connectors.toml").write_text('enabled = ["gmail"]\n')
+    r = runner.invoke(cli.app, ["connectors", "status"])
+    assert r.exit_code == 0
+    assert "google credential: invalid" in r.output
+
+
+def test_status_missing_token(home):
+    home.mkdir()
+    (home / "connectors.toml").write_text('enabled = ["gmail"]\n')
+    assert "google credential: missing" in runner.invoke(cli.app, ["connectors", "status"]).output
+
+
+def test_persist_failure_raises_auth_error(tmp_path, monkeypatch):
+    tok = tmp_path / "t.json"
+    auth._write_secret(tok, _creds(True).to_json())
+    monkeypatch.setattr(Credentials, "refresh", lambda self, r: setattr(self, "expiry", None))
+
+    def boom(*a):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(auth, "_write_secret", boom)
+    with pytest.raises(ConnectorAuthError):
+        auth.google_access_token(tok)
+
+
+def test_rewrite_tightens_existing_0644_file(tmp_path):
+    tok = tmp_path / "t.json"
+    tok.write_text("old")
+    tok.chmod(0o644)
+    auth._write_secret(tok, "new")
+    assert _mode(tok) == 0o600
+    assert tok.read_text() == "new"
+
+
+def test_failed_replace_keeps_original_and_leaves_no_temp(tmp_path, monkeypatch):
+    tok = tmp_path / "google_token.json"
+    tok.write_text("original")
+
+    def boom(*a):
+        raise OSError("nope")
+
+    monkeypatch.setattr(auth.os, "replace", boom)
+    with pytest.raises(OSError):
+        auth._write_secret(tok, "new")
+    assert tok.read_text() == "original"
+    assert list(tmp_path.glob(".google_token.json.*")) == []
+
+
+def test_temp_file_is_0600_before_any_write(tmp_path, monkeypatch):
+    modes = []
+    real = auth.tempfile.mkstemp
+
+    def spy(*a, **k):
+        fd, name = real(*a, **k)
+        modes.append(_mode(type(tmp_path)(name)))
+        return fd, name
+
+    monkeypatch.setattr(auth.tempfile, "mkstemp", spy)
+    auth._write_secret(tmp_path / "t.json", "x")
+    assert modes == [0o600]
+
+
+def test_existing_loose_dir_tightened_to_0700(home):
+    home.mkdir()
+    home.chmod(0o755)
+    auth.slack_save("t")
+    assert _mode(home) == 0o700
+
+
+def test_fsync_before_replace(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(auth.os, "fsync", lambda fd: calls.append("fsync"))
+    real = auth.os.replace
+    monkeypatch.setattr(auth.os, "replace", lambda a, b: (calls.append("replace"), real(a, b)))
+    auth._write_secret(tmp_path / "t.json", "x")
+    assert calls == ["fsync", "replace"]
+
+
+def test_error_names_channel(tmp_path):
+    with pytest.raises(ConnectorAuthError) as e:
+        auth.google_access_token(tmp_path / "none.json", channel="calendar")
+    assert e.value.channel == "calendar"
+
+
+def test_connect_slack_warns_when_env_set(home, monkeypatch):
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt: "xoxb-fake")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-env")
+    r = runner.invoke(cli.app, ["connect", "slack"])
+    assert "env SLACK_BOT_TOKEN overrides the stored file" in r.output
+    assert "xoxb" not in r.output.replace("env SLACK_BOT_TOKEN", "")

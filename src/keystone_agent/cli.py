@@ -669,6 +669,8 @@ def connect_slack() -> None:
         raise typer.BadParameter("empty token")
     auth.slack_save(token)
     typer.echo("slack: token stored")
+    if os.environ.get("SLACK_BOT_TOKEN"):
+        typer.echo("warning: env SLACK_BOT_TOKEN overrides the stored file")
 
 
 @connectors_app.command("status")
