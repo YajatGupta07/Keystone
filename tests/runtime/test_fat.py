@@ -193,7 +193,11 @@ def test_schedule_apply_noop_when_unchanged():
     report is "no news", and the job is done after a pass), so call the entry directly."""
     from types import SimpleNamespace
 
-    from keystone_agent.runtime.orchestrator import CascadeCtx, _schedule_apply
+    from keystone_agent.runtime.orchestrator import (
+        CascadeCtx,
+        _schedule_apply,
+        _schedule_apply_ok,
+    )
     from keystone_agent.world.models import Activity
 
     act = Activity(id="FAT-SWGR-2A", name="FAT", duration_days=24, predecessors=[],
@@ -201,12 +205,13 @@ def test_schedule_apply_noop_when_unchanged():
     submitted = []
     eng = SimpleNamespace(world=SimpleNamespace(schedule_get=lambda: [act]),
                           _submit=lambda *a: submitted.append(a))
-    ctx = CascadeCtx("CAS-1", 1, {"fat_report": {"equipment_id": "SWGR-2A", "message_id": "M-1", "quote": "q"},
-                      "slip_days": 14},
-                     lambda c: 0, engine=eng)
+    fat = {"equipment_id": "SWGR-2A", "message_id": "M-1", "quote": "q"}
+    ctx = CascadeCtx("CAS-1", 1, {"fat_report": fat, "slip_days": 14}, lambda c: 0, engine=eng)
     ctx.shared["slip"] = {"id": "cascade:CAS-1:slip_impact"}
     out = _schedule_apply(ctx)
     assert out == {"schedule": "FAT-SWGR-2A=24"} and submitted == []  # 10 + 14 is already 24
+    assert "already 24 days" in ctx.detail
+    assert _schedule_apply_ok(ctx, out)[0]
 
 
 def test_second_retest_date_one_new_update(tmp_path):

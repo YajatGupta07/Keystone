@@ -15,7 +15,8 @@ The FAT chain (O2): ``fat_apply`` -> ``slip_impact`` + ``ship_release_check`` ->
 ``delivery_reconfirm`` + ``pm_alert``; ``schedule_apply`` writes the slip, ``retest_meeting``
 books the witness, ``pm_alert`` also posts to the PM's team channel. The entries act through
 the engine (``ctx.engine``, ``ctx.wake``): every write is an engine apply through the gate,
-every email a chase through ``_submit``, so nothing here bypasses the gate, the outbox or the policy rules.
+every email a chase through ``_submit``, so nothing here bypasses the gate, the outbox or the
+policy rules.
 """
 
 from __future__ import annotations
@@ -293,7 +294,8 @@ def _schedule_apply(ctx: CascadeCtx) -> dict[str, Any]:
             raise ToolUnavailable
     # the output is the same either way, so a resume derives the same call as a clean run
     ctx.shared["schedule"] = (f"FAT-{eq}", target)
-    ctx.detail = f"FAT-{eq} set to {target} days (baseline {baseline} + slip {slip})"
+    verb = "already" if target == act.duration_days else "set to"
+    ctx.detail = f"FAT-{eq} {verb} {target} days (baseline {baseline} + slip {slip})"
     return {"schedule": f"FAT-{eq}={target}"}
 
 
