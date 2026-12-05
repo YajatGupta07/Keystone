@@ -723,7 +723,7 @@ class Explainer:
             raise ValueError(f"unknown intent key {ref!r}")
         raise ValueError(
             f"unknown ref {ref!r}: pass D-<decision seq>, E-<escalation seq>, an AP- approval "
-            "id, or an intent key (or a unique prefix of at least 8 characters)"
+            "id, an MTG- meeting id, an M- message id the agent sent, or an intent key (or a unique prefix of at least 8 characters)"
         )
 
     def _meeting_note(self, ref: str) -> str:

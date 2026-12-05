@@ -314,3 +314,14 @@ def test_story_renders_team_post_and_meeting():
     assert "card email" not in html
     assert "card meeting" in html and "Factory test plan" in html
     assert "Xylo Co." in html and "accepted" in html and "12 Jan" in html
+
+
+def test_team_post_not_counted_as_email_sent():
+    post = {"action": {"type": "post_team_update", "step_id": "s1", "target": {"party_id": "V-X"},
+                       "args": {"text": "hi", "about": []}, "evidence": []}, "key": "K-T"}
+    html = plain(ev(1, "intent", post), ev(2, "effect_executed", {"key": "K-T", "result": {"message_id": "M-9"}}))
+    assert "team posts" in html and "emails sent" in html
+    from keystone_agent.story import build_story
+    stats = build_story({"events": [ev(1, "intent", post), ev(2, "effect_executed", {"key": "K-T", "result": {"message_id": "M-9"}})],
+                         "messages": {}, "parties": {}})["stats"]
+    assert (stats["sent"], stats["team"]) == (0, 1)

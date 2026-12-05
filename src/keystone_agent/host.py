@@ -263,7 +263,7 @@ class Host:
             view.update(title=a.get("title"), start=a.get("start"), end=a.get("end"),
                         attendees=list(a.get("attendees", [])), about=list(a.get("about", [])),
                         agenda=a.get("agenda"))
-        elif action.type in ("update_schedule", "post_team_update", "file_document"):
+        elif action.type != "send_email":
             view["args"] = dict(action.args)
         return view
 

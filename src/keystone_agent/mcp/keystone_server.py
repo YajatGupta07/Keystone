@@ -325,6 +325,7 @@ def build_keystone_server(host: Host) -> MCPServer:
         - "D-<seq>": a decision (the seq of a `decision` event in get_trail);
         - "E-<seq>": an escalation (list_refusals returns these);
         - an approval id ("AP-...", from list_approvals);
+        - a meeting id ("MTG-...") or a message id ("M-...") the agent sent or posted;
         - an intent key (64 hex characters) or a unique prefix of at least 8.
         Returns, from the ledger and world only (nothing is re-computed or guessed): the
         decision (time, the wake it was made in, the sha256 of the state card the model

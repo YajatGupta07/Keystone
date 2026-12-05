@@ -340,7 +340,7 @@ def build_story(data: dict, include_report: bool = True) -> dict:
     outbox: dict[str, dict] = {}  # intent key -> mutable card state
     approvals: dict[str, str] = {}  # approval_id -> key
     asked_at: dict[str, str] = {}  # approval_id -> sim_time it was requested
-    stats = {"sent": 0, "replies": 0, "esc": 0, "auto": 0, "human": 0, "restarts": 0, "llm": 0}
+    stats = {"sent": 0, "team": 0, "replies": 0, "esc": 0, "auto": 0, "human": 0, "restarts": 0, "llm": 0}
     models: dict[str, None] = {}
     goal, first, last = "", None, None
 
@@ -443,7 +443,7 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                         s["log"].append(("t", "retried"))
                     s["log"].append(("t", f"sent {mid}"))
                     s["msg"] = mid
-                    stats["sent"] += 1
+                    stats["team" if s["action"].get("type") == "post_team_update" else "sent"] += 1
                 elif r.get("meeting_id"):
                     s["meeting"] = r["meeting_id"]
                     s["log"].append(("t", f"scheduled {r['meeting_id']}"))
@@ -655,7 +655,7 @@ def _page(scenario: str, goal: str, first: str | None, last: str | None, stats: 
         fake = any("fake" in m.lower() for m in models)
         mod = f"<p class=dim>model: {e(', '.join(models))}</p>" + (
             "<p><span class='badge fake'>test-only scripted model, not a real LLM</span></p>" if fake else "")
-    cells = [("emails sent", stats["sent"]), ("replies read", stats["replies"]),
+    cells = [("emails sent", stats["sent"]), ("team posts", stats["team"]), ("replies read", stats["replies"]),
              ("escalations", stats["esc"]), ("approvals (auto)", stats["auto"]),
              ("approvals (human)", stats["human"]),
              ("restarts", stats["restarts"]), ("LLM calls", stats["llm"])]

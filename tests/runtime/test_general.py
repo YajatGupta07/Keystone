@@ -417,3 +417,15 @@ def test_explain_team_post_message_ref(tmp_path):
         assert out.actions[0].type == "post_team_update" and out.actions[0].evidence
     finally:
         sim.close()
+
+
+def test_load_run_reads_meetings_from_a_real_run_dir(tmp_path):
+    from keystone_agent.story import load_run, render_story
+
+    sim = run(tmp_path, meeting(["P-PM"]))
+    try:
+        data = load_run(tmp_path)
+        assert [m["title"] for m in data["meetings"].values()] == ["SWGR-2A factory test plan"]
+        assert 'card meeting' in render_story("G", data)
+    finally:
+        sim.close()
