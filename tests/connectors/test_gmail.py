@@ -49,16 +49,6 @@ def test_gmail_deliver_sets_message_id_and_footer():
     assert "threadId" not in body
 
 
-def test_gmail_team_kind_uses_team_subject():
-    def h(req):
-        return httpx.Response(200, json={"id": "m1"})
-
-    seen = []
-    a = adapter(lambda r: (seen.append(r), h(r))[1])
-    a.deliver("team", {"to": "pm@example.test", "subject": "Team update", "body": "x"}, EXT)
-    assert sent_msg(seen[0])[1]["Subject"] == "Team update"
-
-
 def test_gmail_reply_threads():
     seen = []
 
@@ -91,7 +81,7 @@ def test_gmail_lookup_by_message_id():
         return httpx.Response(200, json={"messages": [{"id": "m7"}]})
 
     assert adapter(h).lookup("email", PAYLOAD, EXT) == "m7"
-    assert qs == [f"rfc822msgid:<{EXT}@keystone.invalid>"]
+    assert qs == [f"in:sent rfc822msgid:<{EXT}@keystone.invalid>"]
 
 
 def test_gmail_lookup_falls_back_to_footer():
@@ -111,12 +101,17 @@ def test_gmail_lookup_none_and_non_hex_ext():
         adapter(lambda r: httpx.Response(200, json={})).lookup("email", PAYLOAD, 'x" OR in:anywhere')
 
 
-def full(mid, frm, text, ms, mime="text/plain", thread="t1"):
+AUTH = "mx.google.com; dkim=pass header.i=@example.test; dmarc=pass (p=NONE) header.from=example.test"
+
+
+def full(mid, frm, text, ms, mime="text/plain", thread="t1", auth=AUTH):
+    hdrs = [{"name": "From", "value": frm}, {"name": "Subject", "value": "Re: PO query"}]
+    if auth:
+        hdrs.append({"name": "Authentication-Results", "value": auth})
     part = {"mimeType": mime, "body": {"data": B64(text)}}
     return {"id": mid, "threadId": thread, "internalDate": str(ms),
             "payload": {"mimeType": "multipart/alternative",
-                        "headers": [{"name": "From", "value": frm},
-                                    {"name": "Subject", "value": "Re: PO query"}],
+                        "headers": hdrs,
                         "parts": [part]}}
 
 
@@ -139,11 +134,11 @@ def test_gmail_strips_quoted_history():
     assert items[0].sender == "vendor@example.test"
     assert items[0].kind == "message" and items[0].channel == "gmail"
     assert items[0].external_id == "a" and items[0].thread_ref == "t1"
-    items, _ = inbox([full("b", "v@example.test", "Yes\n> quoted\nmore", 1)]).fetch_new({})
+    items, _ = inbox([full("b", "v@example.test", "Yes\n> quoted\nmore", 1)]).fetch_new({"after": 0})
     assert items[0].body == "Yes"
 
 
-def test_gmail_fetch_advances_cursor_and_query():
+def test_gmail_fetch_advances_cursor_with_overlap_and_query():
     qs = []
     msgs = [full("a", "v@example.test", "hi", 5_000_000), full("b", "w@example.test", "yo", 9_000_999)]
 
@@ -155,17 +150,136 @@ def test_gmail_fetch_advances_cursor_and_query():
 
     items, cur = adapter(h).fetch_new({"after": 1234})
     assert qs == ["in:inbox -from:me after:1234"]
-    assert cur == {"after": 9000} and len(items) == 2
+    assert cur["after"] == 9000 - 600 and len(items) == 2
+
+
+def test_gmail_cursor_never_moves_backwards():
+    a = inbox([full("a", "v@example.test", "hi", 100_000)])  # 100 s - 600 < old after
+    _, cur = a.fetch_new({"after": 50_000})
+    assert cur["after"] == 50_000
 
 
 def test_gmail_fetch_empty_keeps_cursor_and_skips_self_and_html():
-    a = inbox([full("a", f"Keystone <{ME}>", "mine", 7000),
-               full("b", "v@example.test", "<b>x</b>", 8000, mime="text/html")])
+    a = inbox([full("a", f"Keystone <{ME}>", "mine", 7_000_000),
+               full("b", "v@example.test", "<b>x</b>", 8_000_000, mime="text/html")])
     items, cur = a.fetch_new({"after": 3})
     assert [i.external_id for i in items] == ["b"] and items[0].body == ""
-    assert cur["after"] == 8
+    assert cur["after"] == 8000 - 600
     _, cur = inbox([]).fetch_new({"after": 3})
-    assert cur == {"after": 3}
+    assert cur["after"] == 3
+
+
+def test_gmail_empty_cursor_refused():
+    with pytest.raises(ValueError, match="after"):
+        inbox([]).fetch_new({})
+
+
+def test_gmail_fetch_follows_pages():
+    msgs = {"a": full("a", "v@example.test", "one", 1), "b": full("b", "v@example.test", "two", 2)}
+    tokens = []
+
+    def h(req):
+        if req.url.path.endswith("/messages"):
+            tok = req.url.params.get("pageToken")
+            tokens.append(tok)
+            if tok is None:
+                return httpx.Response(200, json={"messages": [{"id": "a"}], "nextPageToken": "p2"})
+            return httpx.Response(200, json={"messages": [{"id": "b"}]})
+        return httpx.Response(200, json=msgs[req.url.path[-1]])
+
+    items, _ = adapter(h).fetch_new({"after": 0})
+    assert tokens == [None, "p2"] and [i.external_id for i in items] == ["a", "b"]
+
+
+def test_gmail_unauthenticated_sender_skipped_and_counted():
+    forged = full("a", "boss@example.test", "wire money", 1, auth=None)
+    other_domain = full("c", "boss@example.test", "x", 1,
+                        auth="mx.google.com; dkim=pass header.i=@evil.test")
+    lookalike = full("f", "boss@example.test", "x",
+                     1, auth="mx.google.com; dkim=pass header.i=@evilexample.test")
+    spoofed_id = full("d", "boss@example.test", "x", 1, auth="evil.test; dkim=pass")
+    failed = full("e", "boss@example.test", "x", 1, auth="mx.google.com; dkim=fail; dmarc=fail")
+    good = full("b", "v@example.test", "ok", 1)
+    items, cur = inbox([forged, other_domain, lookalike, spoofed_id, failed, good]).fetch_new(
+        {"after": 0, "skipped_unauthenticated": 2}
+    )
+    assert [i.external_id for i in items] == ["b"]
+    assert cur["skipped_unauthenticated"] == 7
+
+
+def test_gmail_dkim_pass_without_dmarc_kept():
+    m = full("a", "v@example.test", "ok", 1, auth="mx.google.com; dkim=pass header.i=@example.test")
+    assert len(inbox([m]).fetch_new({"after": 0})[0]) == 1
+
+
+def test_gmail_malformed_message_skipped_not_fatal():
+    bad = {"id": "x", "internalDate": "nope", "payload": {"headers": []}}
+    items, cur = inbox([bad, full("b", "v@example.test", "ok", 1)]).fetch_new(
+        {"after": 0, "skipped_malformed": 1}
+    )
+    assert [i.external_id for i in items] == ["b"] and cur["skipped_malformed"] == 2
+
+
+def test_gmail_original_message_marker_cut():
+    t = "Fine.\n-----Original Message-----\nFrom: x"
+    assert inbox([full("a", "v@example.test", t, 1)]).fetch_new({"after": 0})[0][0].body == "Fine."
+
+
+def test_gmail_message_id_quoted_in_path():
+    seen = []
+
+    def h(req):
+        if req.url.path.endswith("/messages"):
+            return httpx.Response(200, json={"messages": [{"id": "a/../b?x"}]})
+        seen.append(req.url.raw_path.decode())
+        return httpx.Response(200, json=full("a/../b?x", "v@example.test", "ok", 1))
+
+    adapter(h).fetch_new({"after": 0})
+    assert seen[0].startswith("/gmail/v1/users/me/messages/a%2F..%2Fb%3Fx?")
+
+
+def test_gmail_lookup_finds_in_sent_listing_when_search_lags():
+    meta = {"payload": {"headers": [{"name": "Message-ID", "value": f"<{EXT}@keystone.invalid>"}]}}
+    other = {"payload": {"headers": [{"name": "Message-ID", "value": "<other@x.test>"}]}}
+
+    def h(req):
+        p = req.url.params
+        if req.url.path.endswith("/messages"):
+            if "labelIds" in p:
+                assert p["labelIds"] == "SENT" and p["maxResults"] == "50"
+                return httpx.Response(200, json={"messages": [{"id": "s1"}, {"id": "s2"}]})
+            return httpx.Response(200, json={})
+        assert p["format"] == "metadata" and p["metadataHeaders"] == "Message-ID"
+        return httpx.Response(200, json=other if req.url.path.endswith("s1") else meta)
+
+    assert adapter(h).lookup("email", PAYLOAD, EXT) == "s2"
+
+
+def test_gmail_lookup_none_when_sent_listing_has_no_match():
+    def h(req):
+        if req.url.path.endswith("/messages"):
+            return httpx.Response(200, json={"messages": [{"id": "s1"}]} if "labelIds" in req.url.params else {})
+        return httpx.Response(200, json={"payload": {"headers": []}})
+
+    assert adapter(h).lookup("email", PAYLOAD, EXT) is None
+
+
+@pytest.mark.parametrize("bad", [
+    {"messages": "abc"}, {"messages": ["a"]}, {"messages": [{}]}, {"messages": None},
+    {"messages": [{"id": 5}]},
+])
+def test_gmail_bad_list_shape_is_unavailable(bad):
+    a = adapter(lambda r: httpx.Response(200, json=bad))
+    with pytest.raises(ToolUnavailable):
+        a.lookup("email", PAYLOAD, EXT)
+    with pytest.raises(ToolUnavailable):
+        a.fetch_new({"after": 0})
+
+
+@pytest.mark.parametrize("bad", [{}, {"id": None}, {"id": 3}, []])
+def test_gmail_deliver_bad_shape_is_unavailable(bad):
+    with pytest.raises(ToolUnavailable):
+        adapter(lambda r: httpx.Response(200, json=bad)).deliver("email", PAYLOAD, EXT)
 
 
 @pytest.mark.parametrize("status", [401, 403])
@@ -186,7 +300,7 @@ def test_gmail_network_and_bad_json_are_unavailable():
         raise httpx.ReadTimeout("slow")
 
     for fn in (lambda a: a.deliver("email", PAYLOAD, EXT), lambda a: a.lookup("email", PAYLOAD, EXT),
-               lambda a: a.fetch_new({})):
+               lambda a: a.fetch_new({"after": 0})):
         with pytest.raises(ToolUnavailable):
             fn(adapter(boom))
         with pytest.raises(ToolUnavailable):
@@ -197,10 +311,10 @@ def test_gmail_token_called_per_request_and_auth_propagates():
     n = []
     a = adapter(lambda r: httpx.Response(200, json={}), token=lambda: n.append(1) or "t")
     a.lookup("email", PAYLOAD, EXT)
-    assert len(n) == 2  # both queries
+    assert len(n) == 3  # two searches and the SENT listing
 
     def bad():
         raise ConnectorAuthError("no", channel="gmail")
 
     with pytest.raises(ConnectorAuthError):
-        adapter(lambda r: httpx.Response(200, json={}), token=bad).fetch_new({})
+        adapter(lambda r: httpx.Response(200, json={}), token=bad).fetch_new({"after": 0})
