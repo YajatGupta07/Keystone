@@ -44,6 +44,7 @@ class Rig:
         self.tmp, self.run_id, self.crash = tmp_path, run_id, CrashHook(crash_at)
         self.adapters = {c: FakeAdapter(c) for c in ("gmail", "slack", "calendar")}
         self.clock = VirtualClock(T0)
+        self.sent, self.meetings = [], []  # what the simulated NPCs would be told about
         self.restart(seed=True)
 
     def restart(self, seed=False):
@@ -52,7 +53,8 @@ class Rig:
             load_seed(self.store, SEED, T0)
         self.router = ChannelRouter(self.config, self.adapters, self.run_id)
         self.world = WorldService(
-            self.store, self.clock, router=self.router, crash_hook=self.crash
+            self.store, self.clock, on_outbound=self.sent.append, on_meeting=self.meetings.append,
+            router=self.router, crash_hook=self.crash,
         )
         self.ledger = Ledger(self.tmp / "ledger.db")
         self.outbox = Outbox(self.ledger, self.world, self.crash)
@@ -245,3 +247,166 @@ def test_auth_error_escalates_once_and_retries(tmp_path):
     rig.adapters["gmail"].fail_next = None
     engine.wake(job, "retry")
     assert len(rig.adapters["gmail"].delivered) == 1 and len(messages(rig)) == 1
+
+
+# ---- review fixes ----------------------------------------------------------------
+
+
+def team(party="P-PM", step="t1"):
+    return Action(
+        type="post_team_update", step_id=step, target={"party_id": party},
+        args={"text": "FAT slipped", "about": []},
+        evidence=[EvidenceRef(kind="record", id="S-262300-01")], confidence=0.9, rationale="r",
+    )
+
+
+def meeting(step="m1"):
+    return Action(
+        type="schedule_meeting", step_id=step, target={},
+        args={"title": "T", "start": "2027-01-14T09:00:00", "end": "2027-01-14T10:00:00",
+              "attendees": ["P-PM", "KEYSTONE"], "about": [], "agenda": "A"},
+        evidence=[EvidenceRef(kind="record", id="S-262300-01")], confidence=0.9, rationale="r",
+    )
+
+
+def po():
+    return Action(
+        type="issue_po", step_id="order-1", target={"party_id": "V-VOLTA", "package": "SWGR-2A"},
+        args={"subject": "PO", "body": "B", "about": ["SWGR-2A"]},
+        evidence=[EvidenceRef(kind="record", id="S-262300-01")], confidence=0.9, rationale="r",
+    )
+
+
+def test_lookup_failure_never_voids_a_delivered_send(tmp_path):
+    rig = Rig(tmp_path, crash_at="after_deliver:send_email")
+    a = email()
+    with pytest.raises(SimulatedCrash):
+        rig.run(a)
+    rig.restart()
+    gmail = rig.adapters["gmail"]
+    gmail.fail_lookup = ToolUnavailable("down")
+    rig.store.append(
+        "entity_patch", {"entity": "submittal", "id": "S-262300-01", "patch": {"status": "x"}}, T0
+    )
+    out = rig.run(a)
+    assert out.status == "failed" and out.error == "tool_unavailable"
+    assert messages(rig) == []
+    gmail.fail_lookup = None
+    assert rig.run(a).status == "executed"
+    assert len(gmail.delivered) == 1 and len(messages(rig)) == 1
+    assert fold(rig.ledger.events(JOB)).intents[out.key].status == "confirmed"
+
+
+def test_lookup_auth_failure_is_connector_auth(tmp_path):
+    rig = Rig(tmp_path, crash_at="after_deliver:send_email")
+    a = email()
+    with pytest.raises(SimulatedCrash):
+        rig.run(a)
+    rig.restart()
+    rig.adapters["gmail"].fail_lookup = ConnectorAuthError("401")
+    out = rig.run(a)
+    assert out.error == "connector_auth" and out.channel == "gmail" and messages(rig) == []
+
+
+def test_reconcile_records_adapter_only_send_even_if_gate_now_refuses(tmp_path):
+    rig = Rig(tmp_path, crash_at="after_deliver:send_email")
+    a = email()
+    with pytest.raises(SimulatedCrash):
+        rig.run(a)
+    rig.restart()
+    rig.store.append(  # the ball moves to the architect: the gate would now refuse the chase
+        "entity_patch",
+        {"entity": "submittal", "id": "S-262300-01", "patch": {"ball_in_court": "ARCH"}}, T0,
+    )
+    assert rig.run(a).status == "blocked"  # the gate alone would strand the delivered mail
+    (key,) = fold(rig.ledger.events(JOB)).intents
+    assert rig.outbox.reconcile(JOB, T0) == [key]
+    assert len(messages(rig)) == 1 and len(rig.adapters["gmail"].delivered) == 1
+    assert fold(rig.ledger.events(JOB)).intents[key].status == "confirmed"
+    assert rig.outbox.reconcile(JOB, T0) == []
+
+
+def test_reconcile_leaves_intent_when_lookup_fails_or_nothing_delivered(tmp_path):
+    rig = Rig(tmp_path, crash_at="after_deliver:send_email")
+    a = email()
+    with pytest.raises(SimulatedCrash):
+        rig.run(a)
+    rig.restart()
+    rig.adapters["gmail"].fail_lookup = ToolUnavailable("down")
+    assert rig.outbox.reconcile(JOB, T0) == [] and messages(rig) == []
+    rig.adapters["gmail"].fail_lookup = None
+    (tmp_path / "o").mkdir()
+    other = Rig(tmp_path / "o")
+    out = other.outbox.submit(JOB, a, Gate().check(a, JobState(job_id=JOB), other.world), T0)
+    assert out.status == "awaiting_approval"
+    assert other.outbox.reconcile(JOB, T0) == []
+    assert other.adapters["gmail"].lookups == 0 and not other.adapters["gmail"].delivered
+
+
+def test_awaiting_approval_touches_no_adapter(tmp_path):
+    rig = Rig(tmp_path)
+    a = email()  # team posts and PM meetings are Tier 1; an email to a vendor is Tier 2
+    assert rig.outbox.submit(
+        JOB, a, Gate().check(a, JobState(job_id=JOB), rig.world), T0
+    ).status == "awaiting_approval"
+    rig.outbox.reconcile(JOB, T0)
+    assert all(not x.delivered and x.lookups == 0 for x in rig.adapters.values())
+
+
+def test_unfaulted_view_has_no_router(tmp_path):
+    rig = Rig(tmp_path)
+    view = rig.world.unfaulted()
+    view.mail_send("V-VOLTA", "S", "B", None, "raw1")
+    assert not rig.adapters["gmail"].delivered and rig.adapters["gmail"].lookups == 0
+    assert len(messages(rig)) == 1
+
+
+def test_mapped_writes_skip_npc_callbacks_unmapped_do_not(tmp_path):
+    rig = Rig(tmp_path)
+    for a in (email(), team(), meeting()):
+        assert rig.run(a).status == "executed"
+    assert rig.sent == [] and rig.meetings == []
+    (tmp_path / "p").mkdir()
+    plain = Rig(tmp_path / "p", config=ConnectorConfig(enabled=set(CONFIG.enabled)))
+    plain.run(email())
+    plain.run(meeting())
+    assert len(plain.sent) == 1 and len(plain.meetings) == 1
+
+
+@pytest.mark.parametrize(
+    ("factory", "type_", "channel"),
+    [(team, "post_team_update", "slack"), (meeting, "schedule_meeting", "calendar")],
+)
+@pytest.mark.parametrize("point", ["after_deliver", "after_data"])
+def test_crash_points_for_team_and_meeting(tmp_path, factory, type_, channel, point):
+    rig = Rig(tmp_path, crash_at=f"{point}:{type_}")
+    a = factory()
+    with pytest.raises(SimulatedCrash):
+        rig.run(a)
+    rig.restart()
+    assert rig.run(a).status == "executed"
+    assert len(rig.adapters[channel].delivered) == 1
+    entity = "meeting" if channel == "calendar" else "message"
+    assert len(rig.store.query(entity)) == 1
+
+
+def test_po_after_data_completes_po_without_resend(tmp_path):
+    rig = Rig(tmp_path, crash_at="after_data:issue_po")
+    a = po()
+    with pytest.raises(SimulatedCrash):
+        rig.run(a)
+    assert len(messages(rig)) == 1 and rig.store.query("po", idempotency_key=messages(rig)[0]["idempotency_key"]) == []
+    rig.restart()
+    assert rig.run(a).status == "executed"
+    key = messages(rig)[0]["idempotency_key"]
+    assert len(rig.adapters["gmail"].delivered) == 1 and len(rig.store.query("po", idempotency_key=key)) == 1
+
+
+def test_team_post_to_email_only_party_goes_on_gmail(tmp_path):
+    rig = Rig(tmp_path)
+    res = rig.world.team_post("V-VOLTA", "hi", [], None, "tp1")
+    (sent,) = rig.adapters["gmail"].delivered
+    assert sent["kind"] == "email" and sent["payload"]["to"] == "ana@example.test"
+    assert not rig.adapters["slack"].delivered
+    assert rig.world.mail_read(res.message_id).channel == "team"
+    assert rig.world.store.effect("tp1") is not None

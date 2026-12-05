@@ -9,6 +9,7 @@ class FakeAdapter:
         self.channel = channel
         self.delivered: list[dict] = []  # {kind, payload, key, id}
         self.lookups = 0
+        self.fail_lookup: Exception | None = None  # raised by every lookup until cleared
         self.fail_next: Exception | None = None  # raised by every deliver until set to None
         self.inbound: list[InboundItem] = []
 
@@ -21,6 +22,8 @@ class FakeAdapter:
 
     def lookup(self, kind: str, payload: dict, key: str) -> str | None:
         self.lookups += 1
+        if self.fail_lookup is not None:
+            raise self.fail_lookup
         return next((d["id"] for d in self.delivered if d["key"] == key), None)
 
     def fetch_new(self, cursor: dict) -> tuple[list[InboundItem], dict]:

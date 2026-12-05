@@ -187,7 +187,7 @@ class Simulation:
         self._engine: Engine
 
         self.workdir.mkdir(parents=True, exist_ok=True)
-        self.run_id = self._load_run_id(connectors is not None)
+        self.run_id = self._new_run_id(connectors is not None)
         self._router = (
             ChannelRouter(connectors[0], connectors[1], self.run_id) if connectors else None
         )
@@ -267,15 +267,12 @@ class Simulation:
 
     # ---- process lifecycle ------------------------------------------------------
 
-    def _load_run_id(self, live_channels: bool) -> str:
-        """run.json is written once, at scenario load; a restart reads it back, never
-        regenerates (the real-service keys must stay the same inside one run)."""
-        path = self.workdir / "run.json"
-        if path.is_file():
-            return json.loads(path.read_text())["run_id"]
+    def _new_run_id(self, live_channels: bool) -> str:
+        """A fresh id for every Simulation (always a fresh seed), so a new rehearsal never
+        finds the previous run's real sends. Restarts inside this run reuse ``self.run_id``."""
         run_id = uuid.uuid4().hex
         meta = {"run_id": run_id, "scenario": self.scenario.id, "live_channels": live_channels}
-        path.write_text(json.dumps(meta))
+        (self.workdir / "run.json").write_text(json.dumps(meta))
         return run_id
 
     def _open(self) -> None:

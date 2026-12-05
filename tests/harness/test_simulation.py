@@ -241,9 +241,10 @@ def test_run_json_written_once_and_kept_on_restart(tmp_path):
         assert json.loads((tmp_path / "run.json").read_text()) == meta
     finally:
         s.close()
-    s2 = sim(tmp_path)  # a process resuming over the same run directory
+    s2 = sim(tmp_path)  # a new rehearsal over the same directory is a new run (R101)
     try:
-        assert s2.run_id == meta["run_id"]
+        assert s2.run_id != meta["run_id"]
+        assert json.loads((tmp_path / "run.json").read_text())["run_id"] == s2.run_id
     finally:
         s2.close()
     other = tmp_path / "other"

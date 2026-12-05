@@ -159,6 +159,8 @@ class Outbox:
             effect = self.world.effects_lookup(key)  # faultable: an outage stops the wake
             result = effect.result if effect is not None else self._world_done(record.action, key)
             if result is None:
+                result = self._finish_adapter_only(record.action, key)
+            if result is None:
                 continue
             if record.status != "executed":
                 self.ledger.append(
@@ -238,16 +240,22 @@ class Outbox:
         tier: int,
         fresh: dict | None = None,
     ) -> Outcome:
-        if (
-            fresh is not None
-            and tier == Tier.EXTERNAL
-            # the world has done the key: it was sent before a crash; confirm, never void
-            and self._world_done(action, key) is None
-            # a message carrying the key is out (half-done issue_po): resume, never void
-            and not self.world.store.query("message", idempotency_key=key)
-            # delivered on a real channel but not yet recorded: finish it, never void
-            and not self._delivered_externally(action, key)
-        ):
+        try:
+            check_stale = (
+                fresh is not None
+                and tier == Tier.EXTERNAL
+                # the world has done the key: it was sent before a crash; confirm, never void
+                and self._world_done(action, key) is None
+                # a message carrying the key is out (half-done issue_po): resume, never void
+                and not self.world.store.query("message", idempotency_key=key)
+                # delivered on a real channel but not yet recorded: finish it, never void
+                and not self._delivered_externally(action, key)
+            )
+        except ToolUnavailable:
+            return self._fail(job_id, key, "tool_unavailable", sim_time)
+        except ConnectorAuthError as exc:
+            return self._fail(job_id, key, "connector_auth", sim_time, channel=exc.channel)
+        if check_stale:
             reasons = stale_reasons(fresh, action, self.world.store)
             if reasons:
                 self.ledger.append(
@@ -282,6 +290,18 @@ class Outbox:
         self.ledger.append(job_id, EventKind.effect_failed, payload, sim_time)
         return Outcome(status="failed", key=key, error=error, channel=channel)
 
+    def _finish_adapter_only(self, action: Action, key: str) -> dict | None:
+        """Spec 6.3: a routed write the real service already holds but the world does not
+        (crash after delivery). Recorded here, before any gate re-check could strand it: the
+        write is lookup-first, so it cannot resend. Any adapter or world error leaves the
+        intent untouched for the next wake."""
+        try:
+            if not self._delivered_externally(action, key):
+                return None
+            return self._call_world(action, key)
+        except (ToolUnavailable, ConnectorAuthError, UnknownParty, KeyError, ValueError):
+            return None
+
     def _delivered_externally(self, action: Action, key: str) -> bool:
         """Mapped path of ``_world_done`` (spec 6.3): the real service already holds the key
         though the world has no record yet. Lookup only, never delivers. An outage or auth
@@ -292,7 +312,7 @@ class Outbox:
             if action.type in ("send_email", "issue_po"):
                 spec = self.world.external_payload(
                     "email", party_id=action.target["party_id"], subject=a["subject"],
-                    body=a["body"], about=_about(action),
+                    body=a["body"], thread_id=a.get("thread_id"), about=_about(action),
                 )
                 kind = "email"
             elif action.type == "post_team_update":
@@ -311,7 +331,7 @@ class Outbox:
             else:
                 return False
             return spec is not None and self.world.delivered_externally(kind, *spec, key)
-        except (ToolUnavailable, ConnectorAuthError, KeyError):
+        except KeyError:  # an action missing a field has nothing routed to look up
             return False
 
     def _call_world(self, action: Action, key: str) -> dict:

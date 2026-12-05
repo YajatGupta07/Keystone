@@ -95,6 +95,7 @@ class WorldService:
         tool calls, never consumed by an observer."""
         view = copy.copy(self)
         view._faults = None
+        view._router = None  # an observer's or a what-if write never reaches a real channel
         return view
 
     def _fault(self, tool: str) -> None:
@@ -139,7 +140,7 @@ class WorldService:
             self._crash("after_data", "send_email")
         message_id = message.id
         self._record_effect(idempotency_key, "mail_send", {"message_id": message_id})
-        if self._on_outbound is not None:
+        if self._on_outbound is not None and external is None:  # no sim reply for real parties
             self._on_outbound(message)
         return SendResult(message_id=message_id, duplicate=False)
 
@@ -207,7 +208,7 @@ class WorldService:
         if external is not None:
             self._crash("after_data", "post_team_update")
         self._record_effect(idempotency_key, "team_post", {"message_id": message.id})
-        if self._on_outbound is not None:
+        if self._on_outbound is not None and external is None:
             self._on_outbound(message)
         return SendResult(message_id=message.id, duplicate=False)
 
@@ -229,7 +230,7 @@ class WorldService:
             return PoResult(**effect.result, duplicate=True)
         message = next(iter(self._store.query("message", idempotency_key=idempotency_key)), None)
         po = next(iter(self._store.query("po", idempotency_key=idempotency_key)), None)
-        had_po, sent = po is not None, None
+        had_po, sent, message_external = po is not None, None, False
         if message is None:
             external = None
             if self._route("email", [party_id]) is not None:
@@ -242,6 +243,7 @@ class WorldService:
                 "email", party_id, subject, body, None, idempotency_key, about, external
             )
             message = sent.model_dump(mode="json")
+            message_external = external is not None
             if external is not None:
                 self._crash("after_data", "issue_po")
         if po is None:
@@ -258,7 +260,7 @@ class WorldService:
             )
         result = {"po_id": po["id"], "message_id": message["id"]}
         self._record_effect(idempotency_key, "po_issue", result)
-        if sent is not None and self._on_outbound is not None:
+        if sent is not None and self._on_outbound is not None and not message_external:
             self._on_outbound(sent)
         return PoResult(**result, duplicate=had_po)
 
@@ -279,7 +281,8 @@ class WorldService:
         existing = self._store.query("meeting", idempotency_key=idempotency_key)
         if existing:  # crashed after the meeting landed, before effect_recorded
             self._record_effect(idempotency_key, "meeting_create", {"meeting_id": existing[0]["id"]})
-            if self._on_meeting is not None:  # the crash may have come before the callback
+            if self._on_meeting is not None and not existing[0].get("external_id"):
+                # the crash may have come before the callback (never for a real meeting)
                 self._on_meeting(existing[0])
             return MeetingResult(meeting_id=existing[0]["id"], duplicate=True)
         external = None
@@ -307,7 +310,7 @@ class WorldService:
         if external is not None:
             self._crash("after_data", "schedule_meeting")
         self._record_effect(idempotency_key, "meeting_create", {"meeting_id": meeting.id})
-        if self._on_meeting is not None:
+        if self._on_meeting is not None and external is None:
             self._on_meeting(meeting.model_dump(mode="json"))
         return MeetingResult(meeting_id=meeting.id, duplicate=False)
 
@@ -521,7 +524,9 @@ class WorldService:
             ids = [a["party_id"]]
             if self._route("email", ids) is None:
                 return None
-            return ids, self._email_payload(a["party_id"], a["subject"], a["body"], None, a["about"])
+            return ids, self._email_payload(
+                a["party_id"], a["subject"], a["body"], a.get("thread_id"), a["about"]
+            )
         if kind == "team":
             ids = [a["party_id"]]
             ch = self._route("team", ids)
