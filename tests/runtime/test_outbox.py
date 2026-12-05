@@ -524,3 +524,26 @@ def test_update_schedule_missing_activity_fails_and_missing_baseline_kept(env):
     assert ob.submit(JOB, good, gate(good, world), T0).status == "executed"
     act_ = store.get("activity", "A100")
     assert act_["duration_days"] == 35 and act_["baseline_duration_days"] is None
+
+
+def test_meeting_aware_times_stored_naive_utc(env):
+    a = Action(
+        type="schedule_meeting", step_id="m1", args={
+            "attendees": ["P-PM", "KEYSTONE"], "title": "T",
+            "start": "2027-01-14T14:30:00+05:30", "end": "2027-01-14T10:00:00Z"},
+        evidence=[EvidenceRef(kind="record", id=SUB)], confidence=0.9, rationale="r",
+    )
+    ob, _, world = make(env)
+    ob.submit(JOB, a, gate(a, world), T0)
+    (m,) = world.store.query("meeting")
+    assert (m["start"], m["end"]) == ("2027-01-14T09:00:00", "2027-01-14T10:00:00")
+
+
+def test_meeting_key_same_instant_in_any_offset():
+    k = idempotency_key
+    base = {"title": "T", "attendees": ["a"], "about": []}
+    z = {**base, "start": "2027-01-12T10:00:00Z"}
+    ist = {**base, "start": "2027-01-12T15:30:00+05:30"}
+    assert k("J", "s", "schedule_meeting", {}, z) == k("J", "s", "schedule_meeting", {}, ist)
+    bad1, bad2 = ({**base, "start": x} for x in ("soon", "later"))
+    assert k("J", "s", "schedule_meeting", {}, bad1) != k("J", "s", "schedule_meeting", {}, bad2)

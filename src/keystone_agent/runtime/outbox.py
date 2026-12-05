@@ -34,7 +34,7 @@ from pydantic import BaseModel
 from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.runtime.decisions import Action
 from keystone_agent.runtime.freshness import snapshot, stale_reasons
-from keystone_agent.runtime.gate import GateResult, Tier, idempotency_key, tier_of
+from keystone_agent.runtime.gate import GateResult, Tier, idempotency_key, naive_utc, tier_of
 from keystone_agent.runtime.ledger import EventKind, Ledger
 from keystone_agent.runtime.state import APPROVAL_STALE, IntentRecord, fold
 from keystone_agent.world.service import UnknownParty, WorldService
@@ -63,7 +63,7 @@ def _about(action: Action) -> list[str]:
 
 
 def _dt(value: object) -> datetime:
-    return value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    return naive_utc(value if isinstance(value, datetime) else datetime.fromisoformat(str(value)))
 
 
 def _bound_tier(recorded: int | None, action: Action, store: WorldStore) -> int:

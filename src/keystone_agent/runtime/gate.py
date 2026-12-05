@@ -91,6 +91,18 @@ class GateResult(BaseModel):
     policy: list[RuleVerdict] = []
 
 
+def naive_utc(x: datetime) -> datetime:
+    """The sim clock is naive: an aware time becomes naive UTC (as decisions.py does)."""
+    return x.astimezone(UTC).replace(tzinfo=None) if x.tzinfo else x
+
+
+def _meeting_start_key(start: object) -> object:
+    try:
+        return naive_utc(datetime.fromisoformat(str(start))).isoformat()
+    except ValueError:
+        return start  # not parsable: the gate blocks it anyway
+
+
 def idempotency_key(job_id: str, step_id: str, action_type: str, target: dict, args: dict) -> str:
     keyed_args = args
     if action_type == "send_email":
@@ -100,7 +112,7 @@ def idempotency_key(job_id: str, step_id: str, action_type: str, target: dict, a
         keyed_args = {"about": sorted(args.get("about", [])), "text": text}
     elif action_type == "schedule_meeting":
         keyed_args = {
-            "title": args.get("title"), "start": args.get("start"),
+            "title": args.get("title"), "start": _meeting_start_key(args.get("start")),
             "attendees": sorted(args.get("attendees", [])), "about": sorted(args.get("about", [])),
         }
     material = {
@@ -179,8 +191,7 @@ def _meeting_reason(action: Action, world: WorldService) -> str | None:
             return "unknown_party"
     try:
         start, end = (datetime.fromisoformat(str(action.args.get(k))) for k in ("start", "end"))
-        # the sim clock is naive: aware times are converted to naive UTC (as decisions.py does)
-        start, end = (x.astimezone(UTC).replace(tzinfo=None) if x.tzinfo else x for x in (start, end))
+        start, end = naive_utc(start), naive_utc(end)
         if start >= end:
             return "bad_meeting_time"
         if start < world.clock_now():
