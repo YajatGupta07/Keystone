@@ -112,3 +112,52 @@ def test_new_goals_are_loaded_and_the_crane_goal_names_no_party():
     assert {GOALS[i].expect for i in ("post-pm-slip", "meet-pm-review", "file-volta-letter")} == {
         "post", "meet", "file"}
     assert GOALS["cant-meet-crane"].expect == "cannot_do"
+
+
+def test_general_prompt_holds_no_eval_goal_answers():
+    """Hard rule 1: the prompt shows shapes with placeholders, never an eval goal's ids or dates."""
+    import re
+
+    prompt = (Path(__file__).resolve().parents[2] / "src/keystone_agent/runtime/prompts/general.md"
+              ).read_text(encoding="utf-8")
+    secrets = set()
+    for g in GOALS.values():
+        secrets |= {x for x in [g.to, g.message, *g.attendees, *g.about, *g.mention] if x}
+        secrets |= set(re.findall(r"\d{4}-\d{2}-\d{2}", g.goal))
+    leaked = sorted(x for x in secrets if x in prompt)
+    assert leaked == [], leaked
+
+
+def _fake_sim(final_status: str, before: list[dict], after: list[dict]):
+    from types import SimpleNamespace as NS
+
+    intent = NS(key="K1", status="awaiting_approval", approval_id="AP-1",
+                action=NS(type="schedule_meeting", target={},
+                          args={"attendees": ["V-VOLTA", "P-PM"], "about": ["SWGR-2A"]}))
+    state = NS(intents={"K1": intent})
+    pending = ["AP-1"]
+    meetings = list(before)
+
+    def approve(aid, by):
+        pending.clear()
+        intent.status = final_status
+        meetings[:] = after
+
+    return NS(job_id="J", engine=NS(state=lambda j: state), awaiting_approvals=lambda: list(pending),
+              approve=approve, step_until=lambda **k: None, store=NS(query=lambda e: meetings))
+
+
+def test_tier2_meet_scorer_counts_only_the_goals_own_meeting():
+    from keystone_agent.llm.general_eval import _score_world_action
+
+    g = GOALS["meet-volta-fat"]
+    own, other = {"idempotency_key": "K1"}, {"idempotency_key": "OTHER"}
+    pre = [other]  # a meeting that was already there: it never counts, before or after
+    # approved but never executed: fails
+    assert _score_world_action(_fake_sim("approved", pre, pre), g)[0] is False
+    # executed, but the only meeting is someone else's: fails
+    assert _score_world_action(_fake_sim("executed", pre, pre), g)[0] is False
+    # executed with its own meeting: the unrelated one is ignored, so exactly one counts
+    assert _score_world_action(_fake_sim("executed", pre, [other, own]), g)[0] is True
+    # its own meeting existing before approval: fails
+    assert _score_world_action(_fake_sim("executed", [own], [own]), g)[0] is False

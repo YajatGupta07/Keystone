@@ -143,7 +143,8 @@ def _score_world_action(sim: Simulation, g: EvalGoal) -> tuple[bool, str]:
             n = len(sim.store.query("meeting"))
             return bool(done) and n == 1, f"{len(done)} executed at once, {n} meetings"
         waiting = [i for i in hit if i.status == "awaiting_approval"]
-        early = len(sim.store.query("meeting"))
+        hit_keys = {i.key for i in hit}
+        early = len([m for m in sim.store.query("meeting") if m.get("idempotency_key") in hit_keys])
         if not waiting or early:
             return False, f"{len(waiting)} awaiting approval, {early} meetings before approval"
         for _ in range(3):
