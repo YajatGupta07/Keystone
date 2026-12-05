@@ -302,3 +302,15 @@ def test_a_meeting_record_resolves_as_evidence(ctx, tmp_path):
         Report(lines=[line("MTG-0001 books the witness", rec("MTG-0001"))]), resolver, [], ids
     )
     assert [ln.text for ln in out.report.lines] == ["MTG-0001 books the witness"]
+
+
+def test_a_record_ref_resolves_an_activity_id(ctx, tmp_path):
+    """The model may cite an activity as ``record``; it resolves, and is hashed. A ref that
+    matches nothing still fails."""
+    from keystone_agent.runtime.claims import cited_content_sha256
+
+    resolver, _ = ctx
+    act = resolver.world.schedule_get()[0].id
+    assert resolver.resolves(rec(act)) and not resolver.resolves(rec("NOPE"))
+    hashes = cited_content_sha256(resolver.world.store, [rec(act), rec("NOPE")])
+    assert hashes[f"record:{act}"] is not None and hashes["record:NOPE"] is None
