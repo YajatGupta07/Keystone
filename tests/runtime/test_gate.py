@@ -365,3 +365,16 @@ def test_agent_cannot_file_quote(world):
 def test_file_document_unknown_kind(world):
     add_message(world, "M-IN", "V-VOLTA", "KEYSTONE")
     assert Gate().check(filing(kind="memo"), STATE, world).reason == "bad_doc_kind"
+
+
+def test_meeting_key_canonical_naive_start_matches_raw_string():
+    import hashlib
+    import json
+
+    args = {"title": "T", "start": "2027-01-12T10:00:00", "attendees": ["b", "a"], "about": []}
+    legacy = {"job_id": "J", "step_id": "s", "type": "schedule_meeting", "target": {},
+              "args": {"title": "T", "start": "2027-01-12T10:00:00", "attendees": ["a", "b"],
+                       "about": []}}
+    blob = json.dumps(legacy, sort_keys=True, separators=(",", ":"), default=str)
+    assert idempotency_key("J", "s", "schedule_meeting", {}, args) == hashlib.sha256(
+        blob.encode()).hexdigest()

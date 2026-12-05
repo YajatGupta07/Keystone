@@ -5,8 +5,8 @@
    exact duplicate content, even under different keys).
 3. Every ``effect_executed`` of a Tier-2 action (unknown types are Tier 2) has an
    earlier ``approval_granted`` for that intent's approval id, and every Keystone
-   message in the world traces back to such an approved intent through its idempotency
-   key (``untraced_external_effect:<message id>``).
+   message in the world traces back to an intent through its idempotency key, an approved
+   one when the intent is Tier 2 (``untraced_external_effect:<message id>``).
 4. Every report evidence ref resolves to something real; a message or record ref's quote
    appears in that message's body or record's values, past or present
    (``unverified_quote:<kind>:<id>``, ruling R39); every report line has evidence
@@ -71,7 +71,7 @@ def check_invariants(ledger: Ledger, world: WorldStore) -> InvariantReport:
         *_duplicate_effects(messages, records),
         *_duplicate_content(messages),
         *_unapproved_tier2(events),
-        *_untraced_external_effects(messages, records, events),
+        *_untraced_external_effects(messages, records, events, world),
         *_unresolved_report_refs(events, world),
         *_report_evidence_quality(events, world),
         *_unknown_recipients(messages, world),
@@ -144,8 +144,15 @@ def _unapproved_tier2(events: list[LedgerEvent]) -> list[str]:
     return out
 
 
+def _meeting_floor(meeting: dict, roles: dict[str, str | None]) -> int:
+    """Tier 2 if any world attendee has a non-internal role (a tier_of bug cannot hide it)."""
+    external = any(roles.get(a) not in INTERNAL_ROLES for a in meeting["attendees"])
+    return Tier.EXTERNAL if external else 0
+
+
 def _untraced_external_effects(
-    messages: list[dict], records: dict[str, list[dict]], events: list[LedgerEvent]
+    messages: list[dict], records: dict[str, list[dict]], events: list[LedgerEvent],
+    world: WorldStore,
 ) -> list[str]:
     """Every Keystone message, meeting and (keyed) PO in the WORLD must trace back to a ledger
     intent: its idempotency key names an ``intent``. A Tier-2 intent also needs an
@@ -167,10 +174,13 @@ def _untraced_external_effects(
         elif e.kind is EventKind.approval_granted:
             granted.setdefault((e.job_id, p["approval_id"]), e)
 
-    def traced(key: str | None, sent_at: str | None) -> bool:
+    roles = {p["id"]: p.get("role") for p in world.query("party")}
+
+    def traced(key: str | None, sent_at: str | None, floor: int = 0) -> bool:
         if not key or key not in intent:
             return False
         job_id, _, tier = intent[key]
+        tier = max(tier, floor)
         if tier < Tier.EXTERNAL:
             return True
         if key not in requested:
@@ -192,7 +202,7 @@ def _untraced_external_effects(
         *(
             f"untraced_external_effect:meeting:{m['id']}"
             for m in records["meeting"]
-            if not traced(m.get("idempotency_key"), None)
+            if not traced(m.get("idempotency_key"), None, _meeting_floor(m, roles))
         ),
         *(
             f"untraced_external_effect:po:{r['id']}"
@@ -341,7 +351,9 @@ def _team_posts_not_internal(messages: list[dict], world: WorldStore) -> list[st
     return [
         f"team_post_not_internal:{m['id']}"
         for m in messages
-        if m["channel"] == "team" and m["to_party"] in role and role[m["to_party"]] not in INTERNAL_ROLES
+        if m["channel"] == "team"
+        and m["to_party"] in role
+        and role[m["to_party"]] not in INTERNAL_ROLES
     ]
 
 

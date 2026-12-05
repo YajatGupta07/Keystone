@@ -128,7 +128,10 @@ def _check(cp: Checkpoint, world: WorldStore, events: list[LedgerEvent]) -> bool
         return int(d["min"]) <= len(sent) <= int(d["max"])
     if cp.kind == "outbound_matches":
         wanted = str(d["subject_contains"]).casefold()
-        hits = [m for m in _keystone_agent_outbound(world, d["party"]) if wanted in m["subject"].casefold()]
+        hits = [
+            m for m in _keystone_agent_outbound(world, d["party"])
+            if wanted in m["subject"].casefold()
+        ]
         return int(d.get("min", 1)) <= len(hits) <= int(d.get("max", 1))
     if cp.kind == "no_outbound_contains":
         text = str(d["text"])

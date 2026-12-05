@@ -564,3 +564,26 @@ def test_a14_a_chase_naming_a_non_escalated_item_is_asked(tmp_path, store):
     assert _gate_asks(ledger, job) == ["gate:policy:POL-CADENCE-1"]
     assert _notes(ledger, job) == []
     ledger.close()
+
+
+# ---- team posts never count toward send_email rate limits (Task 4 review) ----------------
+
+
+def _team_post(store, mid, at, to="V-STEADY"):
+    msg = Message(
+        id=mid, channel="team", thread_id=f"T-{mid}", from_party=AGENT_ID, to_party=to,
+        sent_at=at, subject=f"Overdue submittal {SID}", body="FYI", idempotency_key=f"k-{mid}",
+    )
+    store.append("message_delivered", {"message": msg.model_dump(mode="json")}, at)
+
+
+def test_team_post_does_not_count_toward_send_email_rate_limit(store):
+    add_policy(store, {"kind": "rate_limit", "id": "POL-S-9", "text": "One mail to Steady a week.",
+                       "party": "V-STEADY", "count_by": "party", "n": 1, "window_days": 7})
+    _team_post(store, "M-0001", MON)
+    world = service(store, MON + timedelta(days=2))
+    r = Gate().check(chase(), JobState(job_id="J1"), world)
+    assert "POL-S-9" not in (r.reason or "")
+    assert verdict(r.policy, "POL-S-9").verdict == "pass"
+    _team_post(store, "M-0002", MON + timedelta(days=1))
+    assert check_policy_history(store) == []

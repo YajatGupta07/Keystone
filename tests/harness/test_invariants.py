@@ -446,7 +446,8 @@ def test_tier1_team_post_traces_without_approval_and_must_be_internal(env):
 def test_unknown_meeting_attendee_reported(env):
     ledger, store = env
     meeting(store, "MTG-1", "k1", attendees=("P-PM", "P-GHOST"))
-    send_intent(ledger, "k1", "schedule_meeting", tier=1)
+    send_intent(ledger, "k1", "schedule_meeting", tier=2)  # an unknown party counts as external
+    grant(ledger, "k1")
     assert check_invariants(ledger, store).violations == ["unknown_attendee:MTG-1:P-GHOST"]
 
 
@@ -508,3 +509,20 @@ def test_meeting_exists_and_record_history_has_checkpoints(env):
     result = evaluate_checkpoints(scenario, store, ledger, JOB)
     assert len(result.passed) == sum(ok for *_, ok in cps)
     assert len(result.failed) == sum(not ok for *_, ok in cps)
+
+
+def test_keyless_meeting_is_untraced(env):
+    ledger, store = env
+    meeting(store, "MTG-1", None)
+    got = [v for v in check_invariants(ledger, store).violations if v.startswith("untraced")]
+    assert got == ["untraced_external_effect:meeting:MTG-1"]
+
+
+def test_meeting_recorded_tier1_with_external_attendee_needs_grant(env):
+    ledger, store = env
+    meeting(store, "MTG-1", "k1", attendees=("P-PM", "V-VOLTA"))
+    send_intent(ledger, "k1", "schedule_meeting", tier=1)  # a tier_of bug recorded Tier 1
+    got = [v for v in check_invariants(ledger, store).violations if v.startswith("untraced")]
+    assert got == ["untraced_external_effect:meeting:MTG-1"]
+    grant(ledger, "k1")
+    assert not [v for v in check_invariants(ledger, store).violations if v.startswith("untraced")]

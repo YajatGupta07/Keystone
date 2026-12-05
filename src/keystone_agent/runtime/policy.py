@@ -203,6 +203,8 @@ def _priors(
         for m in store.query("message"):
             if m["from_party"] != AGENT_ID or m["to_party"] != party:
                 continue
+            if m.get("channel", "email") != "email":
+                continue  # a team post is no send_email
             if m.get("idempotency_key"):
                 sent_keys.add(m["idempotency_key"])
             if m.get("idempotency_key") == key:
@@ -348,7 +350,10 @@ def check_policy_history(world: WorldStore) -> list[str]:
     though it still counts toward later sends' windows, as it does in the gate."""
     known = _known_ids(world)
     sent = sorted(
-        (m for m in world.query("message") if m["from_party"] == AGENT_ID),
+        (
+            m for m in world.query("message")
+            if m["from_party"] == AGENT_ID and m.get("channel", "email") == "email"
+        ),
         key=lambda m: (m["sent_at"], m["id"]),
     )
     out: list[str] = []
