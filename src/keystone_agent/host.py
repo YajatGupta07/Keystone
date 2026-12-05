@@ -254,6 +254,17 @@ class Host:
             view["subject"] = action.args.get("subject")
             view["body"] = action.args.get("body")
             view["about"] = list(action.args.get("about", []))
+        if action.type == "issue_po":  # the PO body stays visible; these are the summary fields
+            view["party_id"] = action.target.get("party_id")
+            view["package"] = action.target.get("package")
+            view["total"] = action.args.get("total")
+        elif action.type == "schedule_meeting":
+            a = action.args
+            view.update(title=a.get("title"), start=a.get("start"), end=a.get("end"),
+                        attendees=list(a.get("attendees", [])), about=list(a.get("about", [])),
+                        agenda=a.get("agenda"))
+        elif action.type in ("update_schedule", "post_team_update", "file_document"):
+            view["args"] = dict(action.args)
         return view
 
     def approvals(self, job_id: str | None = None) -> list[dict]:

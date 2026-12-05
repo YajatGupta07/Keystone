@@ -83,6 +83,15 @@ class Approval(BaseModel):
     subject: str | None = None
     body: str | None = None
     about: list[str] = Field(default_factory=list)
+    party_id: str | None = None  # issue_po
+    package: str | None = None
+    total: str | None = None
+    title: str | None = None  # schedule_meeting
+    start: str | None = None
+    end: str | None = None
+    attendees: list[str] = Field(default_factory=list)
+    agenda: str | None = None
+    args: dict | None = None  # update_schedule, post_team_update, file_document
     plan: str | None = None  # a composed plan's numbered steps, tiers and matched records (R72d)
 
 

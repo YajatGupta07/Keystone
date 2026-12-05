@@ -380,3 +380,40 @@ def test_general_cannot_issue_po(tmp_path):
         assert outbound(sim) == []
     finally:
         sim.close()
+
+
+# ---- Task 9: explain resolves meeting and team-post refs -------------------------------------
+
+def _explainer(sim):
+    from keystone_agent.runtime.explain import Explainer
+
+    return Explainer(sim.ledger, sim.engine.world, sim.engine.state, sim.engine.withheld)
+
+
+def test_explain_meeting_ref(tmp_path):
+    sim = run(tmp_path, meeting(["V-VOLTA", "P-PM"]))
+    try:
+        (aid,) = sim.awaiting_approvals()
+        sim.approve(aid)
+        sim.step_until(until_quiet=True)
+        out = _explainer(sim).explain("MTG-0001", sim.job_id)
+        (a,) = out.actions
+        assert out.resolved_as == "intent" and a.type == "schedule_meeting"
+        assert a.approval_id == aid and a.evidence and a.intent_status
+        assert any("MTG-0001" in n and "SWGR-2A factory test plan" in n for n in out.notes)
+        with pytest.raises(ValueError, match="unknown ref"):
+            _explainer(sim).explain("MTG-0042", sim.job_id)
+    finally:
+        sim.close()
+
+
+def test_explain_team_post_message_ref(tmp_path):
+    a = act("post_team_update", {"party_id": "P-PM"},
+            {"text": "SWGR-2A factory test is set for 2027-01-11.", "about": ["SWGR-2A"]})
+    sim = run(tmp_path, a)
+    try:
+        (post,) = [m for m in sim.store.query("message") if m["channel"] == "team"]
+        out = _explainer(sim).explain(post["id"], sim.job_id)
+        assert out.actions[0].type == "post_team_update" and out.actions[0].evidence
+    finally:
+        sim.close()

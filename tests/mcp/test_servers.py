@@ -50,6 +50,8 @@ WORLD_READ_TOOLS = {
     "contacts_get",
     "effects_lookup",
     "clock_now",
+    "meeting_list",
+    "meeting_get",
 }
 WORLD_WRITE_TOOLS = {"mail_send", "records_update"}
 
@@ -941,3 +943,58 @@ def test_approval_view_shows_the_po_subject_and_body(tmp_path):
         assert "PKG-SWGR-480" in orders[0]["body"] and orders[0]["about"] == ["PKG-SWGR-480"]
     finally:
         h.close()
+
+
+def _intent(type_: str, target: dict, args: dict):
+    from keystone_agent.runtime.decisions import Action
+    from keystone_agent.runtime.state import IntentRecord
+
+    action = Action(type=type_, step_id="s", target=target, args=args, confidence=0.9, rationale="r")
+    return IntentRecord(key="k", action=action, status="awaiting_approval", approval_id="AP-1")
+
+
+def test_list_approvals_shows_po_fields():
+    from keystone_agent.mcp.keystone_server import Approval
+
+    view = Host._approval_view(_intent(
+        "issue_po", {"party_id": "V-VOLTA", "package": "PKG-A"},
+        {"subject": "PO for SWGR-2A", "body": "Please ship.", "about": ["SWGR-2A"],
+         "doc_id": "DOC-Q-A", "total": "$1,000.00"}))
+    assert (view["party_id"], view["package"], view["total"]) == ("V-VOLTA", "PKG-A", "$1,000.00")
+    assert (view["subject"], view["body"]) == ("PO for SWGR-2A", "Please ship.")  # body stays visible
+    out = Approval(**view)
+    assert out.total == "$1,000.00" and out.package == "PKG-A" and out.party_id == "V-VOLTA"
+
+
+def test_list_approvals_shows_meeting_fields():
+    from keystone_agent.mcp.keystone_server import Approval
+
+    args = {"title": "Test plan", "start": "2027-01-12T15:00:00", "end": "2027-01-12T16:00:00",
+            "attendees": ["V-VOLTA", "P-PM"], "about": ["SWGR-2A"], "agenda": "walk through"}
+    view = Host._approval_view(_intent("schedule_meeting", {}, args))
+    assert (view["title"], view["start"], view["end"]) == ("Test plan", args["start"], args["end"])
+    assert view["attendees"] == ["V-VOLTA", "P-PM"] and view["agenda"] == "walk through"
+    assert Approval(**view).attendees == ["V-VOLTA", "P-PM"]
+    other = Host._approval_view(_intent("post_team_update", {"party_id": "P-PM"}, {"text": "hi", "about": []}))
+    assert other["args"] == {"text": "hi", "about": []} and other["target"] == {"party_id": "P-PM"}
+    assert Approval(**other).args == {"text": "hi", "about": []}
+
+
+@pytest.mark.anyio
+async def test_world_server_lists_meetings(host):
+    from datetime import datetime
+
+    async with Client(build_world_server(lambda: host.world)) as w:
+        async with Client(build_keystone_server(host)) as c:
+            await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        assert (await call(w, "meeting_list"))["meetings"] == []
+        host.world.meeting_create("Test plan", datetime(2027, 1, 12, 15), datetime(2027, 1, 12, 16),
+                                  ["P-PM"], ["SWGR-2A"], "agenda", "k-meet")
+        host.world.team_post("P-PM", "hello team", ["SWGR-2A"], None, "k-team")
+        (m,) = (await call(w, "meeting_list"))["meetings"]
+        assert m["id"] == "MTG-0001" and m["attendees"] == ["P-PM"] and m["status"] == "invited"
+        assert (await call(w, "meeting_get", {"meeting_id": "MTG-0001"}))["title"] == "Test plan"
+        mail = await call(w, "mail_search", {"party_id": "P-PM"})
+        assert [x["channel"] for x in mail["messages"]] == ["team"]
+        bad = await w.call_tool("meeting_get", {"meeting_id": "MTG-9999"})
+        assert bad.is_error
