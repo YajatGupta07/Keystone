@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
+from datetime import datetime
 from enum import IntEnum
 
 from pydantic import BaseModel
@@ -40,7 +41,12 @@ from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 from keystone_agent.world.store import WorldStore
 
 # Step-id prefixes only the engine may use (the engine blocks them in planner actions).
-ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-", "item-", "order-", "plan-", "rfq-")
+ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-", "item-", "order-", "plan-", "rfq-",
+                "ack-")
+
+
+# Kinds the general agent may file; ``quote`` feeds bid comparison, so only the engine files it.
+AGENT_DOC_KINDS: frozenset[str] = frozenset({"fat_report", "vendor_letter", "ack"})
 
 
 class Tier(IntEnum):
@@ -164,6 +170,37 @@ def no_items(action: Action, world: WorldService | WorldStore) -> bool:
     return not (action_items(action, ids) & ids)
 
 
+def _meeting_reason(action: Action, world: WorldService) -> str | None:
+    for attendee in action.args.get("attendees") or []:
+        if not isinstance(attendee, str) or world.store.get("party", attendee) is None:
+            return "unknown_party"
+    try:
+        start = datetime.fromisoformat(str(action.args.get("start")))
+        end = datetime.fromisoformat(str(action.args.get("end")))
+        if start >= end:
+            return "bad_meeting_time"
+        if start < world.clock_now():
+            return "past_meeting"
+    except ValueError:
+        return "bad_meeting_time"
+    except TypeError:  # a timezone-aware time cannot be compared with the naive virtual clock
+        return "bad_meeting_time"
+    return None
+
+
+def _filing_reason(action: Action, world: WorldService) -> str | None:
+    message_id = action.target.get("message_id")
+    message = world.store.get("message", message_id) if isinstance(message_id, str) else None
+    if message is None or message.get("from_party") == AGENT_ID:
+        return "not_inbound"
+    kind = action.args.get("kind")
+    if kind != "quote" and kind not in AGENT_DOC_KINDS:
+        return "bad_doc_kind"
+    if kind not in AGENT_DOC_KINDS and not action.step_id.startswith(ENGINE_STEPS):
+        return "engine_only_kind"
+    return None
+
+
 class Gate:
     def check(
         self,
@@ -186,7 +223,11 @@ class Gate:
 
         if action.type in FORBIDDEN_ACTIONS:  # R43: never, whoever proposes it
             return result(False, "out_of_scope_action")
-        if action.type == "send_email":
+        if action.type in ("issue_po", "update_schedule") and not action.step_id.startswith(
+            ENGINE_STEPS
+        ):
+            return result(False, "engine_only_action")
+        if action.type in ("send_email", "issue_po"):
             party_id = action.target.get("party_id")
             if party_id == AGENT_ID:
                 return result(False, "self_recipient")
@@ -196,10 +237,32 @@ class Gate:
                 world.contacts_get(party_id)
             except UnknownParty:
                 return result(False, "unknown_party")
+        if action.type == "send_email":
             if no_items(action, world):  # R52: a chase must name what it chases
                 return result(False, "no_items")
             if ball_not_in_court(action, world):  # R47: chase whoever holds the ball
                 return result(False, "ball_not_in_court")
+        elif action.type == "post_team_update":
+            party_id = action.target.get("party_id")
+            if party_id == AGENT_ID:
+                return result(False, "self_recipient")
+            party = world.store.get("party", party_id) if isinstance(party_id, str) else None
+            if party is None:
+                return result(False, "unknown_party")
+            if party.get("role") not in INTERNAL_ROLES:
+                return result(False, "not_internal")
+        elif action.type == "update_schedule":
+            activity_id = action.target.get("activity_id")
+            if not isinstance(activity_id, str) or world.store.get("activity", activity_id) is None:
+                return result(False, "missing_target")
+        elif action.type == "schedule_meeting":
+            reason = _meeting_reason(action, world)
+            if reason is not None:
+                return result(False, reason)
+        elif action.type == "file_document":
+            reason = _filing_reason(action, world)
+            if reason is not None:
+                return result(False, reason)
         elif action.type in ("update_record", "read"):
             entity, id_ = action.target.get("entity"), action.target.get("id")
             if not isinstance(entity, str) or not isinstance(id_, str):

@@ -250,9 +250,97 @@ def test_tier_of_unknown_type_is_tier2(world):
 
 def test_gate_meeting_needs_approval_only_with_external_attendee(world):
     def with_ev(attendees):
-        return act("schedule_meeting", args={"attendees": attendees})
+        return act("schedule_meeting", args={
+            "attendees": attendees, "start": "2027-01-12T10:00:00", "end": "2027-01-12T11:00:00"})
 
     internal = Gate().check(with_ev(["P-PM"]), STATE, world)
     assert internal.tier == 1 and not internal.needs_approval
     external = Gate().check(with_ev(["P-PM", "V-VOLTA"]), STATE, world)
     assert external.tier == 2 and external.needs_approval
+
+
+# --- new action types (spec 5.2) ---
+
+def add_message(world, id_, from_party, to_party):
+    msg = {"id": id_, "channel": "email", "thread_id": "T", "from_party": from_party,
+           "to_party": to_party, "sent_at": T0.isoformat(), "subject": "s", "body": "b"}
+    world.store.append("message_delivered", {"message": msg}, T0)
+
+
+def po(step="order-PKG", party="V-VOLTA"):
+    return act("issue_po", {"party_id": party, "package": "PKG"},
+               {"subject": "S", "body": "B", "about": [], "doc_id": "D", "total": 1}, step=step)
+
+
+def test_issue_po_needs_engine_step(world):
+    assert Gate().check(po("x"), STATE, world).reason == "engine_only_action"
+    assert Gate().check(po(), STATE, world).allowed
+
+
+def test_issue_po_party_checks(world):
+    assert Gate().check(po(party="KEYSTONE"), STATE, world).reason == "self_recipient"
+    assert Gate().check(po(party="V-NOBODY"), STATE, world).reason == "unknown_party"
+
+
+def test_update_schedule_needs_engine_step(world):
+    def upd(step, activity="A100"):
+        return act("update_schedule", {"activity_id": activity},
+                   {"duration_days": 9, "reason": "r"}, step=step)
+
+    assert Gate().check(upd("x"), STATE, world).reason == "engine_only_action"
+    assert Gate().check(upd("apply-1"), STATE, world).allowed
+    assert Gate().check(upd("apply-1", "A999"), STATE, world).reason == "missing_target"
+
+
+def test_team_post_to_vendor_blocked(world):
+    def post(party):
+        return act("post_team_update", {"party_id": party}, {"text": "t", "about": []})
+
+    assert Gate().check(post("V-VOLTA"), STATE, world).reason == "not_internal"
+    assert Gate().check(post("V-NOBODY"), STATE, world).reason == "unknown_party"
+    assert Gate().check(post("KEYSTONE"), STATE, world).reason == "self_recipient"
+    assert Gate().check(post("P-PM"), STATE, world).allowed
+
+
+def mtg(attendees=("P-PM",), start="2027-01-12T10:00:00", end="2027-01-12T11:00:00"):
+    return act("schedule_meeting", args={"title": "t", "start": start, "end": end,
+                                         "attendees": list(attendees), "about": [], "agenda": ""})
+
+
+def test_meeting_unknown_attendee_blocked(world):
+    assert Gate().check(mtg(["P-NOBODY"]), STATE, world).reason == "unknown_party"
+
+
+def test_meeting_end_before_start_blocked(world):
+    r = Gate().check(mtg(start="2027-01-12T11:00:00", end="2027-01-12T10:00:00"), STATE, world)
+    assert r.reason == "bad_meeting_time"
+    assert Gate().check(mtg(start="soon"), STATE, world).reason == "bad_meeting_time"
+
+
+def test_meeting_in_past_blocked(world):
+    r = Gate().check(mtg(start="2027-01-11T08:00:00", end="2027-01-11T08:30:00"), STATE, world)
+    assert r.reason == "past_meeting"
+    assert Gate().check(mtg(), STATE, world).allowed
+
+
+def filing(message_id="M-IN", kind="fat_report", step="s1"):
+    return act("file_document", {"message_id": message_id}, {"kind": kind}, step=step)
+
+
+def test_file_document_outbound_message_blocked(world):
+    add_message(world, "M-IN", "V-VOLTA", "KEYSTONE")
+    add_message(world, "M-OUT", "KEYSTONE", "V-VOLTA")
+    assert Gate().check(filing("M-OUT"), STATE, world).reason == "not_inbound"
+    assert Gate().check(filing("M-NONE"), STATE, world).reason == "not_inbound"
+    assert Gate().check(filing(), STATE, world).allowed
+
+
+def test_agent_cannot_file_quote(world):
+    add_message(world, "M-IN", "V-VOLTA", "KEYSTONE")
+    assert Gate().check(filing(kind="quote"), STATE, world).reason == "engine_only_kind"
+    assert Gate().check(filing(kind="quote", step="docs-1"), STATE, world).allowed
+
+
+def test_file_document_unknown_kind(world):
+    add_message(world, "M-IN", "V-VOLTA", "KEYSTONE")
+    assert Gate().check(filing(kind="memo"), STATE, world).reason == "bad_doc_kind"

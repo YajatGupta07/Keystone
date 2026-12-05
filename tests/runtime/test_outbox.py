@@ -333,7 +333,9 @@ def test_intent_payload_records_tier2_for_email(env):
 def test_recorded_tier2_meeting_stays_gated_after_role_change(env):
     _, store = env
     a = Action(
-        type="schedule_meeting", step_id="m1", args={"attendees": ["P-PM", "V-VOLTA"]},
+        type="schedule_meeting", step_id="m1", args={
+            "attendees": ["P-PM", "V-VOLTA"], "start": "2027-01-14T09:00:00",
+            "end": "2027-01-14T10:00:00"},
         evidence=[EvidenceRef(kind="record", id=SUB)], confidence=0.9, rationale="r",
     )
     ob, ledger, world = make(env, hook=crash_at("after_intent:schedule_meeting"))
@@ -363,7 +365,8 @@ def _new_action(type_):
         "file_document": ({"message_id": "M-0001"}, {"kind": "ack", "package": None}),
     }
     target, args = cases[type_]
-    return Action(type=type_, step_id="s1", target=target, args=args, evidence=ev,
+    step = {"issue_po": "order-1", "update_schedule": "apply-1"}.get(type_, "s1")
+    return Action(type=type_, step_id=step, target=target, args=args, evidence=ev,
                   confidence=0.9, rationale="r")
 
 
@@ -513,9 +516,11 @@ def test_update_schedule_missing_activity_fails_and_missing_baseline_kept(env):
     _, store = env
     ob, _, world = make(env)
     bad = _new_action("update_schedule").model_copy(update={"target": {"activity_id": "NOPE"}})
-    assert ob.submit(JOB, bad, gate(bad, world), T0).error == "KeyError"
+    assert gate(bad, world).reason == "missing_target"  # the gate now stops it first
+    forced = gate(bad, world).model_copy(update={"allowed": True, "reason": "ok"})
+    assert ob.submit(JOB, bad, forced, T0).error == "KeyError"  # the executor still refuses
     good = _new_action("update_schedule")
-    good = good.model_copy(update={"step_id": "s2", "args": {"duration_days": 35}})
+    good = good.model_copy(update={"step_id": "apply-2", "args": {"duration_days": 35}})
     assert ob.submit(JOB, good, gate(good, world), T0).status == "executed"
     act_ = store.get("activity", "A100")
     assert act_["duration_days"] == 35 and act_["baseline_duration_days"] is None
