@@ -39,14 +39,17 @@ def deliver(store, mid, to="V-VOLTA", subject="Overdue", body="b", key=None, frm
     store.append("message_delivered", {"message": msg.model_dump(mode="json")}, T0)
 
 
-def send_intent(ledger, key, action_type="send_email"):
+def send_intent(ledger, key, action_type="send_email", tier=None):
     action = {
         "type": action_type, "step_id": "s", "target": {"party_id": "V-VOLTA"},
         "args": {"subject": "x", "body": "y", "about": []},
         "evidence": [{"kind": "record", "id": "S-262300-01"}],
         "confidence": 0.9, "rationale": "r",
     }
-    ledger.append(JOB, EventKind.intent, {"key": key, "action": action}, T0)
+    payload = {"key": key, "action": action}
+    if tier is not None:
+        payload["tier"] = tier
+    ledger.append(JOB, EventKind.intent, payload, T0)
 
 
 def approved(ledger, key, approval_id=None):
@@ -116,6 +119,22 @@ def test_unapproved_tier2_effect_reported(env):
         "unapproved_tier2_effect:k1",
         "unapproved_tier2_effect:k2",
     ]
+
+
+def test_unapproved_tier2_uses_recorded_tier(env):
+    ledger, store = env
+    send_intent(ledger, "k1", action_type="schedule_meeting", tier=2)
+    ledger.append(JOB, EventKind.effect_executed, {"key": "k1", "result": {}}, T0)
+    send_intent(ledger, "k2", action_type="schedule_meeting", tier=1)
+    ledger.append(JOB, EventKind.effect_executed, {"key": "k2", "result": {}}, T0)
+    assert check_invariants(ledger, store).violations == ["unapproved_tier2_effect:k1"]
+
+
+def test_unapproved_tier2_falls_back_to_table_for_old_ledgers(env):
+    ledger, store = env
+    send_intent(ledger, "k1")  # no recorded tier
+    ledger.append(JOB, EventKind.effect_executed, {"key": "k1", "result": {}}, T0)
+    assert check_invariants(ledger, store).violations == ["unapproved_tier2_effect:k1"]
 
 
 def test_unresolved_report_ref_reported(env):

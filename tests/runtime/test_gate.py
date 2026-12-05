@@ -5,7 +5,7 @@ import pytest
 
 from keystone_agent.harness.clock import VirtualClock
 from keystone_agent.runtime.decisions import Action, EvidenceRef
-from keystone_agent.runtime.gate import TIER_BY_ACTION, Gate, Tier, idempotency_key
+from keystone_agent.runtime.gate import TIER_BY_ACTION, Gate, Tier, idempotency_key, tier_of
 from keystone_agent.runtime.state import JobState
 from keystone_agent.world.seed import load_seed
 from keystone_agent.world.service import WorldService
@@ -38,7 +38,10 @@ STATE = JobState(job_id="J1")
 
 
 def test_tier_table():
-    assert TIER_BY_ACTION == {"read": 0, "update_record": 1, "note": 1, "send_email": 2}
+    assert TIER_BY_ACTION == {
+        "read": 0, "update_record": 1, "note": 1, "send_email": 2, "issue_po": 2,
+        "update_schedule": 1, "post_team_update": 1, "file_document": 1, "schedule_meeting": 2,
+    }
     assert Tier.READ == 0 and Tier.INTERNAL == 1 and Tier.EXTERNAL == 2
 
 
@@ -211,3 +214,35 @@ def test_email_to_holder_with_no_items_is_blocked_but_pm_is_not(world):
     if pms:
         pm = act("send_email", {"party_id": pms[0]}, {"subject": "Hello", "body": "B", "about": []})
         assert Gate().check(pm, STATE, world).reason != "no_items"
+
+
+def meeting(attendees):
+    return Action(
+        type="schedule_meeting", step_id="s", args={"attendees": attendees},
+        confidence=1, rationale="r",
+    )
+
+
+def test_tier_of_meeting_internal_only_is_tier1(world):
+    assert tier_of(meeting(["P-PM"]), world.store) == Tier.INTERNAL
+
+
+def test_tier_of_meeting_with_vendor_is_tier2(world):
+    assert tier_of(meeting(["P-PM", "V-VOLTA"]), world.store) == Tier.EXTERNAL
+
+
+def test_tier_of_meeting_unknown_attendee_is_tier2(world):
+    assert tier_of(meeting(["P-PM", "P-NOBODY"]), world.store) == Tier.EXTERNAL
+
+
+def test_tier_of_fixed_types(world):
+    want = {"issue_po": 2, "update_schedule": 1, "post_team_update": 1, "file_document": 1,
+            "send_email": 2, "note": 1, "read": 0}
+    for type_, tier in want.items():
+        a = Action(type=type_, step_id="s", confidence=1, rationale="r")
+        assert tier_of(a, world.store) == tier
+
+
+def test_tier_of_unknown_type_is_tier2(world):
+    a = Action(type="wire_money", step_id="s", confidence=1, rationale="r")
+    assert tier_of(a, world.store) == Tier.EXTERNAL

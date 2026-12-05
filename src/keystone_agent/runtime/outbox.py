@@ -34,7 +34,7 @@ from pydantic import BaseModel
 from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.runtime.decisions import Action
 from keystone_agent.runtime.freshness import snapshot, stale_reasons
-from keystone_agent.runtime.gate import TIER_BY_ACTION, GateResult, Tier, idempotency_key
+from keystone_agent.runtime.gate import GateResult, Tier, idempotency_key, tier_of
 from keystone_agent.runtime.ledger import EventKind, Ledger
 from keystone_agent.runtime.state import APPROVAL_STALE, IntentRecord, fold
 from keystone_agent.world.service import UnknownParty, WorldService
@@ -80,7 +80,7 @@ class Outbox:
             return Outcome(status="blocked", key=key)
 
         existing = fold(self.ledger.events(job_id)).intents.get(key)
-        tier = TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)
+        tier = tier_of(action, self.world.store)
         fresh = existing.fresh if existing is not None else None
         if existing is not None:
             if existing.status in (
@@ -92,7 +92,9 @@ class Outbox:
             # on the caller's copy, which may differ in fields the key ignores (body).
             action = existing.action
         else:
-            payload: dict = {"key": key, "action": action.model_dump(mode="json")}
+            payload: dict = {
+                "key": key, "action": action.model_dump(mode="json"), "tier": int(tier)
+            }
             if tier == Tier.EXTERNAL:  # R45: bind the approval to the world as of now
                 fresh = snapshot(action, self.world.store)
                 payload["fresh"] = fresh
@@ -196,7 +198,7 @@ class Outbox:
     ) -> Outcome:
         if (
             fresh is not None
-            and TIER_BY_ACTION.get(action.type, Tier.EXTERNAL) == Tier.EXTERNAL
+            and tier_of(action, self.world.store) == Tier.EXTERNAL
             # the world has done the key: it was sent before a crash; confirm, never void
             and self._world_done(action, key) is None
         ):

@@ -312,3 +312,11 @@ def test_submit_after_crash_after_execute_without_reconcile_no_resend(env):
     assert ob2.submit(JOB, a, gate(a, world2), T0).status == "executed"
     assert len(world2.store.query("message")) == 1
     assert fold(ledger2.events(JOB)).intents[out.key].status == "confirmed"
+
+
+def test_intent_payload_records_tier(env):
+    ob, ledger, world = make(env)
+    a = act("note")
+    ob.submit(JOB, a, gate(a, world), T0)
+    intent = next(e for e in ledger.events(JOB) if e.kind is EventKind.intent)
+    assert intent.payload["tier"] == 1

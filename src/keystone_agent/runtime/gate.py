@@ -51,7 +51,28 @@ class Tier(IntEnum):
 # Not listed on purpose (the planner card prints this table, A3 hashes): ``approve_plan`` (R72d),
 # the human's approval of a composed plan. An unknown type is Tier 2, so it rides the intent ->
 # approval -> execute path, and the outbox executor does nothing for it.
-TIER_BY_ACTION: dict[str, int] = {"read": 0, "update_record": 1, "note": 1, "send_email": 2}
+TIER_BY_ACTION: dict[str, int] = {
+    "read": 0, "update_record": 1, "note": 1, "send_email": 2, "issue_po": 2,
+    "update_schedule": 1, "post_team_update": 1, "file_document": 1, "schedule_meeting": 2,
+}
+# The planner card prints only these four (frozen: tests/runtime/test_a3_prompt_hash.py).
+PLANNER_ACTIONS: tuple[str, ...] = ("note", "read", "send_email", "update_record")
+# Party roles that count as inside the project team: a meeting of only these is Tier 1.
+INTERNAL_ROLES: frozenset[str] = frozenset({"owner", "internal", "agent"})
+
+
+def tier_of(action: Action, store: WorldStore) -> Tier:
+    """The approval tier of an action. A table lookup, except ``schedule_meeting``, which is
+    Tier 1 when every attendee is on file with an internal role (an attendee not on file
+    counts as external). An unknown type is Tier 2 (fail safe)."""
+    tier = Tier(TIER_BY_ACTION.get(action.type, Tier.EXTERNAL))
+    if action.type == "schedule_meeting":
+        attendees = action.args.get("attendees") or []
+        roles = [(store.get("party", a) or {}).get("role") if isinstance(a, str) else None
+                 for a in attendees]
+        if attendees and all(r in INTERNAL_ROLES for r in roles):
+            return Tier.INTERNAL
+    return tier
 
 
 class GateResult(BaseModel):
@@ -145,7 +166,7 @@ class Gate:
         verified: str = "",
     ) -> GateResult:
         """``other_intents``: every other job's intents, counted by policy rules (R44)."""
-        tier = TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)
+        tier = tier_of(action, world.store)
 
         def result(allowed: bool, reason: str) -> GateResult:
             return GateResult(

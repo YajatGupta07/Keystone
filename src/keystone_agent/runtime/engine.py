@@ -145,7 +145,7 @@ from keystone_agent.runtime.decisions import (
     ReportLine,
 )
 from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
-from keystone_agent.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
+from keystone_agent.runtime.gate import ENGINE_STEPS, Gate, Tier, idempotency_key, tier_of
 from keystone_agent.runtime.general import (
     MAX_CALLS_PER_ROUND,
     MAX_TOOL_ROUNDS,
@@ -4345,7 +4345,7 @@ class Engine:
             return
         score = score_action(action, resolver)
         self._note_confidence(ctx, action.step_id, key, score, action.confidence)
-        if below_threshold(score, TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)):
+        if below_threshold(score, tier_of(action, self.world.store)):
             self._escalate(
                 ctx,
                 Escalation(

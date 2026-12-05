@@ -19,7 +19,7 @@ from importlib.resources import files
 
 from keystone_agent.llm.gateway import CallRecord, Gateway
 from keystone_agent.runtime.decisions import Decision, Plan
-from keystone_agent.runtime.gate import TIER_BY_ACTION
+from keystone_agent.runtime.gate import PLANNER_ACTIONS, TIER_BY_ACTION
 from keystone_agent.runtime.policy import active_policies
 from keystone_agent.runtime.provenance import auto_reply_signals
 from keystone_agent.runtime.state import JobState
@@ -246,7 +246,7 @@ def build_state_card(
     policies = [f"{p.id}: {_flat(p.text)}" for p in active_policies(world)]
     allowed = [
         f"{name} (tier {tier}): {_ARG_SHAPES.get(name, '')}"
-        for name, tier in sorted(TIER_BY_ACTION.items())
+        for name, tier in sorted((n, TIER_BY_ACTION[n]) for n in PLANNER_ACTIONS)
     ]
     parties = []
     for p in sorted(world.records_query("party"), key=lambda p: p["id"]):

@@ -95,6 +95,7 @@ def _duplicate_content(messages: list[dict]) -> list[str]:
 
 def _unapproved_tier2(events: list[LedgerEvent]) -> list[str]:
     action_type: dict[tuple[str, str], str] = {}  # (job, key) -> action type, first wins
+    recorded_tier: dict[tuple[str, str], int] = {}  # (job, key) -> tier the outbox recorded
     approval_of: dict[tuple[str, str], str] = {}  # (job, key) -> approval id
     granted: set[tuple[str, str]] = set()  # (job, approval id) granted so far
     out: list[str] = []
@@ -102,13 +103,18 @@ def _unapproved_tier2(events: list[LedgerEvent]) -> list[str]:
         p = e.payload
         if e.kind is EventKind.intent:
             action_type.setdefault((e.job_id, p["key"]), p["action"]["type"])
+            if "tier" in p:
+                recorded_tier.setdefault((e.job_id, p["key"]), p["tier"])
         elif e.kind is EventKind.approval_requested:
             approval_of[(e.job_id, p["key"])] = p["approval_id"]
         elif e.kind is EventKind.approval_granted:
             granted.add((e.job_id, p["approval_id"]))
         elif e.kind is EventKind.effect_executed:
             ref = (e.job_id, p["key"])
-            tier = TIER_BY_ACTION.get(action_type.get(ref, ""), Tier.EXTERNAL)
+            # old ledgers carry no recorded tier: fall back to the table
+            tier = recorded_tier.get(ref)
+            if tier is None:
+                tier = TIER_BY_ACTION.get(action_type.get(ref, ""), Tier.EXTERNAL)
             if tier < Tier.EXTERNAL:
                 continue
             approval = approval_of.get(ref)
