@@ -33,6 +33,12 @@ _EMPTY = {"thought": "", "plan": None, "tool_calls": [], "actions": [], "waits":
           "give_up": None, "done": False, "report": None}
 
 
+def _intents(card: str) -> list[str]:
+    """Lines of the card's INTENTS section (what this job already proposed), as test_general does."""
+    body = card.split("## INTENTS (everything this job proposed or sent)\n")[1].split("\n## ")[0]
+    return [x for x in body.splitlines() if x.strip() and x.strip() != "(none)"]
+
+
 def _gateway(action: dict | None, needs: str | None = None) -> Gateway:
     def respond(messages):
         system, card = messages[0]["content"], messages[-1]["content"]
@@ -45,7 +51,7 @@ def _gateway(action: dict | None, needs: str | None = None) -> Gateway:
                                "confidence": 0.9})
         now = datetime.fromisoformat(card.split("## NOW\n")[1].split()[0])
         wait = [{"what": "later", "until": (now + timedelta(days=3)).isoformat(), "on_party": None}]
-        if "status=" in card or action is None or (needs and needs not in card):
+        if _intents(card) or action is None or (needs and needs not in card):
             return json.dumps({**_EMPTY, "waits": wait})
         return json.dumps({**_EMPTY, "actions": [action], "waits": wait})
 
@@ -96,6 +102,7 @@ def test_scorer_file_goal(tmp_path):
     gw = _gateway(ok, needs="M-0001")
     row = run_goal(g, tmp_path / "ok", gw, gw)
     assert row.passed is True, row.detail
+    assert "fat_" not in row.detail  # the letter must not read as a FAT report (rule 1)
     wrong = _act("file_document", {"message_id": "M-0001"}, {"kind": "ack", "about": ["SWGR-2A"]}, "SWGR-2A")
     gw = _gateway(wrong, needs="M-0001")
     assert run_goal(g, tmp_path / "wrong", gw, gw).passed is False

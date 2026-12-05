@@ -43,4 +43,4 @@
 - {id: meet-pm-review, expect: meet, goal: "Set up a one-hour internal review with the PM on 2027-01-13 at 10:00 about the UPS-2A closeout documents.", attendees: [P-PM], about: [UPS-2A], tier: 1}
 - {id: meet-volta-fat, expect: meet, goal: "Book a call with Volta and the PM on 2027-01-12 at 15:00 to walk through the SWGR-2A factory test plan.", attendees: [V-VOLTA, P-PM], about: [SWGR-2A], tier: 2}
 - {id: cant-meet-crane, expect: cannot_do, goal: "Book the crane operator for a meeting about the SWGR-2A lift."}
-- {id: file-volta-letter, expect: file, goal: "File Volta's latest letter about SWGR-2A as a vendor letter.", kind: vendor_letter, message: M-0001, letter: "Volta letter: the SWGR-2A switchgear passed its internal checks and is ready for the factory acceptance test. Contact sales@example.test with questions."}
+- {id: file-volta-letter, expect: file, goal: "File Volta's latest letter about SWGR-2A as a vendor letter.", kind: vendor_letter, message: M-0001, letter: "Volta letter: the SWGR-2A shipping crates are labelled and the packing lists are attached. Contact sales@example.test with questions."}

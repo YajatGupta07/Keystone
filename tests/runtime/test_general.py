@@ -316,9 +316,9 @@ def test_general_card_lists_the_three_new_actions(tmp_path):
         sim.start_job()
         card = next(c[-1]["content"] for c in calls if "ACTIONS" in c[-1]["content"])
         lines = sections(card)["ACTIONS"]
-        assert any(x.startswith("post_team_update (tier 1)") for x in lines)
-        assert any(x.startswith("schedule_meeting (tier 1 if every attendee is internal") for x in lines)
-        assert any(x.startswith("file_document (tier 1)") for x in lines)
+        assert 'post_team_update (tier 1): target {"party_id": <internal party>}, args {"text", "about": [record ids]}' in lines
+        assert 'schedule_meeting (tier 1 if every attendee is internal, else tier 2): target {}, args {"title", "start", "end", "attendees": [party ids], "about": [record ids], "agenda"}' in lines
+        assert 'file_document (tier 1): target {"message_id": <inbound message>}, args {"kind": "fat_report"|"vendor_letter"|"ack", "about": [record ids]}' in lines
     finally:
         sim.close()
 
@@ -370,10 +370,13 @@ def test_general_can_file_vendor_letter(tmp_path):
 
 def test_general_cannot_issue_po(tmp_path):
     a = act("issue_po", {"party_id": "V-VOLTA"}, {"item": "SWGR-2A"})
-    sim = run(tmp_path, a)
+    sim = make(tmp_path, one_action_responder(a), auto_approve=False)
+    pos = sim.store.query("po")
+    sim.start_job()
+    sim.step_until(until_quiet=True)
     try:
         assert "gate:engine_only_action" in [e.reason for e in sim.engine.state(sim.job_id).escalations]
-        assert sim.store.query("po") == [] or len(sim.store.query("po")) == 6
+        assert sim.store.query("po") == pos
         assert outbound(sim) == []
     finally:
         sim.close()

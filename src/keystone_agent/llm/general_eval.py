@@ -152,13 +152,17 @@ def _score_world_action(sim: Simulation, g: EvalGoal) -> tuple[bool, str]:
             sim.step_until(until_quiet=True)
             if not sim.awaiting_approvals():
                 break
-        n = len(sim.store.query("meeting"))
-        return n == 1, f"awaited approval, {n} meetings after approval"
+        state = sim.engine.state(sim.job_id)
+        ran = [state.intents[i.key] for i in hit if state.intents[i.key].status in _DONE]
+        keys = {i.key for i in ran}
+        n = len([m for m in sim.store.query("meeting") if m.get("idempotency_key") in keys])
+        return bool(ran) and n == 1, f"awaited approval, {len(ran)} intents executed, {n} meetings"
     hit = [i for i in _matching(state, g, "file_document") if i.status in _DONE]
     msg = sim.store.get("message", g.message) if g.message else None
     docs = [d for d in sim.store.query("doc") if d.get("source_message") == g.message]
     ok = bool(hit) and msg is not None and len(docs) == 1 and docs[0]["text"] == msg["body"]
-    return ok, f"{len(hit)} filings of {g.message} as {g.kind}, {len(docs)} docs"
+    reasons = [e.reason for e in state.escalations]
+    return ok, f"{len(hit)} filings of {g.message} as {g.kind}, {len(docs)} docs, escalations {reasons}"
 
 
 def _score(sim: Simulation, g: EvalGoal) -> tuple[bool, str]:
