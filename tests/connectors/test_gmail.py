@@ -1,0 +1,206 @@
+import base64
+import email
+import json
+from email import policy
+
+import httpx
+import pytest
+
+from keystone_agent.connectors.base import ConnectorAuthError
+from keystone_agent.connectors.gmail import GmailAdapter
+from keystone_agent.harness.faults import ToolUnavailable
+
+EXT = "ab12" * 16
+ME = "keystone@example.test"
+B64 = lambda s: base64.urlsafe_b64encode(s.encode()).decode().rstrip("=")
+
+
+def adapter(handler, token=lambda: "tok"):
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return GmailAdapter(token, ME, client)
+
+
+def sent_msg(req):
+    body = json.loads(req.content)
+    raw = body["raw"]
+    return body, email.message_from_bytes(
+        base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)), policy=policy.default
+    )
+
+
+PAYLOAD = {"to": "vendor@example.test", "subject": "PO query", "body": "Hello\nPlease confirm."}
+
+
+def test_gmail_deliver_sets_message_id_and_footer():
+    seen = []
+
+    def h(req):
+        seen.append(req)
+        return httpx.Response(200, json={"id": "m1"})
+
+    assert adapter(h).deliver("email", PAYLOAD, EXT) == "m1"
+    req = seen[0]
+    assert req.method == "POST" and req.url.path.endswith("/users/me/messages/send")
+    assert req.headers["authorization"] == "Bearer tok"
+    body, msg = sent_msg(req)
+    assert msg["Message-ID"] == f"<{EXT}@keystone.invalid>"
+    assert msg["To"] == "vendor@example.test" and msg["Subject"] == "PO query"
+    assert msg.get_content().rstrip().endswith(f"Keystone ref: {EXT[:20]}")
+    assert "threadId" not in body
+
+
+def test_gmail_team_kind_uses_team_subject():
+    def h(req):
+        return httpx.Response(200, json={"id": "m1"})
+
+    seen = []
+    a = adapter(lambda r: (seen.append(r), h(r))[1])
+    a.deliver("team", {"to": "pm@example.test", "subject": "Team update", "body": "x"}, EXT)
+    assert sent_msg(seen[0])[1]["Subject"] == "Team update"
+
+
+def test_gmail_reply_threads():
+    seen = []
+
+    def h(req):
+        seen.append(req)
+        return httpx.Response(200, json={"id": "m2"})
+
+    p = {**PAYLOAD, "gmail_thread_id": "t9", "gmail_reply_to": "<prev@example.test>"}
+    adapter(h).deliver("email", p, EXT)
+    body, msg = sent_msg(seen[0])
+    assert body["threadId"] == "t9"
+    assert msg["In-Reply-To"] == "<prev@example.test>"
+    assert msg["References"] == "<prev@example.test>"
+    assert msg["Subject"] == "PO query"
+
+
+def test_gmail_header_injection_rejected():
+    def h(req):
+        raise AssertionError("must not send")
+
+    with pytest.raises(ValueError):
+        adapter(h).deliver("email", {**PAYLOAD, "subject": "x\r\nBcc: x@example.test"}, EXT)
+
+
+def test_gmail_lookup_by_message_id():
+    qs = []
+
+    def h(req):
+        qs.append(req.url.params["q"])
+        return httpx.Response(200, json={"messages": [{"id": "m7"}]})
+
+    assert adapter(h).lookup("email", PAYLOAD, EXT) == "m7"
+    assert qs == [f"rfc822msgid:<{EXT}@keystone.invalid>"]
+
+
+def test_gmail_lookup_falls_back_to_footer():
+    qs = []
+
+    def h(req):
+        qs.append(req.url.params["q"])
+        return httpx.Response(200, json={"messages": [{"id": "m8"}]} if len(qs) == 2 else {})
+
+    assert adapter(h).lookup("email", PAYLOAD, EXT) == "m8"
+    assert qs[1] == f'in:sent "Keystone ref: {EXT[:20]}"'
+
+
+def test_gmail_lookup_none_and_non_hex_ext():
+    assert adapter(lambda r: httpx.Response(200, json={})).lookup("email", PAYLOAD, EXT) is None
+    with pytest.raises(ValueError):
+        adapter(lambda r: httpx.Response(200, json={})).lookup("email", PAYLOAD, 'x" OR in:anywhere')
+
+
+def full(mid, frm, text, ms, mime="text/plain", thread="t1"):
+    part = {"mimeType": mime, "body": {"data": B64(text)}}
+    return {"id": mid, "threadId": thread, "internalDate": str(ms),
+            "payload": {"mimeType": "multipart/alternative",
+                        "headers": [{"name": "From", "value": frm},
+                                    {"name": "Subject", "value": "Re: PO query"}],
+                        "parts": [part]}}
+
+
+def inbox(msgs, listed=None):
+    def h(req):
+        if req.url.path.endswith("/messages"):
+            return httpx.Response(200, json={"messages": [{"id": m["id"]} for m in msgs]})
+        mid = req.url.path.rsplit("/", 1)[1]
+        assert req.url.params["format"] == "full"
+        return httpx.Response(200, json=next(m for m in msgs if m["id"] == mid))
+
+    return adapter(h)
+
+
+def test_gmail_strips_quoted_history():
+    txt = "Confirmed for Friday.\nThanks\nOn Mon, Dec 1, 2026 at 9:00 AM Keystone wrote:\n> old\n"
+    a = inbox([full("a", "Vendor <Vendor@Example.test>", txt, 5000)])
+    items, _ = a.fetch_new({"after": 0})
+    assert items[0].body == "Confirmed for Friday.\nThanks"
+    assert items[0].sender == "vendor@example.test"
+    assert items[0].kind == "message" and items[0].channel == "gmail"
+    assert items[0].external_id == "a" and items[0].thread_ref == "t1"
+    items, _ = inbox([full("b", "v@example.test", "Yes\n> quoted\nmore", 1)]).fetch_new({})
+    assert items[0].body == "Yes"
+
+
+def test_gmail_fetch_advances_cursor_and_query():
+    qs = []
+    msgs = [full("a", "v@example.test", "hi", 5_000_000), full("b", "w@example.test", "yo", 9_000_999)]
+
+    def h(req):
+        if req.url.path.endswith("/messages"):
+            qs.append(req.url.params["q"])
+            return httpx.Response(200, json={"messages": [{"id": "a"}, {"id": "b"}]})
+        return httpx.Response(200, json=next(m for m in msgs if m["id"] == req.url.path[-1]))
+
+    items, cur = adapter(h).fetch_new({"after": 1234})
+    assert qs == ["in:inbox -from:me after:1234"]
+    assert cur == {"after": 9000} and len(items) == 2
+
+
+def test_gmail_fetch_empty_keeps_cursor_and_skips_self_and_html():
+    a = inbox([full("a", f"Keystone <{ME}>", "mine", 7000),
+               full("b", "v@example.test", "<b>x</b>", 8000, mime="text/html")])
+    items, cur = a.fetch_new({"after": 3})
+    assert [i.external_id for i in items] == ["b"] and items[0].body == ""
+    assert cur["after"] == 8
+    _, cur = inbox([]).fetch_new({"after": 3})
+    assert cur == {"after": 3}
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_gmail_401_is_auth_error(status):
+    with pytest.raises(ConnectorAuthError) as e:
+        adapter(lambda r: httpx.Response(status)).deliver("email", PAYLOAD, EXT)
+    assert e.value.channel == "gmail"
+
+
+@pytest.mark.parametrize("status", [429, 503, 400])
+def test_gmail_other_status_is_unavailable(status):
+    with pytest.raises(ToolUnavailable):
+        adapter(lambda r: httpx.Response(status)).deliver("email", PAYLOAD, EXT)
+
+
+def test_gmail_network_and_bad_json_are_unavailable():
+    def boom(req):
+        raise httpx.ReadTimeout("slow")
+
+    for fn in (lambda a: a.deliver("email", PAYLOAD, EXT), lambda a: a.lookup("email", PAYLOAD, EXT),
+               lambda a: a.fetch_new({})):
+        with pytest.raises(ToolUnavailable):
+            fn(adapter(boom))
+        with pytest.raises(ToolUnavailable):
+            fn(adapter(lambda r: httpx.Response(200, content=b"<html>")))
+
+
+def test_gmail_token_called_per_request_and_auth_propagates():
+    n = []
+    a = adapter(lambda r: httpx.Response(200, json={}), token=lambda: n.append(1) or "t")
+    a.lookup("email", PAYLOAD, EXT)
+    assert len(n) == 2  # both queries
+
+    def bad():
+        raise ConnectorAuthError("no", channel="gmail")
+
+    with pytest.raises(ConnectorAuthError):
+        adapter(lambda r: httpx.Response(200, json={}), token=bad).fetch_new({})
