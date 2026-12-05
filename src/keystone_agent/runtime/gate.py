@@ -18,7 +18,8 @@ verdicts for the engine to log as ``policy_eval``.
 ``idempotency_key`` is the identity of an action for exactly-once purposes. The
 ``step_id`` is part of it (ruling R3), so a deliberate follow-up uses a new step id.
 For ``send_email`` only ``{subject, about}`` of the args count, so a re-worded body
-of the same message collapses onto the same key.
+of the same message collapses onto the same key; ``post_team_update`` counts ``{about,
+text[:200]}`` and ``schedule_meeting`` ``{title, start, attendees, about}`` (sorted lists).
 """
 
 from __future__ import annotations
@@ -85,11 +86,17 @@ class GateResult(BaseModel):
 
 
 def idempotency_key(job_id: str, step_id: str, action_type: str, target: dict, args: dict) -> str:
-    keyed_args = (
-        {"subject": args.get("subject"), "about": sorted(args.get("about", []))}
-        if action_type == "send_email"
-        else args
-    )
+    keyed_args = args
+    if action_type == "send_email":
+        keyed_args = {"subject": args.get("subject"), "about": sorted(args.get("about", []))}
+    elif action_type == "post_team_update":
+        text = str(args.get("text", ""))[:200]
+        keyed_args = {"about": sorted(args.get("about", [])), "text": text}
+    elif action_type == "schedule_meeting":
+        keyed_args = {
+            "title": args.get("title"), "start": args.get("start"),
+            "attendees": sorted(args.get("attendees", [])), "about": sorted(args.get("about", [])),
+        }
     material = {
         "job_id": job_id,
         "step_id": step_id,

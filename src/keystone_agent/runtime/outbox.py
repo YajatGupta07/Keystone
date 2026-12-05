@@ -26,7 +26,7 @@ that would move an intent backwards (an existing intent is never re-recorded).
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel
@@ -38,11 +38,15 @@ from keystone_agent.runtime.gate import GateResult, Tier, idempotency_key, tier_
 from keystone_agent.runtime.ledger import EventKind, Ledger
 from keystone_agent.runtime.state import APPROVAL_STALE, IntentRecord, fold
 from keystone_agent.world.service import UnknownParty, WorldService
+from keystone_agent.world.store import WorldStore
 
 OutcomeStatus = Literal[
     "executed", "duplicate", "awaiting_approval", "blocked", "failed", "stale"
 ]
-_WORLD_EFFECT_TYPES = ("send_email", "update_record")
+_WORLD_EFFECT_TYPES = (
+    "send_email", "update_record", "issue_po", "update_schedule", "post_team_update",
+    "schedule_meeting", "file_document",
+)
 
 
 class Outcome(BaseModel):
@@ -56,6 +60,17 @@ def _about(action: Action) -> list[str]:
     """The submittal ids a send names in ``about``, recorded on the world message (R44)."""
     about = action.args.get("about")
     return [a for a in about if isinstance(a, str)] if isinstance(about, list) else []
+
+
+def _dt(value: object) -> datetime:
+    return value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+
+
+def _bound_tier(recorded: int | None, action: Action, store: WorldStore) -> int:
+    """The tier an intent runs under: never below what is true now, never below what was
+    recorded (a role change can raise a meeting's tier on resume, but nothing lowers it)."""
+    now = tier_of(action, store)
+    return now if recorded is None else max(recorded, now)
 
 
 def _no_hook(point: str) -> None:
@@ -80,9 +95,10 @@ class Outbox:
             return Outcome(status="blocked", key=key)
 
         existing = fold(self.ledger.events(job_id)).intents.get(key)
-        # The tier recorded with the intent binds on resume: a role change must not lower it.
-        recorded = existing.tier if existing is not None else None
-        tier = recorded if recorded is not None else tier_of(action, self.world.store)
+        # The recorded tier binds on resume in both directions (see _bound_tier).
+        tier = _bound_tier(
+            existing.tier if existing is not None else None, action, self.world.store
+        )
         fresh = existing.fresh if existing is not None else None
         if existing is not None:
             if existing.status in (
@@ -106,6 +122,8 @@ class Outbox:
         status = existing.status if existing is not None else "recorded"
         if tier == Tier.EXTERNAL and status in ("recorded",):
             approval_id = "AP-" + key[:10]
+            if fresh is None:  # raised from Tier 1 on resume: bind the approval to the world now
+                fresh = snapshot(action, self.world.store)
             request: dict = {"key": key, "approval_id": approval_id}
             if fresh is not None:
                 request["fresh"] = fresh
@@ -119,9 +137,7 @@ class Outbox:
             raise KeyError(f"no intent {key!r} in job {job_id!r}")
         if record.status != "approved":
             return self._passive_outcome(record)
-        tier = record.tier
-        if tier is None:
-            tier = tier_of(record.action, self.world.store)
+        tier = _bound_tier(record.tier, record.action, self.world.store)
         return self._execute(job_id, record.action, key, sim_time, tier, record.fresh)
 
     def reconcile(self, job_id: str, sim_time: datetime) -> list[str]:
@@ -177,11 +193,24 @@ class Outbox:
         effect = store.effect(key)
         if effect is not None:
             return effect.result
-        if action.type == "send_email":
+        if action.type in ("send_email", "post_team_update"):
             sent = store.query("message", idempotency_key=key)
             return {"message_id": sent[0]["id"]} if sent else None
-        if action.type == "update_record":
+        if action.type == "issue_po":
+            # the PO is the last data event, so its presence means the whole effect landed
+            pos = store.query("po", idempotency_key=key)
+            sent = store.query("message", idempotency_key=key)
+            return {"po_id": pos[0]["id"], "message_id": sent[0]["id"]} if pos and sent else None
+        if action.type == "schedule_meeting":
+            made = store.query("meeting", idempotency_key=key)
+            return {"meeting_id": made[0]["id"]} if made else None
+        if action.type == "file_document":
+            made = store.query("doc", idempotency_key=key)
+            return {"doc_id": made[0]["id"]} if made else None
+        if action.type in ("update_record", "update_schedule"):
             entity, id_ = action.target.get("entity"), action.target.get("id")
+            if action.type == "update_schedule":
+                entity, id_ = "activity", action.target.get("activity_id")
             if not isinstance(entity, str) or not isinstance(id_, str):
                 return None
             try:
@@ -257,6 +286,41 @@ class Outbox:
                 [e.model_dump(mode="json") for e in action.evidence],
             )
             return updated.model_dump(mode="json")
+        if action.type == "issue_po":
+            po = self.world.po_issue(
+                action.target["party_id"], action.target["package"], action.args["subject"],
+                action.args["body"], _about(action), key,
+                date.fromisoformat(str(action.args["issued"])),
+            )
+            return po.model_dump(mode="json")
+        if action.type == "update_schedule":
+            patch = {"duration_days": action.args["duration_days"]}
+            if action.args.get("baseline_duration_days") is not None:
+                patch["baseline_duration_days"] = action.args["baseline_duration_days"]
+            updated = self.world.records_update(
+                "activity", action.target["activity_id"], patch, key,
+                [e.model_dump(mode="json") for e in action.evidence],
+            )
+            return updated.model_dump(mode="json")
+        if action.type == "post_team_update":
+            posted = self.world.team_post(
+                action.target["party_id"], action.args["text"], _about(action),
+                action.args.get("thread_id"), key,
+            )
+            return posted.model_dump(mode="json")
+        if action.type == "schedule_meeting":
+            a = action.args
+            meeting = self.world.meeting_create(
+                a["title"], _dt(a["start"]), _dt(a["end"]), list(a["attendees"]),
+                _about(action), a.get("agenda", ""), key,
+            )
+            return meeting.model_dump(mode="json")
+        if action.type == "file_document":
+            filed = self.world.doc_file(
+                action.target["message_id"], action.args["kind"], action.args.get("package"),
+                key, doc_id=action.args.get("doc_id"),
+            )
+            return filed.model_dump(mode="json")
         if action.type == "read":
             return {"data": self.world.records_get(action.target["entity"], action.target["id"])}
         if action.type in ("note", "approve_plan"):

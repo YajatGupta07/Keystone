@@ -206,3 +206,116 @@ def test_party_remit_status_defaults_active_and_engine_can_freeze(svc):
     assert svc.records_get("party", "V-VOLTA")["remit_status"] == "active"
     update(svc, {"remit_status": "frozen"}, entity="party", id_="V-VOLTA")
     assert svc.contacts_get("V-VOLTA").remit_status == "frozen"
+
+
+# ---- executors for the new actions ---------------------------------------
+
+
+def _po(svc, key="po1", **kw):
+    args = {
+        "party_id": "V-VOLTA", "package": "SWGR-2A", "subject": "PO", "body": "Order.",
+        "about": ["SWGR-2A"], "idempotency_key": key, "issued": T0.date(),
+    }
+    return svc.po_issue(**{**args, **kw})
+
+
+def test_po_issue_creates_po_and_message_once(svc, store):
+    first = _po(svc)
+    second = _po(svc)
+    assert first.duplicate is False and second.duplicate is True
+    assert second.po_id == first.po_id and second.message_id == first.message_id
+    pos = store.query("po", idempotency_key="po1")
+    assert [p["id"] for p in pos] == [first.po_id] and first.po_id == "PO-2607"
+    assert pos[0]["vendor_id"] == "V-VOLTA" and pos[0]["equipment_id"] == "SWGR-2A"
+    msgs = store.query("message", idempotency_key="po1")
+    assert len(msgs) == 1 and msgs[0]["channel"] == "email" and msgs[0]["id"] == first.message_id
+
+
+def test_po_issue_repairs_torn_state(svc, store):
+    msg = Message(
+        id="M-0001", channel="email", thread_id="T-M-0001", from_party="KEYSTONE",
+        to_party="V-VOLTA", sent_at=T0, subject="PO", body="Order.", idempotency_key="po1",
+    )
+    store.append("message_delivered", {"message": msg.model_dump(mode="json")}, T0)
+    po = {"id": "PO-2607", "vendor_id": "V-VOLTA", "equipment_id": "SWGR-2A",
+          "issued": "2027-01-11", "idempotency_key": "po1"}
+    store.append("entity_upsert", {"entity": "po", "id": "PO-2607", "data": po}, T0)
+    res = _po(svc)
+    assert res.duplicate is True and (res.po_id, res.message_id) == ("PO-2607", "M-0001")
+    assert store.effect("po1").result == {"po_id": "PO-2607", "message_id": "M-0001"}
+    assert len(store.query("po")) == 7 and len(store.query("message")) == 1
+
+
+def test_po_issue_resumes_when_only_message_landed(svc, store):
+    msg = Message(
+        id="M-0001", channel="email", thread_id="T-M-0001", from_party="KEYSTONE",
+        to_party="V-VOLTA", sent_at=T0, subject="PO", body="Order.", idempotency_key="po1",
+    )
+    store.append("message_delivered", {"message": msg.model_dump(mode="json")}, T0)
+    res = _po(svc)
+    assert res.duplicate is False and res.message_id == "M-0001"
+    assert len(store.query("message")) == 1 and len(store.query("po", idempotency_key="po1")) == 1
+
+
+def test_team_post_is_team_channel(svc, store):
+    first = svc.team_post("P-PM", "FAT slipped", ["SWGR-2A"], None, "t1")
+    again = svc.team_post("P-PM", "FAT slipped", ["SWGR-2A"], None, "t1")
+    assert again.duplicate is True and again.message_id == first.message_id
+    msg = svc.mail_read(first.message_id)
+    assert msg.channel == "team" and msg.subject == "Team update" and msg.to_party == "P-PM"
+    assert msg.body == "FAT slipped" and msg.about == ["SWGR-2A"]
+    with pytest.raises(UnknownParty):
+        svc.team_post("NOPE", "x", [], None, "t2")
+
+
+def test_meeting_create_once(svc, store):
+    start = T0 + timedelta(days=3)
+    args = {
+        "title": "FAT retest", "start": start, "end": start + timedelta(hours=1),
+        "attendees": ["P-PM", "V-VOLTA"], "about": ["SWGR-2A"], "agenda": "Witness",
+        "idempotency_key": "m1",
+    }
+    first = svc.meeting_create(**args)
+    second = svc.meeting_create(**args)
+    assert first.meeting_id == "MTG-0001" and first.duplicate is False and second.duplicate is True
+    (m,) = store.query("meeting")
+    assert m["status"] == "invited" and m["idempotency_key"] == "m1"
+    assert m["rsvps"] == {"P-PM": "needsAction", "V-VOLTA": "needsAction"}
+    # torn: data landed, effect did not
+    store.append("entity_upsert", {"entity": "meeting", "id": "MTG-0009",
+                                   "data": {**m, "id": "MTG-0009", "idempotency_key": "m2"}}, T0)
+    res = svc.meeting_create(**{**args, "idempotency_key": "m2"})
+    assert res.duplicate is True and res.meeting_id == "MTG-0009"
+    assert store.effect("m2").result == {"meeting_id": "MTG-0009"}
+
+
+def _inbound(store, body="Quote: $1,000"):
+    msg = Message(
+        id="M-0007", channel="email", thread_id="T-1", from_party="V-VOLTA", to_party="KEYSTONE",
+        sent_at=T0, subject="Re", body=body,
+    )
+    store.append("message_delivered", {"message": msg.model_dump(mode="json")}, T0)
+
+
+def test_doc_file_copies_body_verbatim(svc, store):
+    body = "Dear  Keystone,\n  total $1,234.00  "
+    _inbound(store, body)
+    first = svc.doc_file("M-0007", "ack", "PKG-1", "d1")
+    again = svc.doc_file("M-0007", "ack", "PKG-1", "d1")
+    assert first.doc_id == "DOC-0001" and first.duplicate is False and again.duplicate is True
+    (doc,) = store.query("doc")
+    assert doc["text"] == body == svc.mail_read("M-0007").body
+    assert doc["party_id"] == "V-VOLTA" and doc["source_message"] == "M-0007"
+    assert doc["received"] == T0.date().isoformat() and doc["kind"] == "ack"
+
+
+def test_doc_file_explicit_id_and_conflict(svc, store):
+    _inbound(store)
+    assert svc.doc_file("M-0007", "quote", "PKG-1", "d1", doc_id="DOC-Q-X").doc_id == "DOC-Q-X"
+    with pytest.raises(ValueError):
+        svc.doc_file("M-0007", "quote", "PKG-1", "d2", doc_id="DOC-Q-X")
+
+
+def test_doc_file_rejects_unknown_message(svc):
+    with pytest.raises(KeyError):
+        svc.doc_file("M-9999", "ack", None, "d1")

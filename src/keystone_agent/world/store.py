@@ -25,7 +25,7 @@ from keystone_agent.world.models import EffectRecord
 ENTITIES = frozenset(
     {
         "party", "equipment", "submittal", "activity", "message", "policy", "po", "item",
-        "package", "spec", "doc",
+        "package", "spec", "doc", "meeting", "job_request",
     }
 )
 # ``sim_event``: an outside-world event with no projection (an injected tool outage or

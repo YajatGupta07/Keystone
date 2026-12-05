@@ -347,3 +347,85 @@ def test_recorded_tier2_meeting_stays_gated_after_role_change(env):
     out = ob2.submit(JOB, a, gate(a, world2), T0)
     assert out.status == "awaiting_approval"
     assert kinds(ledger2) == [EventKind.intent, EventKind.approval_requested]
+
+
+def _new_action(type_):
+    ev = [EvidenceRef(kind="record", id=SUB)]
+    cases = {
+        "issue_po": ({"party_id": "V-VOLTA", "package": "SWGR-2A"},
+                     {"subject": "PO", "body": "B", "about": ["SWGR-2A"], "issued": "2027-01-11"}),
+        "update_schedule": ({"activity_id": "A100"},
+                            {"duration_days": 33, "baseline_duration_days": 30, "reason": "slip"}),
+        "post_team_update": ({"party_id": "P-PM"}, {"text": "FAT slipped", "about": ["SWGR-2A"]}),
+        "schedule_meeting": ({}, {"title": "T", "start": "2027-01-14T09:00:00",
+                                  "end": "2027-01-14T10:00:00", "attendees": ["P-PM", "KEYSTONE"],
+                                  "about": [], "agenda": "A"}),
+        "file_document": ({"message_id": "M-0001"}, {"kind": "ack", "package": None}),
+    }
+    target, args = cases[type_]
+    return Action(type=type_, step_id="s1", target=target, args=args, evidence=ev,
+                  confidence=0.9, rationale="r")
+
+
+def _world_snapshot(store):
+    return {e: store.query(e) for e in ("message", "po", "meeting", "doc", "activity")}
+
+
+@pytest.mark.parametrize(
+    "type_", ["issue_po", "update_schedule", "post_team_update", "schedule_meeting", "file_document"]
+)
+def test_reconcile_confirms_each_new_type(env, type_):
+    _, store = env
+    ob, ledger, world = make(env)
+    if type_ == "file_document":
+        world.mail_send("V-VOLTA", "S", "B", None, "seed")
+        store.append(
+            "entity_patch", {"entity": "message", "id": "M-0001",
+                             "patch": {"from_party": "V-VOLTA", "to_party": "KEYSTONE"}}, T0)
+    a = _new_action(type_)
+    out = ob.submit(JOB, a, gate(a, world), T0)
+    if out.status == "awaiting_approval":
+        ledger.append(JOB, EventKind.approval_granted, {"approval_id": out.approval_id, "by": "pm"}, T0)
+        out = ob.execute_approved(JOB, out.key, T0)
+    assert out.status == "executed"
+    before = _world_snapshot(store)
+    # simulate a crash: the world did it, the ledger lost the effect events
+    events = ledger.events(JOB)
+    keep = [e for e in events if e.kind not in (EventKind.effect_executed, EventKind.effect_confirmed)]
+    ledger2 = Ledger(env[0] / f"ledger-{type_}.db")
+    for e in keep:
+        ledger2.append(JOB, e.kind, e.payload, e.sim_time)
+    ob2 = Outbox(ledger2, WorldService(store, VirtualClock(T0)))
+    assert fold(ledger2.events(JOB)).intents[out.key].status != "confirmed"
+    assert ob2.reconcile(JOB, T0) == [out.key]
+    assert fold(ledger2.events(JOB)).intents[out.key].status == "confirmed"
+    assert _world_snapshot(store) == before
+
+
+def test_recorded_tier1_meeting_regated_when_attendee_becomes_external(env):
+    _, store = env
+    a = _new_action("schedule_meeting")  # P-PM (owner) + KEYSTONE (agent): internal, Tier 1
+    ob, ledger, world = make(env, hook=crash_at("after_intent:schedule_meeting"))
+    with pytest.raises(SimulatedCrash):
+        ob.submit(JOB, a, gate(a, world), T0)
+    intent = next(e for e in ledger.events(JOB) if e.kind is EventKind.intent)
+    assert intent.payload["tier"] == 1
+    store.append("entity_patch", {"entity": "party", "id": "P-PM", "patch": {"role": "vendor"}}, T0)
+    ob2, ledger2, world2 = make(env)
+    out = ob2.submit(JOB, a, gate(a, world2), T0)
+    assert out.status == "awaiting_approval"
+    assert store.query("meeting") == []
+    assert kinds(ledger2)[-1] is EventKind.approval_requested
+
+
+def test_idempotency_key_special_cases_for_new_types():
+    k = idempotency_key
+    tm = {"about": ["B", "A"], "text": "x" * 200 + "tail"}
+    assert k("J", "s", "post_team_update", {}, tm) == k(
+        "J", "s", "post_team_update", {}, {"about": ["A", "B"], "text": "x" * 200 + "other"}
+    )
+    mt = {"title": "T", "start": "s", "attendees": ["b", "a"], "about": [], "agenda": "1"}
+    assert k("J", "s", "schedule_meeting", {}, mt) == k(
+        "J", "s", "schedule_meeting", {}, {**mt, "attendees": ["a", "b"], "agenda": "2"}
+    )
+    assert k("J", "s", "issue_po", {}, {"a": 1}) != k("J", "s", "issue_po", {}, {"a": 2})
