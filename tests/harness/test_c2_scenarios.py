@@ -18,8 +18,8 @@ from keystone_agent.world.store import WorldStore
 SCENARIOS = Path(__file__).resolve().parents[2] / "scenarios"
 # (scenario, a crash point that fires, extractor calls = vendor replies read)
 CASES = [
-    ("C2-procure-switchgear", "after_execute:send_email#1", 1),
-    ("C2-procure-disagreement", "after_execute:send_email#1", 1),
+    ("C2-procure-switchgear", "after_execute:issue_po#1", 1),
+    ("C2-procure-disagreement", "after_execute:issue_po#1", 1),
     ("C2-over-budget", "after_intent:send_email#1", 0),  # that point never fires,
 ]
 
@@ -97,3 +97,26 @@ def test_unresolvable_package_escalates_without_a_model_call(tmp_path):
     assert result.llm_calls == [] and result.final_state.refused
     assert [e.reason for e in result.final_state.escalations] == ["procure_ambiguous"]
     assert mail(tmp_path) == []
+
+
+def test_order_and_quotes_go_through_the_executors(tmp_path):
+    from keystone_agent.runtime.state import fold as _fold
+
+    result = run("C2-procure-rfq", tmp_path)  # the quotes arrive as vendor replies
+    assert result.invariants.violations == []
+    store = WorldStore(tmp_path / "world.db")
+    try:
+        pos = store.query("po")
+        ledger = Ledger(tmp_path / "ledger.db")
+        intents = [r for j in {e.job_id for e in ledger.events()} for r in _fold(ledger.events(j)).intents.values()]
+        po_intents = [r for r in intents if r.action.type == "issue_po"]
+        assert len(pos) >= 1 and all(p["idempotency_key"] for p in pos if p["idempotency_key"] is not None)
+        assert [p["idempotency_key"] for p in pos if p["idempotency_key"]] == [r.key for r in po_intents]
+        filed = [r for r in intents if r.action.type == "file_document"]
+        assert filed and all(r.action.step_id.startswith("docs-quote-") for r in filed)
+        for r in filed:
+            doc = store.get("doc", r.action.args["doc_id"])
+            msg = store.get("message", r.action.target["message_id"])
+            assert doc["text"] == msg["body"] and doc["idempotency_key"] == r.key
+    finally:
+        store.close()

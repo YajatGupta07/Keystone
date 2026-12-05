@@ -243,7 +243,7 @@ from keystone_agent.specialists.procure import (
     stray_amounts,
 )
 from keystone_agent.specialists.service import TOOLS, cross_check_dates
-from keystone_agent.world.models import Doc, Message, Po, Submittal, TrackedItem
+from keystone_agent.world.models import Doc, Message, Submittal, TrackedItem
 from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 
 __all__ = ["Engine", "WakeResult"]
@@ -1194,11 +1194,19 @@ class Engine:
                 ["read it by hand", "ask again"],
                 [EvidenceRef(kind="message", id=mid), EvidenceRef(kind="record", id=item["id"])])
             return False
-        msg = self.world.mail_read(mid)  # the verbatim body; idempotent, a crash repeats harmlessly
-        doc = Doc(id=a["value"], kind="quote", party_id=vendor, package=pkg, text=msg.body,
-                  received=msg.sent_at.date(), source_message=mid).model_dump(mode="json")
-        self.world.records_create("doc", a["value"], doc)
-        applied_doc[item["id"]] = a["value"]
+        self.world.mail_read(mid)  # marks it read; idempotent, a crash repeats harmlessly
+        filing = Action(
+            type="file_document", step_id=f"docs-quote-{item['id']}", target={"message_id": mid},
+            args={"kind": "quote", "package": pkg, "about": [pkg], "doc_id": a["value"]},
+            evidence=[EvidenceRef(kind="message", id=mid)], confidence=1.0,
+            rationale="a vendor's reply read as a quote is filed verbatim",
+        )
+        if not self._submit(ctx, filing):
+            return False
+        effect = self.world.store.effect(self._key(ctx.job_id, filing))
+        if effect is None:  # failed (escalated by _submit); nothing is stored or used
+            return False
+        applied_doc[item["id"]] = a["value"] = effect.result["doc_id"]
         return True
 
     def _apply_item_answers(self, ctx: _Wake, matched: list[str]) -> None:
@@ -2149,13 +2157,10 @@ class Engine:
         record = self.state(job).intents.get(self._key(job, action))
         if record is None or record.status not in _SETTLED:
             return
-        po = next((p for p in store.query("po") if p["equipment_id"] == pkg_id), None)
+        effect = store.effect(record.key)  # the executor wrote the PO; its id is the result
+        po = store.get("po", effect.result["po_id"]) if effect is not None else None
         if po is None:
-            n = max((int(m[1]) for p in store.query("po") if (m := re.fullmatch(r"PO-(\d+)", p["id"]))),
-                    default=0) + 1
-            po = Po(id=f"PO-{n}", vendor_id=party["id"], equipment_id=pkg_id,
-                    issued=ctx.now.date()).model_dump(mode="json")
-            self.world.records_create("po", po["id"], po)
+            return
         iid = f"IT-{po['id']}"
         item = TrackedItem(
             id=iid, kind="po_ack", ref=po["id"], holder=party["id"],

@@ -98,7 +98,7 @@ def test_transport_is_logged(tmp_path, mcp):
 
 def test_mcp_run_under_a_crash_matches(tmp_path, mcp):
     clean = run("C2-procure-switchgear", tmp_path / "c", specialists=mcp)
-    crash = run("C2-procure-switchgear", tmp_path / "x", specialists=mcp, crash_at="after_execute:send_email#1")
+    crash = run("C2-procure-switchgear", tmp_path / "x", specialists=mcp, crash_at="after_execute:issue_po#1")
     assert crash.restarts == 1 and crash.invariants.violations == [] and crash.checkpoints.failed == []
     assert clean.checkpoints.failed == []
 

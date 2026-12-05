@@ -150,6 +150,18 @@ def test_resolve_package(tmp_path):
     assert resolve_package("Order PKG-SWGR-208 and PKG-SWGR-480", s) is None
 
 
+def test_order_action_is_issue_po(tmp_path):
+    s = make(tmp_path)
+    spec = s.get("spec", "SPEC-SWGR-480")
+    parses, _ = checked_bids(s, compare_bids(s, PKG), spec)
+    a = order_action(s.get("package", PKG), spec, s.get("doc", "DOC-Q-VOLTA"), parses["DOC-Q-VOLTA"],
+                     s.get("party", "V-VOLTA"))
+    assert (a.type, a.step_id) == ("issue_po", f"order-{PKG}")
+    assert a.target == {"party_id": "V-VOLTA", "package": PKG}
+    assert set(a.args) == {"subject", "body", "about", "doc_id", "total"}
+    assert a.args["doc_id"] == "DOC-Q-VOLTA" and a.args["total"] == "$155,500.00"
+
+
 def test_order_action_body_comes_from_records_only(tmp_path):
     s = make(tmp_path)
     rows = compare_bids(s, PKG)
@@ -157,7 +169,7 @@ def test_order_action_body_comes_from_records_only(tmp_path):
     parses, _ = checked_bids(s, rows, spec)
     doc = s.get("doc", "DOC-Q-VOLTA")
     a = order_action(s.get("package", PKG), spec, doc, parses["DOC-Q-VOLTA"], s.get("party", "V-VOLTA"))
-    assert (a.type, a.step_id, a.target) == ("send_email", f"order-{PKG}", {"party_id": "V-VOLTA"})
+    assert (a.type, a.step_id) == ("issue_po", f"order-{PKG}")
     assert a.args["about"] == [PKG]
     for needle in (PKG, "DOC-Q-VOLTA", "SPEC-SWGR-480", "$155,500.00", "Keystone (synthetic)"):
         assert needle in a.args["body"]
