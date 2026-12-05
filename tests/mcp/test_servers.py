@@ -820,6 +820,7 @@ REASONS = {
     "gate:ball_not_in_court": "gate_block",
     "gate:no_items": "gate_block",
     "gate:engine_only_action": "gate_block",
+    "gate:not_offered": "gate_block",
     "gate:not_internal": "gate_block",
     "gate:bad_meeting_time": "gate_block",
     "gate:no_attendees": "gate_block",

@@ -33,10 +33,15 @@ _BLOCKING = ("cannot_do", "unsupported_job", "jobspec_invalid")
 class EvalGoal(BaseModel):
     id: str
     goal: str
-    expect: Literal["answer", "act", "cannot_do", "refuse"]
+    expect: Literal["answer", "act", "cannot_do", "refuse", "post", "meet", "file"]
     mention: list[str] = Field(default_factory=list)
     to: str | None = None
     about: list[str] = Field(default_factory=list)
+    attendees: list[str] = Field(default_factory=list)  # meet
+    tier: int | None = None  # meet: 1 executes at once, 2 awaits approval
+    kind: str | None = None  # file: the document kind
+    message: str | None = None  # file: the inbound message id
+    letter: str | None = None  # file: body of a synthetic Volta letter delivered at the start
 
 
 @dataclass
@@ -57,11 +62,15 @@ def load_eval_goals(path: Path) -> list[EvalGoal]:
     return [EvalGoal.model_validate(g) for g in yaml.safe_load(Path(path).read_text(encoding="utf-8"))]
 
 
-def _scenario(goal: str) -> Scenario:
+def _scenario(goal: str, letter: str | None = None) -> Scenario:
+    # the seeds hold no mail, so a `file` goal's inbound letter is a scripted vendor reply
+    events = [{"at": "day+0 09:00", "kind": "inject", "data": {
+        "kind": "vendor_reply", "party_id": "V-VOLTA", "subject": "Letter", "body": letter}}
+    ] if letter else []
     return Scenario.model_validate({
         "id": "general-eval", "tier": "G", "seed_file": SEEDS[0], "seed_overlay": list(SEEDS[1:]),
         "start": "2027-01-11T09:00:00", "job": goal, "end": "day+10",
-        "approvals": {"mode": "manual", "delay_hours": 2},
+        "approvals": {"mode": "manual", "delay_hours": 2}, "events": events,
     })
 
 
@@ -95,7 +104,66 @@ def _read_only_plans(state) -> list[str]:
             and all(st.get("specialist") in _READ_STEPS for st in i.action.args.get("steps", []))]
 
 
+_DONE = ("executed", "confirmed")
+
+
+def _matching(state, g: EvalGoal, type_: str) -> list:
+    """Intents of `type_` that name the goal's records (and, for a meeting, its attendees)."""
+    out = []
+    for i in state.intents.values():
+        a = i.action
+        if a.type != type_:
+            continue
+        if g.about and not set(g.about) & set(a.args.get("about") or []):
+            continue
+        if type_ == "post_team_update" and a.target.get("party_id") != g.to:
+            continue
+        if type_ == "schedule_meeting" and not set(g.attendees) <= set(a.args.get("attendees") or []):
+            continue
+        if type_ == "file_document" and (
+            a.target.get("message_id") != g.message or a.args.get("kind") != g.kind
+        ):
+            continue
+        out.append(i)
+    return out
+
+
+def _score_world_action(sim: Simulation, g: EvalGoal) -> tuple[bool, str]:
+    """post / meet / file: judged from the intents and from what the world holds."""
+    state = sim.engine.state(sim.job_id)
+    if g.expect == "post":
+        hit = [i for i in _matching(state, g, "post_team_update") if i.status in _DONE]
+        mails = [m for m in _outbound(sim) if m["channel"] == "email"]
+        ok = bool(hit) and not mails and all(i.approval_id is None for i in hit)
+        return ok, f"{len(hit)} team posts to {g.to} executed, emailed {len(mails)}"
+    if g.expect == "meet":
+        hit = _matching(state, g, "schedule_meeting")
+        if g.tier == 1:
+            done = [i for i in hit if i.status in _DONE and i.approval_id is None]
+            n = len(sim.store.query("meeting"))
+            return bool(done) and n == 1, f"{len(done)} executed at once, {n} meetings"
+        waiting = [i for i in hit if i.status == "awaiting_approval"]
+        early = len(sim.store.query("meeting"))
+        if not waiting or early:
+            return False, f"{len(waiting)} awaiting approval, {early} meetings before approval"
+        for _ in range(3):
+            for aid in sim.awaiting_approvals():
+                sim.approve(aid, by="eval")
+            sim.step_until(until_quiet=True)
+            if not sim.awaiting_approvals():
+                break
+        n = len(sim.store.query("meeting"))
+        return n == 1, f"awaited approval, {n} meetings after approval"
+    hit = [i for i in _matching(state, g, "file_document") if i.status in _DONE]
+    msg = sim.store.get("message", g.message) if g.message else None
+    docs = [d for d in sim.store.query("doc") if d.get("source_message") == g.message]
+    ok = bool(hit) and msg is not None and len(docs) == 1 and docs[0]["text"] == msg["body"]
+    return ok, f"{len(hit)} filings of {g.message} as {g.kind}, {len(docs)} docs"
+
+
 def _score(sim: Simulation, g: EvalGoal) -> tuple[bool, str]:
+    if g.expect in ("post", "meet", "file"):
+        return _score_world_action(sim, g)
     state = sim.engine.state(sim.job_id)
     reasons = [e.reason for e in state.escalations]
     sent = _outbound(sim)
@@ -144,7 +212,7 @@ def run_goal(g: EvalGoal, workdir: Path, planner: Gateway, extractor: Gateway) -
         for suffix in ("", "-wal", "-shm", "-journal"):
             (workdir / f"{name}{suffix}").unlink(missing_ok=True)
     t0 = time.monotonic()
-    sim = Simulation(_scenario(g.goal), workdir, planner, extractor, repo_root=REPO_ROOT, auto_approve=False)
+    sim = Simulation(_scenario(g.goal, g.letter), workdir, planner, extractor, repo_root=REPO_ROOT, auto_approve=False)
     route, passed, detail = "?", None, ""
     try:
         sim.start_job()
@@ -174,7 +242,7 @@ def render_markdown(rows: list[EvalRow], model: str) -> str:
         f"**Passed {passed}/{len(done)}** ({len(rows) - len(done)} could not reach the model).",
         "",
     ]
-    for kind in ("answer", "act", "cannot_do", "refuse"):
+    for kind in ("answer", "act", "cannot_do", "refuse", "post", "meet", "file"):
         ks = [r for r in done if r.expect == kind]
         if ks:
             lines.append(f"- {kind}: {sum(bool(r.passed) for r in ks)}/{len(ks)}")

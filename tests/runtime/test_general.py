@@ -257,3 +257,123 @@ def test_a_field_value_quote_must_match_the_record_exactly(quote, ok):
 
     assert field_quote_matches(quote, {"id": "PO-2603", "vendor_id": "V-DYNAGEN",
                                        "equipment_id": "GEN-2A", "issued": None}) is ok
+
+
+# ---- Task 8: team posts, meetings and filing for the general agent ---------------------------
+
+EVID = [{"kind": "record", "id": "SWGR-2A", "quote": None}]
+
+
+def one_action_responder(action: dict, needs: str | None = None):
+    """Compile says unsupported; the general agent waits until ``needs`` shows on the card, then
+    proposes ``action`` once and waits again."""
+
+    def respond(messages):
+        system, card = messages[0]["content"], messages[-1]["content"]
+        if "Compile it into one JobSpec" in system:
+            return json.dumps({"primitive": "unsupported", "reason": "no playbook"})
+        if "Keystone's general agent" not in system:  # the reply extractor shares this provider
+            mid = json.loads(card.split("\n", 1)[1].rsplit("\n", 1)[0])["message_id"]
+            return json.dumps({"message_id": mid, "submittal_ids": [], "intent": "no_info",
+                               "promised_date": None, "quotes": [],
+                               "suspicious_instruction": False, "confidence": 0.9})
+        sec = sections(card)
+        now = datetime.fromisoformat(sec["NOW"][0].split()[0])
+        wait = [{"what": "later", "until": (now + timedelta(days=3)).isoformat(), "on_party": None}]
+        intents = sec.get("INTENTS (everything this job proposed or sent)", [])
+        if intents or (needs and needs not in card):
+            return json.dumps({**EMPTY, "waits": wait})
+        return json.dumps({**EMPTY, "actions": [action], "waits": wait})
+
+    return respond
+
+
+def act(type_: str, target: dict, args: dict, step: str = "s1") -> dict:
+    return {"type": type_, "step_id": step, "target": target, "args": args, "evidence": EVID,
+            "confidence": 0.9, "rationale": "the job asks for it"}
+
+
+def meeting(attendees: list[str]) -> dict:
+    return act("schedule_meeting", {}, {
+        "title": "SWGR-2A factory test plan", "start": "2027-01-12T15:00:00",
+        "end": "2027-01-12T16:00:00", "attendees": attendees, "about": ["SWGR-2A"],
+        "agenda": "walk through the plan"})
+
+
+def run(tmp_path, action, needs=None, inject=None):
+    sim = make(tmp_path, one_action_responder(action, needs), auto_approve=False)
+    sim.start_job()
+    if inject:
+        sim.inject(inject)
+    sim.step_until(until_quiet=True)
+    return sim
+
+
+def test_general_card_lists_the_three_new_actions(tmp_path):
+    calls: list = []
+    sim = make(tmp_path, general_responder(calls), auto_approve=False)
+    try:
+        sim.start_job()
+        card = next(c[-1]["content"] for c in calls if "ACTIONS" in c[-1]["content"])
+        lines = sections(card)["ACTIONS"]
+        assert any(x.startswith("post_team_update (tier 1)") for x in lines)
+        assert any(x.startswith("schedule_meeting (tier 1 if every attendee is internal") for x in lines)
+        assert any(x.startswith("file_document (tier 1)") for x in lines)
+    finally:
+        sim.close()
+
+
+def test_general_can_post_team_update(tmp_path):
+    a = act("post_team_update", {"party_id": "P-PM"},
+            {"text": "SWGR-2A factory test is set for 2027-01-11.", "about": ["SWGR-2A"]})
+    sim = run(tmp_path, a)
+    try:
+        posts = [m for m in sim.store.query("message") if m["channel"] == "team"]
+        assert [(m["to_party"], m["from_party"]) for m in posts] == [("P-PM", "KEYSTONE")]
+        assert sim.awaiting_approvals() == [] and outbound(sim) == posts
+    finally:
+        sim.close()
+
+
+def test_general_can_schedule_internal_meeting_without_approval(tmp_path):
+    sim = run(tmp_path, meeting(["P-PM"]))
+    try:
+        assert sim.awaiting_approvals() == []
+        assert [m["attendees"] for m in sim.store.query("meeting")] == [["P-PM"]]
+    finally:
+        sim.close()
+
+
+def test_general_vendor_meeting_waits_for_approval(tmp_path):
+    sim = run(tmp_path, meeting(["V-VOLTA", "P-PM"]))
+    try:
+        assert sim.store.query("meeting") == []
+        (aid,) = sim.awaiting_approvals()
+        sim.approve(aid)
+        sim.step_until(until_quiet=True)
+        assert len(sim.store.query("meeting")) == 1
+    finally:
+        sim.close()
+
+
+def test_general_can_file_vendor_letter(tmp_path):
+    body = "Volta letter: the SWGR-2A factory test moves to 2027-01-11."
+    a = act("file_document", {"message_id": "M-0001"}, {"kind": "vendor_letter", "about": ["SWGR-2A"]})
+    sim = run(tmp_path, a, needs="M-0001",
+              inject={"kind": "vendor_reply", "party_id": "V-VOLTA", "body": body})
+    try:
+        (doc,) = sim.store.query("doc")
+        assert (doc["kind"], doc["source_message"], doc["text"]) == ("vendor_letter", "M-0001", body)
+    finally:
+        sim.close()
+
+
+def test_general_cannot_issue_po(tmp_path):
+    a = act("issue_po", {"party_id": "V-VOLTA"}, {"item": "SWGR-2A"})
+    sim = run(tmp_path, a)
+    try:
+        assert "gate:engine_only_action" in [e.reason for e in sim.engine.state(sim.job_id).escalations]
+        assert sim.store.query("po") == [] or len(sim.store.query("po")) == 6
+        assert outbound(sim) == []
+    finally:
+        sim.close()

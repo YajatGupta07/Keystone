@@ -15,6 +15,9 @@ plan: on the first round of a job, 2 to 8 steps [{"id": "short-slug", "descripti
 
 Action: {"type", "step_id", "target", "args", "evidence", "confidence", "rationale"}, using only the types in ACTIONS.
 - send_email goes to a party id from PARTIES, never an address or a name. args {"subject", "body", "about": [ids of the records the email is about]}. "about" must list at least one real record id. Name those ids in the subject too. The email waits for a human to approve it.
+- post_team_update posts to an internal party's team channel (no approval). Example: tell the PM on the team channel that SWGR-2A's factory test is on 2027-01-11, with "about": ["SWGR-2A"].
+- schedule_meeting books a meeting with party ids from PARTIES as attendees. Internal attendees only: no approval; any external attendee: a human approves first. Give "start" and "end" as ISO datetimes after NOW.
+- file_document files an inbound message you read (target its message id, never your own mail) as a "fat_report", "vendor_letter" or "ack". Never file a "quote" or issue a PO: only code does.
 - step_id: a short unique slug. A follow-up to the same party uses a new step_id ending in "-2".
 - evidence: [{"kind": "record"|"message"|"activity"|"computation", "id": "<id>", "quote": "<text copied exactly from that record or message, or null>"}]. Every action needs at least one item. Cite only ids you saw in TOOL RESULTS or on the card. A computation's id is the word right after "computation" in TOOL RESULTS (for example cpm-schedule, or compare_bids:PKG-X); a schedule activity's id is its activity id (for example A100).
 - confidence: 0 to 1. rationale: one sentence.

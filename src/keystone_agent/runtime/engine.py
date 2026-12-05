@@ -145,7 +145,14 @@ from keystone_agent.runtime.decisions import (
     ReportLine,
 )
 from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
-from keystone_agent.runtime.gate import ENGINE_STEPS, Gate, Tier, idempotency_key, tier_of
+from keystone_agent.runtime.gate import (
+    ENGINE_STEPS,
+    PLANNER_ACTIONS,
+    Gate,
+    Tier,
+    idempotency_key,
+    tier_of,
+)
 from keystone_agent.runtime.general import (
     MAX_CALLS_PER_ROUND,
     MAX_TOOL_ROUNDS,
@@ -795,7 +802,7 @@ class Engine:
                 esc = esc.model_copy(update={"reason": claim[0]})
             self._escalate(ctx, esc, model_reason=was if esc.reason != was else None)
         for action in decision.actions:
-            self._submit_proposed(ctx, action)
+            self._submit_proposed(ctx, action, planner=True)
         self._follow_up_guard(ctx)
 
         # 8. the claim-checked report, only when truly done (R52: and only when every late
@@ -4332,13 +4339,17 @@ class Engine:
         body = f"{body}\n\nRegarding submittal(s): {', '.join(missing)}"
         return action.model_copy(update={"args": {**action.args, "body": body}})
 
-    def _submit_proposed(self, ctx: _Wake, action: Action) -> None:
+    def _submit_proposed(self, ctx: _Wake, action: Action, *, planner: bool = False) -> None:
         """Submit a planner-proposed action. The planner may only write a submittal's notes;
         statuses and dates are engine-owned, set only from verified facts. Engine step ids
         (apply-, freeze-, callback-) are reserved, so the planner can never pre-empt or
-        replace an engine action's recorded content."""
+        replace an engine action's recorded content. ``planner``: a playbook-planner decision, which
+        may only use the types its card offers (the general agent has more, spec 5.5)."""
         if action.type in FORBIDDEN_ACTIONS:  # R43, ahead of every other check
             self._block(ctx, action, "out_of_scope_action")
+            return
+        if planner and action.type not in PLANNER_ACTIONS:
+            self._block(ctx, action, "not_offered")
             return
         if action.step_id.startswith(_ENGINE_STEPS):
             self._block(ctx, action, "engine_owned_field")
@@ -4422,6 +4433,7 @@ class Engine:
                 latest = ev
         if latest is None or latest.seq < self._last_finished_wake_end(events):
             return
+        planner = not latest.payload.get("general")  # a general decision keeps its wider types
         intents = self.state(ctx.job_id).intents
         # when each intent went stale (its approval_stale effect_failed)
         stale_seq = {
@@ -4433,7 +4445,7 @@ class Engine:
             action = Action.model_validate(raw)
             existing = intents.get(self._key(ctx.job_id, action))
             if existing is None:
-                self._submit_proposed(ctx, action)
+                self._submit_proposed(ctx, action, planner=planner)
             elif (
                 existing.status == "stale" and stale_seq.get(existing.key, latest.seq) < latest.seq
             ):
@@ -4443,7 +4455,7 @@ class Engine:
                 # made before the reply) is never resurrected under a new key.
                 rekeyed = self._rekey_stale(ctx.job_id, action)
                 if self._key(ctx.job_id, rekeyed) not in intents:
-                    self._submit_proposed(ctx, action)
+                    self._submit_proposed(ctx, action, planner=planner)
 
     def _resubmit_open_intents(self, ctx: _Wake) -> None:
         """Finish intents a dead process left half-done (ruling R24b), whichever decision or

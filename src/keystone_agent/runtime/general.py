@@ -279,6 +279,9 @@ def build_general_card(
             'send_email (tier 2, needs human approval): target {"party_id"}, args {"subject", "body", "about": [record ids]}',
             'note (tier 1): target {}, args {"text"}',
             'update_record (tier 1): target {"entity": "submittal", "id"}, args {"patch": {"notes": "<text>"}} only',
+            'post_team_update (tier 1): target {"party_id": <internal party>}, args {"text", "about": [record ids]}',
+            'schedule_meeting (tier 1 if every attendee is internal, else tier 2): target {}, args {"title", "start", "end", "attendees": [party ids], "about": [record ids], "agenda"}',
+            'file_document (tier 1): target {"message_id": <inbound message>}, args {"kind": "fat_report"|"vendor_letter"|"ack", "about": [record ids]}',
         ]),
         *_section("TOOL RESULTS (this wake)", result_lines),
     ]

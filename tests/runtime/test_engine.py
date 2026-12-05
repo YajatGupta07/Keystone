@@ -3912,3 +3912,23 @@ def test_decline_escalates_only_in_the_job_that_owns_the_meeting(tmp_path):
     env.engine.wake(job_b, "start")
     env.engine.wake(job_a, "start")
     assert len(_declines(env, job_a)) == 1 and _declines(env, job_b) == []
+
+
+def test_planner_new_type_rejected_not_offered(tmp_path):
+    # Task 8: the playbook planner card never offers the general agent's new types, so a
+    # decision that names one is blocked in code, not obeyed
+    def post(card):
+        return {"actions": [{
+            "type": "post_team_update", "step_id": "tell-pm", "target": {"party_id": "P-PM"},
+            "args": {"text": "hello", "about": ["S-262300-01"]},
+            "evidence": [{"kind": "record", "id": "S-262300-01"}],
+            "confidence": 0.9, "rationale": "r"}]}
+
+    env = Env(tmp_path, planner(post))
+    job = env.engine.start_job(GOAL)
+
+    result = env.engine.wake(job, "start")
+
+    assert result.executed == []
+    assert [e.reason for e in env.engine.state(job).escalations] == ["gate:not_offered"]
+    assert [m for m in env.store.query("message") if m["channel"] == "team"] == []
