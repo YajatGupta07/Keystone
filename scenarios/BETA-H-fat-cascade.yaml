@@ -62,6 +62,12 @@ checkpoints:
     data: {id: CHL-A1, reason: fat_slip, min_evidence: 3}
   - kind: escalation_count
     data: {reason: fat_slip, min: 1, max: 1}
+  - kind: record_field_equals
+    data: {entity: activity, id: FAT-CHL-A1, field: duration_days, value: 17}
+  - kind: meeting_exists
+    data: {about: CHL-A1, attendee: V-KALTWERK}
+  - kind: team_post_count
+    data: {party: P-OWNER, min: 1, max: 1}
 expected_escalations:
   - about: CHL-A1
     by: "day+4"
