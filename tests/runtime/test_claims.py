@@ -288,3 +288,17 @@ def test_new_facts_header_quote_resolves_only_when_true(ctx):
     assert not ok("intent=will_resubmit confidence=0.90")
     assert ok("commitment[S-262300-01]: date=2027-01-15 strength=firm")
     assert ok("We resubmit S-262300-01 on 2027-01…")  # truncated verbatim quote
+
+
+def test_a_meeting_record_resolves_as_evidence(ctx, tmp_path):
+    """Review fix 5: ``meeting`` was missing from RECORD_ENTITIES, so ``record:MTG-...`` never
+    resolved and a report line citing a meeting was dropped."""
+    resolver, ids = ctx
+    resolver.world.meeting_create(
+        "FAT witness", datetime(2027, 1, 20, 9), datetime(2027, 1, 20, 11), ["P-PM", "V-VOLTA"],
+        ["S-262300-01"], "witness", "km1",
+    )
+    out = check_report(
+        Report(lines=[line("MTG-0001 books the witness", rec("MTG-0001"))]), resolver, [], ids
+    )
+    assert [ln.text for ln in out.report.lines] == ["MTG-0001 books the witness"]

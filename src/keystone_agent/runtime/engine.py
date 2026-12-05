@@ -1210,10 +1210,12 @@ class Engine:
         )
         if not self._submit(ctx, filing):
             return False
-        effect = self.world.store.effect(self._key(ctx.job_id, filing))
-        if effect is None:  # not filed (a failure was escalated, or a tool outage retries next wake)
+        # read the doc by its key, not the effect record: a crash after the doc landed but
+        # before ``effect_recorded`` leaves a confirmed intent with no effect (R99)
+        filed = self.world.store.query("doc", idempotency_key=self._key(ctx.job_id, filing))
+        if not filed:  # not filed (a failure was escalated, or a tool outage retries next wake)
             return False
-        applied_doc[item["id"]] = effect.result["doc_id"]
+        applied_doc[item["id"]] = filed[0]["id"]
         return True
 
     def _apply_item_answers(self, ctx: _Wake, matched: list[str]) -> None:
@@ -1648,6 +1650,7 @@ class Engine:
         self._observe_inbound(ctx)
         self._apply_facts(ctx)
         self._cascade_fat(ctx)
+        self._observe_meetings(ctx)
         self._chase_reopened(ctx)
         self._apply_item_answers(ctx, matched)
         cid, parent = f"CAS-{plan.seq}", plan.seq
@@ -2165,8 +2168,9 @@ class Engine:
         record = self.state(job).intents.get(self._key(job, action))
         if record is None or record.status not in _SETTLED:
             return
-        effect = store.effect(record.key)  # the executor wrote the PO; its id is the result
-        po = store.get("po", effect.result["po_id"]) if effect is not None else None
+        # the executor wrote the PO under the intent's key; read it by key, not the effect
+        # record, which a crash between the PO and ``effect_recorded`` leaves unwritten (R99)
+        po = next(iter(store.query("po", idempotency_key=record.key)), None)
         if po is None:
             self._escalate(ctx, Escalation(
                 about=pkg_id, options=["issue the PO by hand", "cancel"], confidence=1.0,
@@ -2419,6 +2423,7 @@ class Engine:
         self._apply_facts(ctx)
         self._apply_item_answers(ctx, ids)
         self._cascade_fat(ctx)
+        self._observe_meetings(ctx)  # the witness meeting this cascade booked (R99)
         self._silence_items(ctx, ids)
         self._settle_items(ctx, ids)
         self._chase_items(ctx, ids)
@@ -4462,20 +4467,27 @@ class Engine:
         approval produced them: a "recorded" intent never reached the outbox's next step (a
         Tier-2 one never got its approval request) and an "approved" one never executed.
         Reconcile has run, so any whose effect already exists is confirmed and skipped here;
-        the outbox continues the RECORDED action without a new intent event. Engine
-        ``apply-`` and ``freeze-`` updates are left to ``_apply_facts``, which re-derives
-        them first.
+        the outbox continues the RECORDED action without a new intent event. Unapproved
+        engine ``apply-`` and ``freeze-`` updates are left to ``_apply_facts``, which
+        re-derives them first; an approved one (R99) is resumed here.
         """
         closed = self._closed(ctx.job_id, self._events(ctx))
         for record in self.state(ctx.job_id).intents.values():
             if record.status not in ("recorded", "approved") or record.key in closed:
                 continue
-            if record.action.step_id.startswith(_REDERIVED_STEPS):
+            if self._rederived(record):
                 continue
             if not self._submit(ctx, record.action):
                 # review B6: the gate now refuses it (escalated once by _block); close it
                 # out so it is settled and never resubmitted or a reason to wake
                 self._close_out(ctx, record, "blocked_on_resubmit")
+
+    @staticmethod
+    def _rederived(record: IntentRecord) -> bool:
+        """True for an unapproved ``apply-``/``freeze-`` intent: ``_apply_facts`` and the
+        cascade re-derive those. An approved one (Tier 2, e.g. the FAT witness meeting) is
+        not re-derived by anyone, so the resume and outage-retry paths must finish it."""
+        return record.action.step_id.startswith(_REDERIVED_STEPS) and record.approval_id is None
 
     @staticmethod
     def _key(job_id: str, action: Action) -> str:
@@ -4673,16 +4685,19 @@ class Engine:
         """Re-run intents whose last failure was a tool outage (after reconcile, so safe).
 
         A failed Tier-2 intent was already approved (only approved work executes), so
-        the outbox re-executes the recorded action without a second approval. Engine
-        ``apply-`` and ``freeze-`` updates are skipped here: ``_apply_facts`` re-derives
-        them (after its conflict and staleness checks, for applies).
+        the outbox re-executes the recorded action without a second approval. The exception
+        is a failed intent that was Tier 1 and is now Tier 2 (never approved): it is
+        re-gated (an approval is requested), not re-executed. Unapproved engine ``apply-``
+        and ``freeze-`` updates are skipped here: ``_apply_facts`` re-derives them (after
+        its conflict and staleness checks, for applies). An approved one (R99, e.g. the FAT
+        witness meeting) is not re-derived by anyone, so it is retried here.
         """
         last_error: dict[str, str] = {}
         for ev in self.ledger.events(ctx.job_id):
             if ev.kind is EventKind.effect_failed:
                 last_error[ev.payload["key"]] = ev.payload["error"]
         for record in self.state(ctx.job_id).intents.values():
-            if record.action.step_id.startswith(_REDERIVED_STEPS):
+            if self._rederived(record):
                 continue
             if (
                 record.status == "failed"

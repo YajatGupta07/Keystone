@@ -177,3 +177,26 @@ def test_scripted_rsvp_requires_attendee(tmp_path):
                                  {"kind": "rsvp", "index": 1, "tries": 0})) is None
     finally:
         sim.close()
+
+
+def test_scripted_rsvp_ignores_a_records_update_outage(tmp_path):
+    """Review fix 4: the sim's RSVP is not Keystone's tool call, so it must not consume or hit
+    a scripted ``records_update`` fault."""
+    from keystone_agent.harness.clock import Timer
+    from keystone_agent.harness.faults import FaultRule
+    from keystone_agent.harness.scenario import ScriptedRsvp
+
+    rsvp = ScriptedRsvp(party_id="V-VOLTA", at="day+1 10:00", response="accepted",
+                        about=["S-262300-01"])
+    sim = _rsvp_sim(tmp_path, [rsvp])
+    try:
+        sim.world.meeting_create(
+            "M", datetime(2027, 1, 20), datetime(2027, 1, 20, 1), ["P-PM", "V-VOLTA"],
+            ["S-262300-01"], "", "km1",
+        )
+        sim.faults.add(FaultRule("records_update", datetime(2027, 1, 1), None, 1))
+        timer = Timer(0, datetime(2027, 1, 12, 10), {"kind": "rsvp", "index": 0, "tries": 0})
+        assert sim._handle(timer) == "inbound"
+        assert sim.store.get("meeting", "MTG-0001")["rsvps"]["V-VOLTA"] == "accepted"
+    finally:
+        sim.close()

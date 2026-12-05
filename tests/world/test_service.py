@@ -312,8 +312,23 @@ def test_doc_file_copies_body_verbatim(svc, store):
 def test_doc_file_explicit_id_and_conflict(svc, store):
     _inbound(store)
     assert svc.doc_file("M-0007", "quote", "PKG-1", "d1", doc_id="DOC-Q-X").doc_id == "DOC-Q-X"
-    with pytest.raises(ValueError):
-        svc.doc_file("M-0007", "quote", "PKG-1", "d2", doc_id="DOC-Q-X")
+    with pytest.raises(ValueError):  # a different kind under that id is a real conflict
+        svc.doc_file("M-0007", "ack", "PKG-1", "d2", doc_id="DOC-Q-X")
+    msg = svc.mail_read("M-0007").model_copy(update={"id": "M-0008"})
+    store.append("message_delivered", {"message": msg.model_dump(mode="json")}, T0)
+    with pytest.raises(ValueError):  # so is a different message
+        svc.doc_file("M-0008", "quote", "PKG-1", "d3", doc_id="DOC-Q-X")
+
+
+def test_doc_file_pinned_id_is_idempotent_across_keys(store, svc):
+    """Review ruling (R99): the same message and kind under an id that exists with another
+    key (a re-keyed filing) returns that doc and records the new key's effect."""
+    _inbound(store)
+    svc.doc_file("M-0007", "quote", "PKG-1", "d1", doc_id="DOC-Q-X")
+    again = svc.doc_file("M-0007", "quote", "PKG-1", "d2", doc_id="DOC-Q-X")
+    assert again.doc_id == "DOC-Q-X" and again.duplicate is True
+    assert store.effect("d2").result == {"doc_id": "DOC-Q-X"}
+    assert len(store.query("doc")) == 1
 
 
 def test_doc_file_rejects_unknown_message(svc):

@@ -283,7 +283,12 @@ class WorldService:
         if msg is None:
             raise KeyError(f"message {message_id!r} does not exist")
         if doc_id is not None:
-            if self._store.get("doc", doc_id) is not None:
+            held = self._store.get("doc", doc_id)
+            if held is not None:
+                if held["source_message"] == message_id and held["kind"] == kind:
+                    # the same filing under a new key: idempotent, never a second doc
+                    self._record_effect(idempotency_key, "doc_file", {"doc_id": doc_id})
+                    return DocResult(doc_id=doc_id, duplicate=True)
                 raise ValueError(f"doc {doc_id!r} already exists with a different key")
         else:
             n = len(self._store.query("doc")) + 1

@@ -124,8 +124,10 @@ def test_order_and_quotes_go_through_the_executors(tmp_path):
 
 
 def test_a_settled_order_without_its_po_escalates_once(tmp_path, monkeypatch):
-    real = WorldStore.get
-    monkeypatch.setattr(WorldStore, "get", lambda self, e, i: None if e == "po" else real(self, e, i))
+    real = WorldStore.query
+    monkeypatch.setattr(
+        WorldStore, "query", lambda self, e, **f: [] if e == "po" and f else real(self, e, **f)
+    )
     result = run("C2-procure-switchgear", tmp_path)
     ledger = Ledger(tmp_path / "ledger.db")
     try:
@@ -134,3 +136,62 @@ def test_a_settled_order_without_its_po_escalates_once(tmp_path, monkeypatch):
     finally:
         ledger.close()
     assert result is not None
+
+
+def _die_once_recording(monkeypatch, kind: str) -> list:
+    """The process dies after the ``kind`` data event landed, before ``effect_recorded``."""
+    from keystone_agent.harness.faults import SimulatedCrash
+    from keystone_agent.world.service import WorldService as WS
+
+    real, fired = WS._record_effect, []
+
+    def die(self, key, k, result):
+        if k == kind and not fired:
+            fired.append(key)
+            raise SimulatedCrash("before_effect_recorded")
+        return real(self, key, k, result)
+
+    monkeypatch.setattr(WS, "_record_effect", die)
+    return fired
+
+
+def _escalation_reasons(workdir: Path) -> list[str]:
+    ledger = Ledger(workdir / "ledger.db")
+    try:
+        return [e.payload["escalation"]["reason"] for e in ledger.events()
+                if e.kind is EventKind.escalation]
+    finally:
+        ledger.close()
+
+
+def test_a_crash_between_the_po_and_its_effect_record_still_tracks_the_ack(tmp_path, monkeypatch):
+    """Review fix 3: reconcile confirmed the torn PO but no effect record existed, so ``_order``
+    escalated a false ``po_missing`` and never created the po_ack item."""
+    fired = _die_once_recording(monkeypatch, "po_issue")
+    result = run("C2-procure-switchgear", tmp_path)
+    assert fired and result.restarts == 1
+    assert not [r for r in _escalation_reasons(tmp_path) if r.startswith("po_missing")]
+    store = WorldStore(tmp_path / "world.db")
+    try:
+        (po,) = [p for p in store.query("po") if p.get("idempotency_key")]  # the seed's have none
+        assert store.get("item", f"IT-{po['id']}")["kind"] == "po_ack"
+    finally:
+        store.close()
+    # checkpoints are not asserted: the torn PO's vendor never saw the mail (the sim's
+    # outbound callback fires after effect_recorded), so the ack is chased, as with mail_send
+    assert result.invariants.violations == []
+
+
+def test_a_crash_between_a_quote_doc_and_its_effect_record_still_answers_the_item(
+    tmp_path, monkeypatch
+):
+    fired = _die_once_recording(monkeypatch, "doc_file")
+    result = run("C2-procure-rfq", tmp_path)
+    assert fired and result.restarts == 1
+    store = WorldStore(tmp_path / "world.db")
+    try:
+        quote_items = [i for i in store.query("item") if i["kind"] == "quote"]
+        assert quote_items and all(i["status"] == "confirmed" for i in quote_items)
+    finally:
+        store.close()
+    assert result.invariants.violations == [] and result.checkpoints.failed == []

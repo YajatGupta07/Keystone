@@ -311,7 +311,7 @@ class Simulation:
                 )
             return None
         m = max(found, key=lambda x: int(re.sub(r"\D", "", x["id"]) or 0))
-        self._service.records_update(
+        self._service.unfaulted().records_update(  # the sim's act, never Keystone's outage
             "meeting", m["id"], {"rsvps": {**m["rsvps"], r.party_id: r.response}},
             f"rsvp:{p['index']}:{m['id']}", [], cause="npc",
         )
