@@ -223,7 +223,7 @@ Check the whole repo any time:
 uv run pytest -q -W error
 ```
 
-It prints `1936 passed`.
+It prints `2388 passed`.
 
 ---
 
