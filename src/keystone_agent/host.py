@@ -174,7 +174,7 @@ class Host:
         people); it is a ValueError when there is no config."""
         connectors = None
         if live_channels:
-            if self.fake:  # a scripted policy must never drive real mail, calendar or Slack
+            if self.fake and self.connectors is None:  # no real mail, calendar or Slack from a scripted policy (injected adapters are the caller's)
                 raise ValueError("live_channels is refused: a --fake (scripted) policy must not "
                                  "drive real channels")
             cfg = self.connectors[0] if self.connectors else load_connector_config()

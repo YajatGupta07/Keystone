@@ -52,7 +52,7 @@ def unconfirmed_intents(run_dir: Path) -> list[str]:
             key for events in by_job.values() for key, rec in fold(events).intents.items()
             if rec.status in _OPEN
         ]
-    except Exception:  # fail closed: an audit trail we cannot read may hold pending intents
+    except Exception:  # noqa: BLE001  # fail closed: an audit trail we cannot read may hold pending intents
         return [_UNREADABLE]
 
 

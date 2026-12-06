@@ -82,7 +82,7 @@ def test_server_approver_wins_and_claim_is_kept_apart(host):
     host._approver = "Ana"
     ids = _pending(host)
     host.approve(ids[0], by="Mallory")
-    ev = [e["payload"] for e in host.trail() if e["kind"] == "approval_granted"][0]
+    ev = next(e["payload"] for e in host.trail() if e["kind"] == "approval_granted")
     assert ev["by"] == "Ana" and ev["claimed_by"] == "Mallory"
 
 

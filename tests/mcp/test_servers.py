@@ -1039,6 +1039,7 @@ JOB_POST = InboundItem(
 def live(monkeypatch):
     """Config present, adapters fake, credentials stubbed: no file, network or token touched."""
     adapters = {c: FakeAdapter(c) for c in ("gmail", "slack")}
+    monkeypatch.setattr(Host, "fake", False)  # the scripted policy is refused on real channels
     monkeypatch.setattr(host_module, "load_connector_config", lambda: LIVE_CFG)
     monkeypatch.setattr(host_module, "build_adapters", lambda cfg: adapters)
     monkeypatch.setattr(auth, "google_status", lambda: "valid")
@@ -1048,6 +1049,7 @@ def live(monkeypatch):
 
 @pytest.mark.anyio
 async def test_live_load_without_config_is_tool_error(host, monkeypatch):
+    monkeypatch.setattr(Host, "fake", False)
     monkeypatch.setattr(host_module, "load_connector_config", lambda: None)
     async with Client(build_keystone_server(host)) as c:
         result = await c.call_tool("sim_load_scenario", {"scenario_id": "A3", "live_channels": True})
