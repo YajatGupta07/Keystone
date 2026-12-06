@@ -21,6 +21,7 @@ unknown scenario) raise ``ValueError`` with a clear message. ``ReplayMiss`` and
 
 from __future__ import annotations
 
+import json
 import shutil
 from datetime import timedelta
 from pathlib import Path
@@ -166,6 +167,34 @@ class Host:
             "auto_approve": self._sim.auto_approve,
             "seed": seed,
         }
+
+    def resume(self, scenario_id: str | None = None) -> dict:
+        """Reopen a run whose process died (``Simulation.resume``): the newest run directory
+        under the workdir, or ``<workdir>/<scenario_id>``. Needs ``connectors.toml`` when the
+        run used live channels. A ValueError ``no run to resume in <dir>`` when there is none."""
+        if scenario_id is not None:
+            run_dir = self.workdir / scenario_id
+        else:
+            runs = sorted(self.workdir.glob("*/run.json"), key=lambda p: p.stat().st_mtime)
+            run_dir = runs[-1].parent if runs else self.workdir
+        try:
+            meta = json.loads((run_dir / "run.json").read_text())
+        except (OSError, ValueError):
+            raise ValueError(f"no run to resume in {run_dir}") from None
+        connectors = None
+        if meta.get("live_channels"):
+            cfg = self.connectors[0] if self.connectors else load_connector_config()
+            if cfg is not None:
+                connectors = (cfg, self.connectors[1] if self.connectors else build_adapters(cfg))
+        scenario = find_scenario(self.repo_root, meta["scenario"])
+        self.close()
+        planner, extractor = self._gateways(scenario)
+        self._sim = Simulation.resume(
+            run_dir, planner, extractor, scenario=scenario, repo_root=self.repo_root,
+            specialists=self.specialists, connectors=connectors,
+        )
+        self._scenario_id, self._seed = scenario.id, None
+        return self.status()
 
     def _gateways(self, scenario: Scenario) -> tuple[Gateway, Gateway]:
         return build_gateways(self.config, scenario.id, self.mode, self.repo_root)

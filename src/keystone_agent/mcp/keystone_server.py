@@ -480,4 +480,11 @@ def build_keystone_server(host: Host) -> MCPServer:
         show crash recovery). Nothing is lost or sent twice."""
         return SimStatus(**tool_call(host.kill_and_restart))
 
+    @mcp.tool()
+    async def sim_resume(scenario_id: str | None = None) -> SimStatus:
+        """Reopen a run whose Keystone process is gone (a real kill): same databases, run id,
+        clock and timers; the job wakes and reconciles before anything is sent. Without a
+        scenario_id, the newest run. Error `no run to resume in <dir>` when there is none."""
+        return SimStatus(**tool_call(lambda: host.resume(scenario_id)))
+
     return mcp

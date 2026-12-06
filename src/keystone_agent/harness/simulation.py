@@ -29,6 +29,7 @@ crash hook are the simulated outside world, so they survive.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import uuid
@@ -77,6 +78,7 @@ __all__ = ["REPO_ROOT", "CrashHook", "Simulation"]
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MAX_ITERATIONS = 500
 _CRASH_SPEC = re.compile(r"^([a-z_]+):([A-Za-z_]+)(?:#(\d+))?$")
+_STATE_FILE = "sim_state.json"
 _BLOCKING_KINDS = ("npc_reply", "approve", "inject", "rsvp")  # a done job still waits for these
 
 
@@ -143,11 +145,12 @@ class Simulation:
         learned_dir: Path | None = None,
         specialists: Any = None,
         connectors: tuple[ConnectorConfig, dict[str, ChannelAdapter]] | None = None,
+        _resume: bool = False,
     ) -> None:
         self.specialists = specialists  # R77a: shared by every engine a restart builds; the caller closes it
         # R72d: learned playbooks live in the run directory unless told otherwise, never the repo
         self.learned_dir = Path(learned_dir) if learned_dir is not None else Path(workdir) / "playbooks" / "learned"
-        if learned_dir is None:  # a run starts clean like its databases; a restart (``_open``) keeps it
+        if learned_dir is None and not _resume:  # a run starts clean like its databases; a restart (``_open``) keeps it
             shutil.rmtree(self.learned_dir, ignore_errors=True)
             for path in scenario.learned_playbooks:  # R75a: playbooks learned on an earlier job
                 self.learned_dir.mkdir(parents=True, exist_ok=True)
@@ -193,13 +196,18 @@ class Simulation:
         self._engine: Engine
 
         self.workdir.mkdir(parents=True, exist_ok=True)
-        self.run_id = self._new_run_id(connectors is not None)
+        self.run_id = (
+            json.loads((self.workdir / "run.json").read_text())["run_id"] if _resume
+            else self._new_run_id(connectors is not None)
+        )
         self._router = (
             ChannelRouter(connectors[0], connectors[1], self.run_id) if connectors else None
         )
         self._poller: Poller | None = None
         self._mapped = frozenset(self._router.config.parties) if self._router else frozenset()
         self._open()
+        if _resume:  # the world and ledger are on disk; ``resume`` restores the rest
+            return
         load_seed(self._store, self.repo_root / scenario.seed_file, self.start)
         overlays = scenario.seed_overlay or []  # R69, R72b: stacked in order
         for overlay in [overlays] if isinstance(overlays, str) else overlays:
@@ -242,6 +250,82 @@ class Simulation:
                 self._clock.schedule(
                     parse_offset(ev.at, self.start), {"kind": ev.kind, "data": dict(ev.data)}
                 )
+        self._save_state()
+
+    @classmethod
+    def resume(
+        cls, workdir: Path, planner: Gateway, extractor: Gateway, **kw: Any
+    ) -> Simulation:
+        """Reopen a run whose process is gone (a real kill): same databases, same run id (so
+        the external keys match what the dead process sent), clock and timers from
+        ``sim_state.json``, router rebuilt from ``connectors=`` for a live run. The job is then
+        woken with ``restart``, which reconciles first (spec 6.3). Errors are ``ValueError``."""
+        workdir = Path(workdir)
+        try:
+            meta = json.loads((workdir / "run.json").read_text())
+        except (OSError, ValueError):
+            raise ValueError(f"no run to resume in {workdir}") from None
+        if meta.get("live_channels") and kw.get("connectors") is None:
+            raise ValueError(
+                f"the run in {workdir} used live channels: resume needs the connectors config "
+                "(~/.config/keystone/connectors.toml); it will not resume simulated"
+            )
+        if not meta.get("live_channels"):
+            kw["connectors"] = None
+        try:
+            state = json.loads((workdir / _STATE_FILE).read_text())
+            now = datetime.fromisoformat(state["now"])
+            pending = [(datetime.fromisoformat(t["at"]), t["payload"]) for t in state["timers"]]
+            job_id, restarts = state["job_id"], int(state["restarts"])
+            npc_done = {(str(a), int(b)) for a, b in state["npc_scheduled"]}
+            approvals = set(state["approvals_scheduled"])
+            kw.setdefault("auto_approve", bool(state["auto_approve"]))
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise ValueError(f"cannot resume: {workdir / _STATE_FILE} is missing or torn ({e!r})") from None
+        if "scenario" not in kw:
+            from keystone_agent.host import find_scenario  # late: host imports this module
+
+            kw["scenario"] = find_scenario(kw.get("repo_root") or REPO_ROOT, meta["scenario"])
+        sim = cls(workdir=workdir, planner=planner, extractor=extractor, _resume=True, **kw)
+        sim._clock.advance_to(now)
+        for at, payload in pending:
+            sim._clock.schedule(at, payload)
+        sim._job_id, sim._restarts = job_id, restarts
+        sim._approvals_scheduled = approvals
+        assert sim.npc is not None
+        sim.npc._scheduled |= npc_done
+        for m in sim._store.query("message", from_party=AGENT_ID):  # replies the dead process
+            sim.npc.on_outbound(Message.model_validate(m))  # never got to schedule (idempotent)
+        for meeting in sim._store.query("meeting"):
+            sim.npc.on_meeting(meeting)
+        if job_id:
+            sim.restart()  # logs ``restart``, wakes the job: the outbox reconciles first
+        if sim._poller is not None:
+            sim._process_requests()  # a request left ``starting``, acks still owed
+        sim._save_state()
+        return sim
+
+    def _save_state(self) -> None:
+        """Atomically write ``sim_state.json`` (temp file, fsync, rename): what ``resume``
+        needs that the world and ledger do not hold. A kill mid-write leaves the old file."""
+        assert self.npc is not None
+        state = {
+            "job_id": self._job_id,
+            "auto_approve": self.auto_approve,
+            "restarts": self._restarts,
+            "now": self._clock.now().isoformat(),
+            "timers": [{"at": t.at.isoformat(), "payload": t.payload} for t in self._clock.timers()],
+            "npc_scheduled": sorted([p, i] for p, i in self.npc._scheduled),
+            "approvals_scheduled": sorted(self._approvals_scheduled),
+            "wake_times": sorted(t.isoformat() for t in self._wake_times),
+        }
+        path = self.workdir / _STATE_FILE
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "w") as f:
+            f.write(json.dumps(state, default=str))  # shortcut: non-JSON payload values become text
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
 
     # ---- read-only views ------------------------------------------------------
 
@@ -408,6 +492,7 @@ class Simulation:
             if at not in self._wake_times:
                 self._wake_times.add(at)
                 self._clock.schedule(at, {"kind": "wake"})
+        self._save_state()
 
     def _require_job(self) -> None:
         if not self._job_id:
@@ -423,6 +508,7 @@ class Simulation:
         self._job_id = self._engine.start_job(
             goal if goal is not None else self.scenario.job, request_id
         )
+        self._save_state()  # before the first wake: a kill in it must still find the job
         self._call(lambda e: e.wake(self._job_id, "start"))
         return self._job_id
 
@@ -606,7 +692,9 @@ class Simulation:
             self._clock.advance_to(at)
             reasons: list[str] = []
             failed: LLMUnavailable | None = None
-            for timer in self._clock.pop_due(at):  # popped timers are gone: handle every one
+            due = self._clock.pop_due(at)
+            self._save_state()  # a kill while handling must not replay timers already fired
+            for timer in due:  # popped timers are gone: handle every one
                 try:
                     if r := self._handle(timer):
                         reasons.append(r)
@@ -624,6 +712,7 @@ class Simulation:
             if target > self._clock.now():
                 self._clock.advance_to(target)
         self.last_stop = stopped
+        self._save_state()
         return {"sim_time": self._clock.now(), "stopped": stopped}
 
     # ---- channels: poll, job requests, queue ------------------------------------------

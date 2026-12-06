@@ -49,7 +49,7 @@ from mcp.server import MCPServer
 from keystone_agent.config import PROFILE_ENV, PROFILES, Config, active_profile, load_config
 from keystone_agent.connectors import auth
 from keystone_agent.connectors.config import load_config as load_connector_config
-from keystone_agent.harness.runner import RunResult, run_scenario
+from keystone_agent.harness.runner import RunResult, grade, run_scenario
 from keystone_agent.harness.scenario import Scenario
 from keystone_agent.harness.simulation import REPO_ROOT, CrashHook, Simulation
 from keystone_agent.host import Host, Mode, build_gateways, find_scenario
@@ -449,6 +449,45 @@ def demo(config: ConfigOpt = None, profile: ProfileOpt = None) -> None:
         config=config,
         profile=profile or (None if config else "groq"),
     )
+
+
+@app.command()
+def resume(
+    scenario_id: Annotated[str, typer.Argument(help="Scenario id or file name of the run.")],
+    mode: ModeOpt = "live",
+    workdir: Annotated[
+        Path | None, typer.Option(help="Run directory (default runs/<scenario id>).")
+    ] = None,
+    config: ConfigOpt = None,
+    profile: ProfileOpt = None,
+) -> None:
+    """Resume a run whose process was killed, finish it and grade it."""
+    try:
+        scenario = find_scenario(REPO_ROOT, scenario_id)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / scenario.id
+    if not (run_dir / "run.json").is_file():  # before the key check: nothing to resume
+        typer.echo(f"no run to resume in {run_dir}", err=True)
+        raise typer.Exit(2)
+    cfg = _load(config, profile, mode)
+    planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
+    try:
+        sim = Simulation.resume(run_dir, planner, extractor, scenario=scenario, repo_root=REPO_ROOT)
+    except ValueError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    try:
+        sim.step_until()
+        result = grade(sim)
+    except (ReplayMiss, LLMUnavailable) as e:
+        typer.echo(f"{NEEDS_KEY}\n{e}", err=True)
+        raise typer.Exit(2) from None
+    finally:
+        sim.close()
+    for line in _summary(scenario.id, mode, result):
+        typer.echo(line)
+    raise typer.Exit(0 if not result.checkpoints.failed and result.invariants.ok else 1)
 
 
 def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer]:

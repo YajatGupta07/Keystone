@@ -50,6 +50,10 @@ class VirtualClock:
             due.append(timer)
         return due
 
+    def timers(self) -> list[Timer]:
+        """The pending timers, earliest first (for saving the run)."""
+        return [t for _, _, t in sorted(self._heap)]
+
     def next_at(self) -> datetime | None:
         return self._heap[0][0] if self._heap else None
 

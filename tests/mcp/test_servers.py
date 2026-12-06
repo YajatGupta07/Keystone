@@ -27,6 +27,7 @@ KEYSTONE_TOOLS = {
     "get_trail",
     "get_report",
     "sim_list_scenarios",
+    "sim_resume",
     "sim_load_scenario",
     "sim_advance",
     "sim_status",
@@ -79,6 +80,13 @@ async def call(client: Client, name: str, args: dict | None = None) -> dict:
     assert not result.is_error, result.content
     assert result.structured_content is not None
     return result.structured_content
+
+
+@pytest.mark.anyio
+async def test_sim_resume_without_a_run_is_a_tool_error(host):
+    async with Client(build_keystone_server(host)) as c:
+        result = await c.call_tool("sim_resume", {})
+    assert result.is_error and "no run to resume in" in result.content[0].text
 
 
 @pytest.mark.anyio
