@@ -2,72 +2,274 @@
 
 **A construction job you hand off once, and it sees it through for weeks.**
 
+## What is Keystone
+
 Keystone is a durable, job-owning agent for long-lead data-center equipment, built for the
 [Kaya AI Grand Challenge](https://kaya-ai-grand-challenge.devpost.com/), Track 01, challenge
-**1.3 "Work that takes days"**, Students division.
+**1.3 "Work that takes days"**, Students division. You give it a job in plain English. It plans the
+job, emails vendors (after a human approves), reads their replies, updates the submittal log,
+computes schedule risk with an exact critical-path model, and reports back. It keeps going across
+simulated days (late replies, silence, outages, duplicate mail, being killed and restarted) and
+never sends the same email twice. Everything runs inside **Project Alpha**, a synthetic project
+world: every vendor, person and address is fictional (`@example.test`).
 
-- You give it a job in plain English, such as *"Chase every submittal more than a week late,
-  update the log as vendors reply, and tell me which ones put the schedule at risk."*
-- It plans the job, emails vendors (after a human approves), reads their replies, updates the
-  submittal log, computes schedule risk with an exact critical-path model, and reports back.
-- It keeps going across simulated days: late replies, silence, tool outages, duplicate
-  deliveries, and being killed and restarted. It never sends the same email twice.
+New here? Read [`docs/KEYSTONE-FOR-EVERYONE.md`](docs/KEYSTONE-FOR-EVERYONE.md), the complete
+plain-language guide to the whole project.
 
-Everything runs inside **Project Alpha**, a synthetic data-center project world. Every
-vendor, person and address in it is fictional (`@example.test`).
+## Run it in 5 minutes
 
-> **Status (2026-12-02): the durable core, the trust layer, the conductor, playbooks and the
-> general agent (R78) are done, with 1936 automated tests.** Seen jobs run on exact playbooks
-> and pipelines; any other job goes to the [general agent](#the-general-agent-jobs-nothing-else-fits),
-> which looks things up with read-only tools and acts through the same gate. The trust
-> layer adds a report claim checker, computed confidence, provenance and taint checks on
-> every external action, a bank-change fraud guard, out-of-scope refusals, site policy rules
-> (`rate_limit`, `require_before`), an approval freshness guard, ball-in-court-aware chasing, commitment-strength grading, a judge event injector
-> (`sim_inject`) and one scenario per 1.3 brief situation. The no-key demo replays a recorded
-> Groq run (see [Known limitations](#known-limitations)). The full roadmap is in
-> [`docs/keystone-design.md`](docs/keystone-design.md) §14; the current picture is in
-> [`docs/PROJECT-OVERVIEW.md`](docs/PROJECT-OVERVIEW.md) and
-> [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Works on macOS, Linux and Windows. **No API key is needed for the demo.**
+
+### Prerequisites
+
+1. **git**.
+2. **uv**, which also installs Python 3.12 for you. Install it once.
+
+macOS or Linux:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+Then open a new terminal so `uv` is on your PATH.
+
+### Steps
+
+1. Clone the repo:
+
+   ```bash
+   git clone https://github.com/YajatGupta07/Keystone.git
+   ```
+
+2. Go into it:
+
+   ```bash
+   cd Keystone
+   ```
+
+3. Run the start script (macOS and Linux):
+
+   ```bash
+   ./start.sh
+   ```
+
+   On Windows:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File start.ps1
+   ```
+
+The script installs the dependencies, runs a short setup wizard, runs `keystone doctor`, then
+replays the demo. **The wizard is optional: press Enter at every question to skip it.** It asks for:
+
+- a Groq key (free) and a Gemini key (free), typed hidden;
+- whether to copy the example config for real Gmail/Calendar/Slack (answer `n`).
+
+Skipping everything still gives you the full demo. Keys go to `~/.config/keystone/keys.env`
+(outside the repo, never printed).
+
+**Success looks like this** (the last lines of the demo):
+
+```text
+scenario A3 (replay)
+checkpoints: 7/7 passed (score 1.00)
+invariants: 0 violation(s)
+restarts: 0
+llm calls: 11, latency (as recorded) 41.7 s (median 3.9 s per call), cost n/a (unpriced)
+```
+
+`7/7 passed` and `0 violation(s)` mean Keystone chased the late vendors, escalated the silent
+one, never duplicated an email, and its report matched the records. The demo replays a recorded
+real-model run, so it needs no key and no network. The latency shown is the recorded one, and it
+includes free-tier rate-limit waits.
+
+## Run it by hand (no script)
+
+```bash
+uv sync
+```
+
+```bash
+uv run keystone demo
+```
+
+```bash
+uv run keystone doctor
+```
+
+`doctor` checks the install with no network. With no keys it ends with `ready: demo`. Keys are
+shown as counts only (`groq: 0 keys`).
+
+## Try more
+
+**Other scenarios in replay.** Only these four have recorded cassettes, so only these replay with
+no key. Replay needs `--profile groq` (the cassettes were recorded with it):
+
+```bash
+uv run keystone run A3-late-submittals --mode replay --profile groq
+```
+
+```bash
+uv run keystone run G-po-ack --mode replay --profile groq
+```
+
+```bash
+uv run keystone run C2-procure-switchgear --mode replay --profile groq
+```
+
+```bash
+uv run keystone run C2-procure-disagreement --mode replay --profile groq
+```
+
+Each prints its checkpoints (`A3` 7/7, `G-po-ack` 12/12, `C2-procure-switchgear` 8/8,
+`C2-procure-disagreement` 9/9) and invariant violations. Exit code 0 means all passed.
+
+**See a finished run as a story.** This writes one offline HTML page, `runs/A3/story.html`, with
+Prev / Next / Play and arrow keys. Add `--open` to launch it:
+
+```bash
+uv run keystone story A3
+```
+
+**Run a job with your own model key.** The free Groq tier is enough. Create a key at
+<https://console.groq.com/keys>, then store it with the wizard (it types hidden, never echoes):
+
+```bash
+uv run keystone setup
+```
+
+Or set it in your shell (never commit or paste a key): `export GROQ_API_KEY=...` on macOS and
+Linux, `$env:GROQ_API_KEY = "..."` in PowerShell. Then give it any job in plain English:
+
+```bash
+uv run keystone job "Chase every late submittal" --profile groq
+```
+
+Without `--auto-approve`, `job` stops at the first action that needs a person and prints the
+draft. Add `--auto-approve` (simulation only) to approve every action after a simulated 2 hours.
+Gemini works too: `--profile gemini` with a key from <https://aistudio.google.com/apikey>.
+More examples are in [The general agent](#the-general-agent-jobs-nothing-else-fits).
+
+Kill the agent right after its 2nd email, restart it, and check nothing is sent twice:
+
+```bash
+uv run keystone run A3-late-submittals --profile groq --crash-at after_execute:send_email#2
+```
+
+Exit codes for `run`: **0** all checkpoints pass with no violations, **1** something failed,
+**2** the run needed a model it could not reach.
+
+## Connect it to Amber or any MCP client
+
+Keystone is an MCP server. Start it on stdio, which is what most clients launch themselves:
+
+```bash
+uv run keystone serve
+```
+
+Or serve streamable HTTP on `127.0.0.1` (default port 8765, endpoint `/mcp`):
+
+```bash
+uv run keystone serve --http --port 8765
+```
+
+For Claude Desktop or any client that takes a command, add this to its MCP config. Use the
+absolute path to your clone.
+
+```json
+{"mcpServers": {
+  "keystone": {"command": "uv", "args": ["run", "--directory", "/path/to/Keystone", "keystone", "serve"]}
+}}
+```
+
+`keystone setup` prints this block with your real path filled in. To also expose the simulated
+project's read tools (mail, submittals, schedule, contacts) as a separate server:
+
+```bash
+uv run keystone serve-world
+```
+
+A typical session: `sim_load_scenario("A3")`, `start_job(...)`, `sim_advance(until_quiet=true)`,
+`list_approvals`, `approve(...)`, `sim_advance(until_quiet=true)`, `get_report`. Tools and the
+judge event injector are listed [below](#use-it-from-another-agent-mcp).
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `uv: command not found` | Install uv (see Prerequisites), then **open a new terminal** so PATH updates. On Windows without uv, `python -m pip install uv` and use `python -m uv` wherever this README says `uv`. |
+| Wrong Python version | Do not install Python yourself. `uv sync` fetches Python 3.12 and uses it. `keystone doctor` prints the one in use (`python: 3.12.x`). |
+| `./start.sh: Permission denied` | Run `bash start.sh`. |
+| Windows: "running scripts is disabled" | Use the command above with `-ExecutionPolicy Bypass`. It applies to that one run only. |
+| `keystone doctor` says `groq: 0 keys` | Fine. `ready: demo` means the demo works. Keys are only for live runs. |
+| `doctor` says `ready: demo + live runs (...)` | A key is set and a live run can work. |
+| Live run: `openai/gpt-oss-120b needs an API key: set GROQ_API_KEY` (exit 2) | Add a free Groq key (`uv run keystone setup`) and pass `--profile groq`. The demo and the four replay scenarios do not need it. |
+| Replay: `cassette missing or out of date` / `no cassette entry for qwen3:...` | Add `--profile groq`. The cassettes were recorded with that profile. Scenarios other than the four listed have no cassette. |
+| Groq 429 / rate limit | The free tier is capped. Keystone waits and retries. To spread load, set `GROQ_API_KEYS=key1,key2` (see [Models and profiles](#models-and-profiles)) or use `--profile groq+gemini`. |
+| `Address already in use` on `serve --http` | Pick another port: `--port 8777`. Defaults: `serve` 8765, `serve-world` 8766. |
+| Anything else | Run `uv run keystone doctor` first, then `uv run pytest -q -W error`. |
+
+Check the whole repo any time:
+
+```bash
+uv run pytest -q -W error
+```
+
+It prints `1936 passed`.
 
 ---
 
-## Quick start
+## Status
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/). uv installs the
-pinned Python 3.12 for you.
+**2026-12-06: the durable core, the trust layer, the conductor, playbooks and the general agent
+(R78) are done, with 1936 automated tests** (`uv run pytest -q -W error`). Seen jobs run on exact
+playbooks and pipelines; any other job goes to the
+[general agent](#the-general-agent-jobs-nothing-else-fits), which looks things up with read-only
+tools and acts through the same gate. The trust layer adds a report claim checker, computed
+confidence, provenance and taint checks on every external action, a bank-change fraud guard,
+out-of-scope refusals, site policy rules (`rate_limit`, `require_before`), an approval freshness
+guard, ball-in-court-aware chasing, commitment-strength grading, a judge event injector
+(`sim_inject`) and one scenario per 1.3 brief situation.
 
-```bash
-git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
-./start.sh        # Windows: powershell -ExecutionPolicy Bypass -File .\start.ps1
-```
+Live results on a real model (Groq free tier, falling back to Gemini on quota):
 
-`start.sh` syncs the dependencies, runs the setup wizard once, runs `keystone doctor`, replays the
-no-key demo (`checkpoints: 7/7 passed`) and prints what to run next. Every wizard question is
-optional: press Enter to skip the Groq key, the Gemini key and the connectors step, and the demo
-still works. Keys are typed hidden and saved to `~/.config/keystone/keys.env` (mode 0600, outside
-the repo, never printed). On Windows, file mode bits do not apply: `keys.env` is protected by your user-profile
-folder permissions. Re-run the wizard any time with `uv run keystone setup`; check the
-install with `uv run keystone doctor` (key counts only, no network). Precedence for keys: real
-environment, then `./.env`, then `keys.env`.
+- **A3 late submittals:** 7/7 checkpoints, 0 invariant violations, also with the process killed
+  after the 2nd email, about 42 to 61 s of model time per run
+  ([`docs/live-eval-2026-12-05.md`](docs/live-eval-2026-12-05.md)). The committed demo cassette
+  is a recording of that run.
+- **General agent, 20 goals:** 17/20 passed on first try
+  ([`docs/live-eval-2026-12-05.md`](docs/live-eval-2026-12-05.md)).
+- **General agent, 25 goals** (adds typed actions: meetings, team posts, filing): 19 of the first
+  20 passed in at least one of two runs (9 in both), and 15/25 in the committed run, which was
+  mostly answered by the weaker `gemini-3.5-flash-lite` fallback because Groq quota ran out. Run
+  to run swings are model noise, no run sent anything before approval, and none invented a party
+  or a record ([`docs/live-eval-2026-12-06.md`](docs/live-eval-2026-12-06.md),
+  [`docs/general-eval.md`](docs/general-eval.md)).
 
-```bash
-uv run pytest -q -W error        # 1936 passed
-uv run keystone --help
-```
+Design and roadmap: [`docs/keystone-design.md`](docs/keystone-design.md) section 14. Current
+picture: [`docs/PROJECT-OVERVIEW.md`](docs/PROJECT-OVERVIEW.md) and
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
-On Windows without uv on your PATH, `python -m pip install uv` and then use `python -m uv`
-wherever this README says `uv`.
+---
 
-### Run a job
+## Models and profiles
 
-```bash
-# With a real model (free Groq tier; create a key at console.groq.com):
-export GROQ_API_KEY=...                                  # never commit or paste your key
-uv run keystone run A3-late-submittals --profile groq
+Each run prints its checkpoint score, invariant violations, restarts, LLM call count, total latency
+and cost. The demo, `run --mode replay` and the four recorded scenarios need no key.
 
-# Kill the agent right after it sends the 2nd email, restart it, and check nothing repeats:
-uv run keystone run A3-late-submittals --profile groq --crash-at after_execute:send_email#2
-```
+A live run with no key exits with code 2 and a message such as
+`this job needs a model: set GROQ_API_KEY or GEMINI_API_KEY and pass --profile groq or gemini, or run Ollama locally, or use --mode replay`.
+Keystone never falls back to canned answers. The default `keystone.toml` points at a local Ollama;
+if it is not running, a live run adds `no local Ollama at http://localhost:11434/v1; use --profile groq or gemini`.
+
+Key precedence: real environment, then `./.env`, then `~/.config/keystone/keys.env`. On Windows the
+file is protected by your user-profile folder permissions (mode bits do not apply).
 
 **Several Groq keys (R73).** The free tier is capped per account (about 8K tokens/min plus a daily
 cap). To spread calls over several accounts, set a comma-separated list instead of (or as well as)
@@ -79,15 +281,16 @@ export GROQ_API_KEYS=key1,key2,key3      # keep it in your shell or a file outsi
 
 On HTTP 429/503 the gateway cools that key for its `retry-after` and retries at once on the next
 free key; it sleeps only when every key is cooling. A 401/403 key is skipped for the rest of the
-process. The extractor runs with `reasoning_effort = "low"` in the groq profile. Never commit or
-paste a key; cassettes do not depend on which key was used.
+process. Never commit or paste a key; cassettes do not depend on which key was used.
 
 **Gemini and mixed profiles.** `--profile gemini` uses `GEMINI_API_KEY` (or `GEMINI_API_KEYS`) for both
 roles (`gemini-3.5-flash-lite`). `groq+gemini` is groq with a per-role gemini fallback. `mix` plans on
 groq `gpt-oss-120b` (fallback `gemini-3.5-flash-lite`) and extracts on `gemini-3.5-flash-lite` (fallback groq
 `gpt-oss-20b`); it needs both keys, and a missing fallback key only disables that fallback (warned once).
 Replay with `gemini` or `mix` needs a cassette recorded with that profile (`cassettes/<id>/<profile>/`).
-Live bench, 2026-12-03 (10 planner decisions + 10 extractions; 33 routing goals):
+
+Live bench, 2026-12-03 (10 planner decisions + 10 extractions; 33 routing goals), from
+`uv run keystone bench-models --profile groq`:
 
 | model | decide | extract | routing |
 |---|---|---|---|
@@ -96,35 +299,11 @@ Live bench, 2026-12-03 (10 planner decisions + 10 extractions; 33 routing goals)
 | gemini-3.5-flash-lite | 7/10 | 10/10 | 30/33, p50 1.7 s |
 | gemini-3-flash-preview (dropped) | 1/10 | 5/10 | 6/20 unavailable |
 
-Its 429s carry the wait in the body (`retryDelay`) and name the quota.
-
-Each run prints its checkpoint score, invariant violations, restarts, LLM call count,
-total latency and cost. Exit codes: **0** all checkpoints pass with no violations,
-**1** something failed, **2** the run needed a model it could not reach.
-
-### The no-key demo
-
-```bash
-uv run keystone demo     # replays the recorded model calls: no key, no network
-```
-
-It replays the committed Groq recording of A3 (`cassettes/A3/calls.jsonl`) and prints
-`checkpoints: 7/7 passed`. The latency it prints is the recorded one (`latency (as recorded)`).
-That recording was made before R78, so its times include free-tier rate-limit waits and look far
-longer than the model really took; re-record it to get real numbers. A live run with no key
-exits with code 2 and the message
-`this job needs a model: set GROQ_API_KEY or GEMINI_API_KEY and pass --profile groq or gemini, or run Ollama locally, or use --mode replay`.
-If the default local endpoint is not running, a live run adds
-`no local Ollama at http://localhost:11434/v1; use --profile groq or gemini`.
-Keystone never falls back to canned answers.
-
-**See a run as a story.** `uv run keystone story A3` turns a finished run's ledger and world into
-one offline HTML page (`runs/A3/story.html`): a step-through timeline with Prev / Next / Play
-and arrow keys, every card traceable to its `#seq`. Add `--open` to launch it.
+Gemini's 429s carry the wait in the body (`retryDelay`) and name the quota.
 
 ### Use it from another agent (MCP)
 
-Keystone is two MCP servers:
+Keystone is three MCP servers:
 
 | Server | Command | What it offers |
 |---|---|---|
@@ -461,7 +640,7 @@ uv run keystone run C2-procure-switchgear --mode live --profile groq   # happy p
 uv run keystone run C2-procure-disagreement --mode live --profile groq # cheapest bid fails the spec
 uv run keystone run C2-over-budget --mode live --profile groq          # every bid is over budget
 uv run keystone run P-compose-unseen --mode live --profile groq        # unseen job: compose, approve, learn
-uv run keystone eval-routing --profile groq --k 2                      # score routing, writes docs/routing-eval.md
+uv run keystone eval-routing --profile groq --k 2                      # score routing, writes a markdown report (--out)
 ```
 
 Add `--config <fake.toml>` instead of `--profile groq` to run offline with the test-only fake model.
@@ -492,8 +671,9 @@ The eval makes one model call per goal that the rules do not decide.
   engine's re-check runs the same deterministic code (`parse_quote`, `reconcile`) as the specialist,
   so it catches a lying or broken server, not a bug in that shared code. A stuck MCP call fails
   after 30 s and the next wake starts a fresh child; at most one failed call is made per wake.
-- The model is a free-tier model (Groq) and the fake model is for tests only. The routing eval
-  has not been run live yet, so there is no real-model accuracy number.
+- The model is a free-tier model (Groq) and the fake model is for tests only. Routing was scored live
+  on 33 goals (see the bench table under [Models and profiles](#models-and-profiles)), but one run
+  per model is a small sample and the model is not deterministic.
 
 ## Hard rules and where the code enforces them
 
@@ -530,9 +710,11 @@ The eval makes one model call per goal that the rules do not decide.
 - **Cost per run:** $0 on the Groq free tier and with local models. Keystone reports a paid
   cost only when you add prices to `[pricing]` in `keystone.toml`, with their source URL. It
   never guesses a price.
-- **Latency per run:** _pending the first real-model benchmark_ (`uv run keystone bench-models
-  --profile groq`, which writes `docs/model-bench.md`; not run yet). Every run prints its total and
-  median model latency. Since R78, rate-limit sleeps are left out of it.
+- **Latency per run:** measured live on A3 (Groq `gpt-oss-120b` + `gpt-oss-20b`): 41.7 s of model
+  time for 11 calls (committed cassette) and 60.8 s for 12 calls with a crash and restart
+  ([`docs/live-eval-2026-12-05.md`](docs/live-eval-2026-12-05.md)); the bench table above gives
+  per-model p50. Every run prints its total and median model latency. Since R78, rate-limit
+  sleeps are left out of it. The demo prints the recorded latency of that older run.
 - The Groq free tier allows about 30 requests a minute per model. The gateway backs off and
   retries on rate limits, and honours `retry-after`.
 
@@ -549,7 +731,7 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
   failed-factory-test cascade (R69), the procurement conductor and composed jobs (R72) are exact
   and tested. Any other job goes to the general agent (R78). It can read everything and email
   anyone on file (with approval), but it cannot book slots, send SMS or make calls: there are no
-  such world entities or tools yet. Its accuracy on a real model has not been measured yet.
+  such world entities or tools yet. Measured live on a 20-goal set: 17/20 passed on first try; on the 25-goal set including typed actions, 15/25 in the committed run on a weaker fallback model (see [Status](#status)). Expect run-to-run variation.
 - **Goal routing is keywords.** `route_goal` is deterministic and only reads the listed
   negation words (a negated goal is compiled, R72e), and a goal that mixes
   submittals with purchase orders is a submittal job. A goal goes to the FAT watch only if it

@@ -6,7 +6,6 @@ from typing import Literal
 from keystone_agent.connectors.base import ChannelAdapter, ConnectorAuthError, external_key
 from keystone_agent.connectors.config import ConnectorConfig
 
-NO_ROUTER = None  # no config: WorldService behaves exactly as before
 ADAPTER_KIND = {"gmail": "email", "slack": "team", "calendar": "meeting"}
 
 

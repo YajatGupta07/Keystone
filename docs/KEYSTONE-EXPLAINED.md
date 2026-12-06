@@ -1,5 +1,7 @@
 # Keystone, explained end to end
 
+Start with docs/KEYSTONE-FOR-EVERYONE.md (the complete plain-language guide)
+
 *Written 2026-12-02, on branch `yajat/general-agent` (off `rishit` @ f81e048). Updated the same
 day after R79 (the live eval) and R80 (the fixes it found). Read top to bottom once and you should
 be able to explain every part, including what it cannot do yet.*

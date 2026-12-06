@@ -2,8 +2,8 @@
 
 > **Status 2026-11-29 (read this first, then the up-to-date docs).** This file below is the
 > 2026-11-28 Phase 0+1 handoff and is kept as history. The current picture is in
-> [`docs/PROJECT-OVERVIEW.md`](PROJECT-OVERVIEW.md) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md);
-> every ruling (R1–R46 plus review fixes) is in [`docs/handoff/build-ledger.md`](handoff/build-ledger.md).
+> [`docs/PROJECT-OVERVIEW.md`](../PROJECT-OVERVIEW.md) and [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md);
+> every ruling (R1–R46 plus review fixes) is in [`docs/handoff/build-ledger.md`](build-ledger.md).
 >
 > - Branch `rishit`. **638 tests pass** (`uv run pytest -q -W error`), ruff clean.
 > - Done: Phase 0+1 (durable core) and the Phase 2 trust layer: claim checker (R39), computed
