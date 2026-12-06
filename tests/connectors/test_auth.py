@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 import stat
+import sys
 
 import pytest
 from google.auth.exceptions import RefreshError
@@ -27,6 +28,12 @@ def _mode(p):
     return stat.S_IMODE(p.stat().st_mode)
 
 
+def _assert_mode(p, want):
+    """POSIX permission bits mean nothing on Windows (see the ACL tests for that side)."""
+    if sys.platform != "win32":
+        assert _mode(p) == want
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "DEFAULT_DIR", tmp_path / "ks")
@@ -44,8 +51,8 @@ def test_token_file_written_0600(tmp_path, monkeypatch):
                         lambda path, scopes: Flow())
     tok = tmp_path / "new" / "google_token.json"
     auth.google_login(tmp_path / "client.json", tok)
-    assert _mode(tok) == 0o600
-    assert _mode(tok.parent) == 0o700
+    _assert_mode(tok, 0o600)
+    _assert_mode(tok.parent, 0o700)
     assert json.loads(tok.read_text())["refresh_token"] == "r"
 
 
@@ -60,7 +67,7 @@ def test_expired_token_refreshed_and_persisted(tmp_path, monkeypatch):
     monkeypatch.setattr(Credentials, "refresh", fake_refresh)
     assert auth.google_access_token(tok) == "tok-new"
     assert json.loads(tok.read_text())["token"] == "tok-new"
-    assert _mode(tok) == 0o600
+    _assert_mode(tok, 0o600)
 
 
 def test_valid_token_not_refreshed(tmp_path, monkeypatch):
@@ -94,7 +101,7 @@ def test_missing_or_garbled_token_raises_auth_error(tmp_path):
 def test_slack_env_wins_over_file(home, monkeypatch):
     assert auth.slack_token() is None
     auth.slack_save("file-token")
-    assert _mode(home / "slack_token") == 0o600
+    _assert_mode(home / "slack_token", 0o600)
     assert auth.slack_token() == "file-token"
     monkeypatch.setenv("SLACK_BOT_TOKEN", "env-token")
     assert auth.slack_token() == "env-token"
@@ -169,7 +176,7 @@ def test_rewrite_tightens_existing_0644_file(tmp_path):
     tok.write_text("old")
     tok.chmod(0o644)
     auth._write_secret(tok, "new")
-    assert _mode(tok) == 0o600
+    _assert_mode(tok, 0o600)
     assert tok.read_text() == "new"
 
 
@@ -187,6 +194,7 @@ def test_failed_replace_keeps_original_and_leaves_no_temp(tmp_path, monkeypatch)
     assert list(tmp_path.glob(".google_token.json.*")) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 def test_temp_file_is_0600_before_any_write(tmp_path, monkeypatch):
     modes = []
     real = auth.tempfile.mkstemp
@@ -205,7 +213,7 @@ def test_existing_loose_dir_tightened_to_0700(home):
     home.mkdir()
     home.chmod(0o755)
     auth.slack_save("t")
-    assert _mode(home) == 0o700
+    _assert_mode(home, 0o700)
 
 
 def test_fsync_before_replace(tmp_path, monkeypatch):

@@ -1,8 +1,19 @@
 """Keep every test off the real home: saved keys, ./.env and connector files go to a tmp dir."""
+import os
+
 import pytest
 
 from keystone_agent import setup as ks_setup
 from keystone_agent.connectors import auth, config
+
+
+@pytest.fixture(autouse=True)
+def _restore_environ():
+    """The CLI's root callback loads saved keys and the profile into os.environ; undo that."""
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
 
 
 @pytest.fixture(autouse=True)

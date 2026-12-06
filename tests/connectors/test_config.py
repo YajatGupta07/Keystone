@@ -22,7 +22,7 @@ email = "Sales@Example.test"
 
 def _write(tmp_path: Path, text: str) -> Path:
     p = tmp_path / "connectors.toml"
-    p.write_text(text)
+    p.write_text(text, encoding="utf-8")
     return p
 
 

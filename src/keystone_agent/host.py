@@ -113,6 +113,8 @@ def build_gateways(
 
 
 class Host:
+    _approver: str | None = None
+
     def __init__(
         self, config: Config, workdir: Path, mode: Mode, repo_root: Path | None = None,
         specialists=None, connectors=None, approver: str | None = None,
