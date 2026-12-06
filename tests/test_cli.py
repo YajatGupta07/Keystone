@@ -543,3 +543,44 @@ def test_cli_job_twice_archives_the_first_run(tmp_path):
     assert runner.invoke(app, args).exit_code == 0
     assert len(list(tmp_path.glob("archive/*/w/ledger.db"))) == 1
     assert (tmp_path / "w" / "ledger.db").is_file()
+
+
+def _approved_run(tmp_path):
+    from keystone_agent.host import Host
+    from tests.mcp.test_servers import fake_config
+
+    host = Host(fake_config(tmp_path), tmp_path / "runs", mode="live", repo_root=REPO,
+                approver="Priya")
+    try:
+        host.load_scenario("A3")
+        host.start_job()
+        for aid in host.advance(until_quiet=True)["awaiting_approvals"]:
+            host.approve(aid)
+        host.advance(hours=1)
+    finally:
+        host.close()
+    return tmp_path / "runs" / "A3"
+
+
+def test_export_jsonl_and_csv_carry_the_approver_and_change_nothing(tmp_path):
+    import csv as csvlib
+
+    run = _approved_run(tmp_path)
+    before = (run / "ledger.db").read_bytes()
+    j, c = tmp_path / "a.jsonl", tmp_path / "a.csv"
+    assert runner.invoke(app, ["export", str(run), "--out", str(j)]).exit_code == 0
+    assert runner.invoke(app, ["export", str(run), "--format", "csv", "--out", str(c)]).exit_code == 0
+    recs = [json.loads(line) for line in j.read_text(encoding="utf-8").splitlines()]
+    kinds = {r["record"] for r in recs}
+    assert kinds == {"ledger_event", "approval", "outbound_message"}
+    assert {r["approver"] for r in recs if r["record"] == "approval"} == {"Priya"}
+    assert {r["approver"] for r in recs if r["record"] == "outbound_message"} == {"Priya"}
+    with c.open(encoding="utf-8", newline="") as f:
+        rows = list(csvlib.DictReader(f))
+    assert len(rows) == len(recs) and {r["approver"] for r in rows} >= {"Priya"}
+    assert (run / "ledger.db").read_bytes() == before
+
+
+def test_export_missing_run_is_a_clear_error(tmp_path):
+    r = runner.invoke(app, ["export", str(tmp_path), "--out", str(tmp_path / "x.jsonl")])
+    assert r.exit_code == 2

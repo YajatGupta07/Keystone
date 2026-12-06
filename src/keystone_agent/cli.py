@@ -50,6 +50,7 @@ from keystone_agent import setup as ks_setup
 from keystone_agent.config import PROFILE_ENV, PROFILES, Config, active_profile, load_config
 from keystone_agent.connectors import auth, build_adapters
 from keystone_agent.connectors.config import load_config as load_connector_config
+from keystone_agent.export import export_run
 from keystone_agent.harness.runner import RunResult, grade, run_scenario
 from keystone_agent.harness.scenario import Scenario
 from keystone_agent.harness.simulation import REPO_ROOT, CrashHook, Simulation
@@ -460,6 +461,30 @@ def story(
     typer.echo(f"wrote {path}")
     if open_it:
         webbrowser.open(path.resolve().as_uri())
+
+
+@app.command()
+def export(
+    target: Annotated[str, typer.Argument(help="A run directory, or a scenario id (runs/<id>).")],
+    out: Annotated[Path, typer.Option(help="Output file.")],
+    fmt: Annotated[str, typer.Option("--format", help="jsonl or csv.")] = "jsonl",
+) -> None:
+    """Dump a finished run's ledger events, approvals (with approver) and sent messages for an
+    auditor. Reads only."""
+    if fmt not in ("jsonl", "csv"):
+        raise typer.BadParameter("format must be jsonl or csv")
+    run_dir = Path(target)
+    if not run_dir.is_dir():
+        try:
+            run_dir = REPO_ROOT / "runs" / find_scenario(REPO_ROOT, target).id
+        except ValueError as e:
+            raise typer.BadParameter(str(e)) from e
+    try:
+        count = export_run(run_dir, fmt, out)
+    except RunMissing as e:
+        typer.echo(f"{e}; {HINT.format(scenario=target, profile=active_profile())}", err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"wrote {count} records to {out}")
 
 
 @app.command()
