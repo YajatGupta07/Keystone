@@ -402,3 +402,11 @@ def test_gmail_sender_without_at_is_malformed():
     m = full("a", "nobody", "hi", 1)
     items, cur = inbox([m]).fetch_new({"after": 0})
     assert items == [] and cur["skipped_malformed"] == 1
+
+
+@pytest.mark.parametrize("value", [
+    "mx.google.com; dkim=pass header.d=example.test; spf=pass smtp.mailfrom=a@[1.2.3.4]",
+    "mx.google.com; dkim=pass header.d=example.test; x=y\xa0z",
+])
+def test_gmail_auth_gate_rejects_literals_and_non_ascii(value):
+    assert not _authenticated(ar(value), "vendor@example.test")

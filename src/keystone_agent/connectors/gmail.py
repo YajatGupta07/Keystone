@@ -85,7 +85,8 @@ def _authenticated(headers: list[dict], sender: str) -> bool:
     dkim=pass signed by the From domain (or a subdomain), or dmarc=pass for exactly the From
     domain. Only whole segments count: never text inside comments, quotes or smtp.mailfrom."""
     values = [h["value"] for h in headers if h["name"].lower() == "authentication-results"]
-    if not values:
+    # real Gmail headers have neither address literals nor non-ASCII: fail closed on both
+    if not values or "[" in values[0] or not values[0].isascii():
         return False
     stripped = _strip_comments_and_quotes(values[0])
     if stripped is None:
