@@ -1,5 +1,9 @@
 # late-submittal jobs: "hybrid" (code proposes, the model picks) or "planner" (open planner)
 late_submittals_mode = "hybrid"
+# business days a Tier-2 approval may wait before approval_overdue is escalated (and routed to a delegate)
+approval_overdue_business_days = 2
+# runs/archive: keep the newest N archived runs per name (one with unconfirmed intents is never pruned)
+archive_keep = 10
 
 [llm.planner]
 kind = "openai_compat"

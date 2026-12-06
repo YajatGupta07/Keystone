@@ -46,3 +46,31 @@ def test_settled_run_is_archived_without_force(host, tmp_path):
 
 def test_no_run_means_nothing_to_archive(tmp_path):
     assert archive_run(tmp_path / "nope") is None
+
+
+def _fake_run(root, name):
+    (root / name).mkdir(parents=True, exist_ok=True)
+    (root / name / "run.json").write_text("{}", encoding="utf-8")
+
+
+def test_archive_keeps_only_the_newest_n_per_name(tmp_path):
+    for i in range(5):
+        _fake_run(tmp_path, "X")
+        archive_run(tmp_path / "X", keep=2)
+    _fake_run(tmp_path, "Y")
+    archive_run(tmp_path / "Y", keep=2)
+    assert len(list((tmp_path / "archive").glob("*/X"))) == 2
+    assert len(list((tmp_path / "archive").glob("*/Y"))) == 1  # another name is untouched
+    assert all(p.is_dir() and any(p.iterdir()) for p in (tmp_path / "archive").iterdir())  # no empty stamp dirs
+
+
+def test_prune_never_removes_an_archive_with_unconfirmed_intents(host, tmp_path):
+    _pending_run(host)
+    host.load_scenario("A3", force=True)  # archives a run that still has unconfirmed intents
+    host.close()  # Windows: the new run's databases must not be open
+    [pending] = (tmp_path / "runs" / "archive").glob("*/A3")
+    for _ in range(3):
+        _fake_run(tmp_path / "runs", "A3")
+        archive_run(tmp_path / "runs" / "A3", keep=1)
+    assert pending.is_dir() and unconfirmed_intents(pending)  # kept past keep=1
+    assert len(list((tmp_path / "runs" / "archive").glob("*/A3"))) == 2  # it plus the newest one

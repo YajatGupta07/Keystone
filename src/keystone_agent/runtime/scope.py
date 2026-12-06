@@ -255,7 +255,7 @@ _UNSUPPORTED = [
     rf"{_LEAD}(?:{_UNDO_VERB})\s+{_gap(3)}(?:{_UNDO_OBJ})\b",
     rf"{_LEAD}(?:{_HIRE_VERB})\s+{_gap(2)}(?:{_HIRE_OBJ})\b",
 ]
-_HYPOTHETICAL = re.compile(r"\b(?:if|whether|unless|in\s+case|what\s+happens|what\s+if|would|could)\b", re.I)
+_HYPOTHETICAL = re.compile(r"\b(?:if|whether|unless|in\s+case|what\s+happens|what\s+if|would|could)\b", re.IGNORECASE)
 
 _RULES: list[tuple[ScopeCategory, list[re.Pattern[str]]]] = [
     (cat, [re.compile(p, re.IGNORECASE) for p in pats])
