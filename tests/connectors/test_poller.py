@@ -296,3 +296,15 @@ def test_job_email_goal_is_the_subject_only_and_empty_is_refused(tmp_path):
     assert (a["goal"], a["status"]) == ("watch the FAT", "queued")
     assert (b["goal"], b["status"], b["reason"]) == ("", "refused", "empty goal")
     assert (c["status"], c["reason"]) == ("refused", "empty goal")
+
+
+def test_reply_does_not_thread_onto_another_partys_mail(tmp_path):
+    rig = Rig(tmp_path)
+    out = rig.store.get("message", rig.world.mail_send(
+        "V-VOLTA", "Chase", "when?", None, "k1", ["S-262300-01"]).message_id)
+    rig.adapters["gmail"].inbound = [mail(thread="gmail-1", message_id="<volta@mail.example.test>")]
+    rig.poller.poll()
+    rig.world.mail_send("P-PM", "FYI", "Volta replied", out["thread_id"], "k2", ["S-262300-01"])
+    payload = rig.adapters["gmail"].delivered[-1]["payload"]
+    assert payload["to"] == "pm@example.test"
+    assert "gmail_thread_id" not in payload and "gmail_reply_to" not in payload

@@ -12,7 +12,8 @@ from urllib.parse import quote
 
 import httpx
 
-from keystone_agent.connectors.base import ConnectorAuthError, InboundItem
+from keystone_agent.connectors._http import call
+from keystone_agent.connectors.base import InboundItem
 from keystone_agent.harness.faults import ToolUnavailable
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -134,21 +135,7 @@ class GmailAdapter:
 
     def _call(self, method: str, path: str, **kw) -> dict:
         """One request; every failure becomes ConnectorAuthError or ToolUnavailable."""
-        headers = {"Authorization": f"Bearer {self._token()}"}  # per call so refresh works
-        try:
-            r = self._client.request(method, f"{API}{path}", headers=headers, **kw)
-            if r.status_code in (401, 403):
-                raise ConnectorAuthError(f"gmail {r.status_code}", channel="gmail")
-            if not r.is_success:
-                raise ToolUnavailable(f"gmail HTTP {r.status_code}")
-            data = r.json()
-        except httpx.HTTPError as e:
-            raise ToolUnavailable(f"gmail: {e}") from e
-        except ValueError as e:  # malformed JSON
-            raise ToolUnavailable("gmail: bad response body") from e
-        if not isinstance(data, dict):
-            raise ToolUnavailable("gmail: unexpected response")
-        return data
+        return call(self._client, self._token, "gmail", method, f"{API}{path}", **kw)[1]
 
     def deliver(self, kind: str, payload: dict, key: str) -> str:
         if not _HEX.fullmatch(key):

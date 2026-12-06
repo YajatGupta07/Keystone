@@ -752,7 +752,7 @@ def connectors_status() -> None:
     if cfg.enabled & {"gmail", "calendar"}:
         typer.echo(f"google credential: {auth.google_status()}")
     if "slack" in cfg.enabled:
-        typer.echo(f"slack credential: {'present' if auth.slack_token() else 'missing'}")
+        typer.echo(f"slack credential: {'present' if auth.slack_present() else 'missing'}")
     for pid, m in cfg.parties.items():
         chans = [c for c, v in (("gmail", m.email), ("slack", m.slack_user)) if v]
         typer.echo(f"  {pid}: {', '.join(chans)}")

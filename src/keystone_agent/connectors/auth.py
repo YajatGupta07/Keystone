@@ -91,6 +91,14 @@ def google_status(token_path: Path | None = None) -> str:
     return "expired, will refresh" if creds.refresh_token else "expired, re-run connect"
 
 
+def slack_present() -> bool:
+    """Is a usable Slack token available? An unreadable token file counts as missing."""
+    try:
+        return bool(slack_token())
+    except ConnectorAuthError:
+        return False
+
+
 def slack_save(token: str, path: Path | None = None) -> None:
     _write_secret(path or DEFAULT_DIR / SLACK_TOKEN, token.strip())
 
@@ -99,4 +107,11 @@ def slack_token(path: Path | None = None) -> str | None:
     if env := os.environ.get("SLACK_BOT_TOKEN"):
         return env
     path = path or DEFAULT_DIR / SLACK_TOKEN
-    return (path.read_text(encoding="utf-8").strip() or None) if path.is_file() else None
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):  # never echo the content: it is a secret
+        raise ConnectorAuthError(
+            f"cannot read the Slack token file {path}: run `keystone connect slack`", "slack"
+        ) from None

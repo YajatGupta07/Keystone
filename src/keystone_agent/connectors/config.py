@@ -94,6 +94,8 @@ def load_config(path: Path | None = None) -> ConnectorConfig | None:
             if seen.setdefault(f"{key}:{ident}", pid) != pid:
                 raise ValueError(f"{val!r} maps to both {seen[f'{key}:{ident}']!r} and {pid!r}")
         parties[pid] = PartyMap(**body)
+    if raw.get("slack_team_channel") and raw.get("slack_team_channel") == raw.get("slack_jobs_channel"):
+        raise ValueError("slack_jobs_channel must differ from slack_team_channel")
     return ConnectorConfig(
         enabled=set(enabled),
         keystone_email=raw.get("keystone_email"),

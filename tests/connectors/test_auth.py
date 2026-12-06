@@ -229,3 +229,18 @@ def test_connect_slack_warns_when_env_set(home, monkeypatch):
     r = runner.invoke(cli.app, ["connect", "slack"])
     assert "env SLACK_BOT_TOKEN overrides the stored file" in r.output
     assert "xoxb" not in r.output.replace("env SLACK_BOT_TOKEN", "")
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o000])
+def test_unreadable_slack_token_file_is_an_auth_error(home, mode):
+    from keystone_agent.connectors import build_adapters
+    from keystone_agent.connectors.config import ConnectorConfig
+    home.mkdir()
+    f = home / "slack_token"
+    f.write_bytes(b"xoxb-\xff\xfe")  # not UTF-8
+    f.chmod(mode)  # 0o000: not readable at all
+    with pytest.raises(ConnectorAuthError):
+        auth.slack_token(f)
+    adapter = build_adapters(ConnectorConfig(enabled={"slack"}, slack_team_channel="C0000000001"))["slack"]
+    with pytest.raises(ConnectorAuthError):
+        adapter._token()

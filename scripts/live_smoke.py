@@ -11,6 +11,7 @@ tokens or message bodies. Answers spec 6.3: does Gmail keep our client-set Messa
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 import uuid
@@ -31,7 +32,8 @@ def step(name: str, fn):
         return fn()
     except Exception as e:  # noqa: BLE001 - a smoke test reports every failure and carries on
         failed = True
-        print(f"  FAIL {name}: {type(e).__name__}: {str(e)[:100]}")
+        text = re.sub(r"\S+@\S+|xox[a-z]-\S+|ya29\.\S+", "[redacted]", str(e))[:100]
+        print(f"  FAIL {name}: {type(e).__name__}: {text}")
         return None
 
 

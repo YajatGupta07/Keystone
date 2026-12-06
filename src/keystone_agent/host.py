@@ -281,7 +281,7 @@ class Host:
             return {"configured": False, "channels": {}, "mapped_parties": [], "warnings": [],
                     "live_run": live}
         google = auth.google_status() in ("valid", "expired, will refresh")
-        creds = {"gmail": google, "calendar": google, "slack": bool(auth.slack_token())}
+        creds = {"gmail": google, "calendar": google, "slack": auth.slack_present()}
         errors = self._sim.channel_errors() if live else {}
         channels = {
             c: "disabled" if c not in cfg.enabled

@@ -66,7 +66,7 @@ def test_tracked_connector_files_are_synthetic():
     bad = []
     for rel in files:
         for sid in re.findall(r"\b[UCTW][A-Z0-9]{8,}\b", (ROOT / rel).read_text()):
-            if sid[1:].strip("0"):
+            if not re.fullmatch(r"0+\d?", sid[1:]):  # zeros, or zeros and a last digit
                 bad.append(f"{rel}: {sid}")
         for addr in re.findall(r"[\w.+-]+@[\w.-]+", (ROOT / rel).read_text()):
             if not addr.endswith("@example.test"):

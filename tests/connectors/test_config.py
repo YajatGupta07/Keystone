@@ -127,3 +127,10 @@ def test_bad_party_values_name_party_and_field(tmp_path, body, field):
     text = GOOD + f"\n[parties.P-BAD]\n{body}\n"
     with pytest.raises(ValueError, match=rf"{field}.*P-BAD"):
         load_config(_write(tmp_path, text))
+
+
+def test_team_and_jobs_channel_must_differ(tmp_path):
+    same = GOOD.replace('slack_team_channel = "C0000000000"',
+                        'slack_team_channel = "C0000000000"\nslack_jobs_channel = "C0000000000"')
+    with pytest.raises(ValueError, match="slack_jobs_channel"):
+        load_config(_write(tmp_path, same))
