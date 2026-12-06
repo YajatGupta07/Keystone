@@ -113,9 +113,6 @@ builds AI for construction supply chains (especially data centers).
   callable over MCP, ask before anything irreversible, keep the AI away from fields the code owns,
   synthetic data only, and tests that never touch the internet.
 
-A note on names: the code folder is called `Keystone` because the project was first called Keystone,
-then renamed twice. Keystone is the final name (ledger rulings R64 and R65).
-
 ---
 
 ## 2. What a person gains from it
@@ -1217,7 +1214,3 @@ remember nothing.
 Dependence on free AI tiers (quotas, and results that vary run to run), the unrun live rehearsal,
 the open Gmail `Message-ID` question, a few unsafe currency-reading cases on non-USD quotes, and a
 very large `engine.py`.
-
-**12. Why is the folder called Keystone?**
-That was the project's first name. It was renamed twice; Keystone is the final name. The code
-package is `keystone_agent`.

@@ -2,7 +2,7 @@
 
 **Kaya AI Grand Challenge, Track 01, challenge 1.3 "Work that takes days", Students division**
 **Team:** Rishit, Yajat Gupta, Dhawal
-**Repo:** `YajatGupta07/Keystone` (the repo keeps its old name), branch `rishit`, HEAD `8eb4e65` (2026-12-01)
+**Repo:** `YajatGupta07/Keystone`, branch `rishit`, HEAD `8eb4e65` (2026-12-01)
 **Report date:** 2026-12-01. Round 1 is due **2026-12-06**, the top 10 are announced **2026-12-12**, and the finale is in **Mumbai on 2026-12-17**.
 
 How to read this report: every number comes from a command, the git log, or the build ledger (`docs/handoff/build-ledger.md`). Where sources disagree, the ledger and the git log win. Anything that could not be checked is marked **unverified**.
@@ -11,7 +11,7 @@ How to read this report: every number comes from a command, the git log, or the 
 
 ## 1. Executive summary
 
-**What Keystone is.** Keystone (formerly *Keystone*, then briefly *Buzzers Blaster*) is a durable, job-owning agent for long-lead data-center equipment. A project manager hands it one job in plain English, for example: *"Chase every submittal more than a week late, update the log as vendors reply, and tell me which ones put the schedule at risk."* Keystone then owns that job across simulated days and weeks. It plans, drafts vendor emails, waits for a human to approve each one, reads the replies, updates the submittal log, computes schedule risk with an exact critical-path model, escalates what it cannot settle, and writes a cited report.
+**What Keystone is.** Keystone is a durable, job-owning agent for long-lead data-center equipment. A project manager hands it one job in plain English, for example: *"Chase every submittal more than a week late, update the log as vendors reply, and tell me which ones put the schedule at risk."* Keystone then owns that job across simulated days and weeks. It plans, drafts vendor emails, waits for a human to approve each one, reads the replies, updates the submittal log, computes schedule risk with an exact critical-path model, escalates what it cannot settle, and writes a cited report.
 
 **The problem.** Chasing late submittals and quotes by email is slow, repetitive work, and an AI agent that does it for weeks has to survive the things real weeks contain: replies that arrive late or never, dates that slip, tools that go down, duplicate deliveries, and the agent process itself being killed. It also has to avoid the failures that cost trust: sending the same email twice, believing a fraudulent "new bank details" email, inventing a date, or doing something that needs a human decision (paying an invoice, changing a breaker rating, saying a crane lift is safe).
 
@@ -344,10 +344,10 @@ Fixes for F1, F3, F4 and F5 change the state card, so **every cassette key chang
 
 | Date | Change | Commits |
 |---|---|---|
-| 2026-11-30 | Keystone to **Buzzers Blaster** (R64): package `buzzers_blaster`, CLI `buzzers-blaster`, env `BUZZERS_BLASTER_*`, party `BUZZERS_BLASTER` | `97c8f77`, `078933d` |
+| 2026-11-30 | Named **Buzzers Blaster** (R64): package `buzzers_blaster`, CLI `buzzers-blaster`, env `BUZZERS_BLASTER_*`, party `BUZZERS_BLASTER` | `97c8f77`, `078933d` |
 | 2026-11-30 | Buzzers Blaster to **Keystone** (R65): package `keystone_agent` (not `keystone`, which is OpenStack's PyPI package), distribution `keystone-agent`, CLI `keystone`, config `keystone.toml`, env `KEYSTONE_*`, party and email `KEYSTONE` / `keystone@example.test`, MCP server `keystone` | `6656074`, `023cbc7`, `3fafc2a` |
 
-Names only; no behaviour change. The GitHub repo name (`YajatGupta07/Keystone`) and some doc file names kept the old name. The very next change, `3408b91`, made `keystone demo` replay the Groq-recorded cassette by default.
+Names only; no behaviour change. The very next change, `3408b91`, made `keystone demo` replay the Groq-recorded cassette by default.
 
 ---
 
@@ -516,7 +516,7 @@ Pass 5 also noted: 2026 rubrics from other events (for example Agentware) penali
 
 **Process and repo.**
 - Docs drift: README, `ARCHITECTURE.md` and `HANDOFF.md` quote older test counts (794, 638) and older pipeline order. This report and the ledger are current.
-- The repo is named `Keystone` on GitHub and must be public at submission; judges must be able to run it from a fresh clone (not yet tested on a second machine).
+- The repo must be public at submission; judges must be able to run it from a fresh clone (not yet tested on a second machine).
 - No `LICENSE` file found; IP terms are unpublished (**check**; ask hackathon@usekaya.ai).
 - Devpost Rules and Updates pages return 403 to automated fetches, so a teammate must read them in a browser before 12-05 in case the submission format or deadline time zone differs.
 - A `main`-branch incident happened once (section 5.1); work stays on `rishit`.
@@ -534,7 +534,7 @@ Pass 5 also noted: 2026 rubrics from other events (for example Agentware) penali
 | 3 | **Remaining live runs** on the current code: A3b, A3c, B-date-slip, B-missing-docs and the B scenarios never run live | Replace the "unverified" in section 6 with real scores | Needs keys (two members' keys were used on 11-30) |
 | 4 | Run `keystone bench-models --profile groq` and write `docs/model-bench.md` | Fills the README latency line; the brief asks for cost and latency per run | Team |
 | 5 | **Merge `rishit` into `main`** when the team agrees | Submission branch | Team |
-| 6 | **Repo rename by Yajat** (GitHub repo `YajatGupta07/Keystone` to Keystone) | Matches the brand; the README notes the old name | Yajat |
+| 6 | **Make the repo public** (`YajatGupta07/Keystone`) | Judges must open it | Yajat |
 | 7 | Refresh README (test count 859, status date, demo instructions), `ARCHITECTURE.md` and `HANDOFF.md` | Docs drift (section 10) | Team |
 | 8 | Fresh-clone test on a second machine; make the repo public | Judges run from a clean clone | Team |
 | 9 | Read the Devpost Rules and Updates in a browser; email hackathon@usekaya.ai about IP and confirm the deadline time zone | Rules are 403 to fetches | Teammate |

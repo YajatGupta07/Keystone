@@ -68,8 +68,7 @@ It has three challenges. Keystone is entered under **1.3**, and it also shows 1.
 | 1.3 Work that takes days | Hold a job for weeks through late replies, slips, outages and restarts | The durable core: ledger, fold, outbox, wakes, crash recovery, 1.3 brief scenarios |
 
 ### 1.4 The history in one paragraph
-Keystone → Buzzers Blaster → **Keystone** (same code; the GitHub repo `YajatGupta07/Keystone`
-keeps its old name). Built from 27 Nov 2026 with subagent-driven development. Every design call is
+Built from 27 Nov 2026 with subagent-driven development. Every design call is
 logged as a ruling (R1–R80) in `docs/handoff/build-ledger.md`. On 1 Dec Yajat paused it to
 rethink ideas. On 2 Dec the review found it had **drifted from the "general agent" brief**: only
 submittal jobs reached a free-thinking planner, and everything else was a fixed pipeline or a
