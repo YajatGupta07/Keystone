@@ -569,7 +569,8 @@ class Simulation:
         return self._job_id
 
     def approve(
-        self, approval_id: str, by: str = "human", digest: str | None = None
+        self, approval_id: str, by: str = "human", digest: str | None = None,
+        claimed_by: str | None = None,
     ) -> Outcome | None:
         """Approve an awaiting Tier-2 action; the job wakes at the next step. ``digest``: the
         reviewed action digest (R45); a mismatch raises ``ValueError``.
@@ -579,15 +580,16 @@ class Simulation:
         """
         self._require_job()
         outcome: list[Outcome] = []
-        self._call(lambda e: outcome.append(e.approve(approval_id, by=by, digest=digest)))
+        self._call(lambda e: outcome.append(e.approve(approval_id, by=by, digest=digest, claimed_by=claimed_by)))
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
         return outcome[0] if outcome else None
 
-    def reject(self, approval_id: str, note: str, by: str = "human") -> str | None:
+    def reject(self, approval_id: str, note: str, by: str = "human",
+               claimed_by: str | None = None) -> str | None:
         """Deny an awaiting (or failed) Tier-2 action; the job wakes at the next step. A message
         comes back when the cancel could only be recorded (the delivery check is down)."""
         self._require_job()
-        msg = self._engine.reject(approval_id, note, by=by)
+        msg = self._engine.reject(approval_id, note, by=by, claimed_by=claimed_by)
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
         return msg
 

@@ -597,7 +597,8 @@ class Engine:
         self._append(ctx, EventKind.engine_note, {"wake_end": True})
         return self._result(job_id, ctx, error=ctx.error)
 
-    def approve(self, approval_id: str, by: str = "human", digest: str | None = None) -> Outcome:
+    def approve(self, approval_id: str, by: str = "human", digest: str | None = None,
+                claimed_by: str | None = None) -> Outcome:
         """Grant and execute an awaiting Tier-2 action. ``digest`` (optional, R45): the
         action digest the human reviewed (``list_approvals``); a mismatch raises
         ``ValueError`` and grants nothing."""
@@ -617,7 +618,8 @@ class Engine:
         now = self.clock.now()
         if record.status == "awaiting_approval":  # never move a settled intent backwards
             self.ledger.append(
-                job_id, EventKind.approval_granted, {"approval_id": approval_id, "by": by}, now
+                job_id, EventKind.approval_granted,
+                {"approval_id": approval_id, "by": by, **({"claimed_by": claimed_by} if claimed_by else {})}, now
             )
             log.info("approval granted approval=%s job=%s key=%s by=%s",
                      approval_id, job_id, record.key, by)
@@ -645,7 +647,8 @@ class Engine:
                 )
         return outcome
 
-    def reject(self, approval_id: str, note: str, by: str = "human") -> str | None:
+    def reject(self, approval_id: str, note: str, by: str = "human",
+               claimed_by: str | None = None) -> str | None:
         """Deny an awaiting or failed intent. A failed one may have gone out with its answer
         lost, so the real service is asked first: found -> refused (it is reconciled); the
         check failing -> the cancel is only recorded (``engine_note {cancel_requested}``), the
@@ -671,7 +674,8 @@ class Engine:
         self.ledger.append(
             job_id,
             EventKind.approval_denied,
-            {"approval_id": approval_id, "note": note, "by": by},
+            {"approval_id": approval_id, "note": note, "by": by,
+             **({"claimed_by": claimed_by} if claimed_by else {})},
             self.clock.now(),
         )
         log.info("approval denied approval=%s job=%s key=%s by=%s",

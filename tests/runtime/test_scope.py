@@ -214,3 +214,28 @@ def test_questions_tracking_and_hypotheticals_stay_in_scope(goal):
 
 def test_payment_still_wins_over_unsupported_action():
     assert classify_goal("Cancel the order and pay invoice #5.").category == "payment"
+
+
+@pytest.mark.parametrize("goal", [
+    "Could you cancel the order for the relays?",
+    "We would like you to cancel PO-1234 with Volta.",
+    "Withdraw the purchase order with Acme.",
+    "Call off the delivery for Friday.",
+    "Rent a crane for the roof lift.",
+    "Hire the sub for the framing.",
+    "Get the vendor to cancel the shipment.",
+])
+def test_polite_and_synonym_forms_are_flagged(goal):
+    assert classify_goal(goal).category == "unsupported_action", goal
+
+
+@pytest.mark.parametrize("goal", [
+    "Book a delivery slot with the vendor.",
+    "Reserve a slot on the PM calendar for Thursday.",
+    "Book a slot with the PM.",
+    "Order the 480 V switchgear package.",
+    "Order the chiller.",
+    "What would happen if we cancel the order?",
+])
+def test_slots_and_procurement_stay_in_scope(goal):
+    assert classify_goal(goal).in_scope, classify_goal(goal)

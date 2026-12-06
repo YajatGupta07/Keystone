@@ -34,6 +34,7 @@ class SimStatus(BaseModel):
     done: bool
     restarts: int
     stopped: str | None = None  # why the latest sim_advance stopped
+    fake: bool = False  # the model is the test-only scripted policy
     unobserved_messages: list[str] = []  # real messages no job has observed (live runs)
     # set when the model provider was unavailable: the action itself took effect, only the
     # model call failed; Keystone retries in an hour of sim time (call sim_advance later)
@@ -52,6 +53,7 @@ class ScenarioLoaded(BaseModel):
     job_text: str
     auto_approve: bool
     seed: int | None = None
+    fake: bool = False  # the model is the test-only scripted policy
 
 
 class ConnectorsStatus(BaseModel):

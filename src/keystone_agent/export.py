@@ -53,7 +53,7 @@ def records_for(run_dir: Path) -> list[dict]:
         elif e["kind"] in ("approval_granted", "approval_denied") and p["approval_id"] in approvals:
             approvals[p["approval_id"]].update(
                 decision="granted" if e["kind"] == "approval_granted" else "denied",
-                approver=p.get("by"), decided_seq=e["seq"], decided_at=e["sim_time"],
+                approver=p.get("by"), claimed_by=p.get("claimed_by"), decided_seq=e["seq"], decided_at=e["sim_time"],
                 note=p.get("note"))
     outbound = [
         {"record": "outbound_message", "message_id": m["id"], "channel": m.get("channel"),
@@ -74,8 +74,9 @@ def _flat(rec: dict) -> dict:
            "approval_id": rec.get("approval_id"), "approver": rec.get("approver"),
            "decision": rec.get("decision"), "to_party": rec.get("to_party"),
            "subject": rec.get("subject"), "detail": json.dumps(rec, sort_keys=True, default=str)}
-    # a spreadsheet would run a cell that starts with = + - @ as a formula
-    return {k: "'" + v if isinstance(v, str) and v[:1] in "=+-@" else v for k, v in row.items()}
+    # a spreadsheet would run a cell that starts with = + - @ (or tab/CR) as a formula
+    return {k: "'" + v if isinstance(v, str) and v and v[0] in "=+-@\t\r" else v
+            for k, v in row.items()}
 
 
 def export_run(run_dir: Path, fmt: str, out: Path) -> int:

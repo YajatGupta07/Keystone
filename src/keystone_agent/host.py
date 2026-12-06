@@ -36,7 +36,7 @@ from keystone_agent.harness.scenario import Scenario, load_scenario
 from keystone_agent.harness.simulation import REPO_ROOT, Simulation
 from keystone_agent.llm.cassette import Cassette
 from keystone_agent.llm.gateway import Gateway, make_fallback, make_provider
-from keystone_agent.runarchive import archive_run
+from keystone_agent.runarchive import archive_run, check_archivable
 from keystone_agent.runtime.explain import Explainer, policy_records
 from keystone_agent.runtime.gate import INTERNAL_ROLES, TIER_BY_ACTION
 from keystone_agent.runtime.ledger import EventKind
@@ -131,11 +131,25 @@ class Host:
         self._seed: int | None = None
 
     @property
+    def fake(self) -> bool:
+        """True when either model gateway is the test-only scripted policy."""
+        return "fake" in (self.config.llm.planner.kind, self.config.llm.extractor.kind)
+
+    @property
     def approver(self) -> str:
         """Who is recorded as the human on approvals: ``--approver``, else KEYSTONE_APPROVER,
         else "unidentified"."""
         return clean_approver(self._approver) or clean_approver(
             os.environ.get("KEYSTONE_APPROVER")) or "unidentified"
+
+    def _who(self, by: str | None) -> tuple[str, str | None]:
+        """(recorded approver, claimed_by). A server-set approver (--approver or
+        KEYSTONE_APPROVER) wins; a different client-supplied name is kept apart as claimed_by."""
+        asked = clean_approver(by)
+        server = clean_approver(self._approver) or clean_approver(os.environ.get("KEYSTONE_APPROVER"))
+        if server:
+            return server, (asked if asked and asked != server else None)
+        return asked or self.approver, None
 
     # ---- scenarios -----------------------------------------------------------
 
@@ -160,6 +174,9 @@ class Host:
         people); it is a ValueError when there is no config."""
         connectors = None
         if live_channels:
+            if self.fake:  # a scripted policy must never drive real mail, calendar or Slack
+                raise ValueError("live_channels is refused: a --fake (scripted) policy must not "
+                                 "drive real channels")
             cfg = self.connectors[0] if self.connectors else load_connector_config()
             if cfg is None:
                 raise ValueError("live_channels needs ~/.config/keystone/connectors.toml")
@@ -173,8 +190,9 @@ class Host:
                 f"unknown scenario {scenario_id!r}; known: {', '.join(self.list_scenarios())}"
             )
         scenario = load_scenario(path)
-        self.close()
         run_dir = self.workdir / scenario.id
+        check_archivable(run_dir, force)  # refuse before closing: a refusal keeps the session usable
+        self.close()
         archive_run(run_dir, force=force)
         planner, extractor = self._gateways(scenario)
         self._sim = Simulation(
@@ -195,6 +213,7 @@ class Host:
             "job_text": scenario.job,
             "auto_approve": self._sim.auto_approve,
             "seed": seed,
+            "fake": self.fake,
         }
 
     def resume(self, scenario_id: str | None = None) -> dict:
@@ -332,6 +351,7 @@ class Host:
             "restarts": sim.restarts,
             "stopped": sim.last_stop,
             "unobserved_messages": self._unobserved_messages(),
+            "fake": self.fake,
         }
 
     def _unobserved_messages(self) -> list[str]:
@@ -469,7 +489,8 @@ class Host:
         intent = self._intent(approval_id)
         if intent.status != "awaiting_approval":
             raise ValueError(f"approval {approval_id} is {intent.status}, not awaiting")
-        outcome = self.sim.approve(approval_id, by=clean_approver(by) or self.approver, digest=digest)
+        who, claimed = self._who(by)
+        outcome = self.sim.approve(approval_id, by=who, digest=digest, claimed_by=claimed)
         return {
             "approval_id": approval_id,
             "status": outcome.status if outcome else "restarted",
@@ -480,7 +501,8 @@ class Host:
         intent = self._intent(approval_id)
         if intent.status not in ("awaiting_approval", "failed"):
             raise ValueError(f"approval {approval_id} is {intent.status}; cannot reject")
-        msg = self.sim.reject(approval_id, note, by=clean_approver(by) or self.approver)
+        who, claimed = self._who(by)
+        msg = self.sim.reject(approval_id, note, by=who, claimed_by=claimed)
         status = "cancel_pending" if msg else "rejected"
         return {"approval_id": approval_id, "status": status, "key": intent.key,
                 **({"message": msg} if msg else {})}

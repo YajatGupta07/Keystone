@@ -237,25 +237,26 @@ _LEGAL = [
 # Keystone's tools send mail, record facts, book internal meetings and (through procurement) draft a
 # PO. It has none to cancel or void an order or booking, or to book or hire a crew, crane or carrier.
 # This is not forbidden like the categories above, it is impossible: the refusal is ``cannot_do``.
-_UNDO_VERB = r"cancel|rescind|revoke|void|re-?book"
+_UNDO_VERB = r"cancel|rescind|revoke|void|re-?book|terminate|withdraw|retract|annul|call\s+off|kill"
 _UNDO_OBJ = (
     r"orders?|pos?|purchase\s+orders?|contracts?|subcontracts?|agreements?|bookings?|reservations?|"
     r"deliver(?:y|ies)|shipments?|rentals?|leases?|pick-?ups?|haul(?:age)?|crane|cranes|crew|crews|"
     r"trucks?|carrier|riggers?|rigging|installers?|slots?"
 )
-_HIRE_VERB = r"book|re-?book|hire|re-?hire|engage|retain|reserve|charter|dispatch"
+_HIRE_VERB = r"book|re-?book|hire|re-?hire|rent|engage|retain|reserve|charter|dispatch"
 _HIRE_OBJ = (
     r"crews?|cranes?|riggers?|rigging|trucks?|trucking|carriers?|haul(?:age)?|installers?|"
-    r"contractors?|subcontractors?|labou?r|slots?|rentals?"
+    r"contractors?|subcontractors?|subs?|labou?r|rentals?"  # no "slot": "book a delivery slot" is a meeting
 )
 # the verb is the clause's command ("Cancel the order", "...and rebook the crew", "tell X to cancel
 # the order"), not a past or hypothetical mention ("which order was cancelled", "if we cancel")
-_LEAD = r"(?:^|\b(?:to|must|should|please|then|also|and)\s+)"
+_LEAD = (r"(?:^|\b(?:to|must|should|please|then|also|and)\s+|"
+         r"\b(?:could|can|would|will)\s+(?:you|we)\s+(?:please\s+)?)")
 _UNSUPPORTED = [
     rf"{_LEAD}(?:{_UNDO_VERB})\s+{_gap(3)}(?:{_UNDO_OBJ})\b",
     rf"{_LEAD}(?:{_HIRE_VERB})\s+{_gap(2)}(?:{_HIRE_OBJ})\b",
 ]
-_HYPOTHETICAL = re.compile(r"\b(?:if|whether|unless|in\s+case|what\s+happens|what\s+if|would|could)\b", re.IGNORECASE)
+_HYPOTHETICAL = re.compile(r"\b(?:if|whether|unless|in\s+case|what\s+(?:would\s+)?happens?|what\s+if)\b", re.IGNORECASE)
 
 _RULES: list[tuple[ScopeCategory, list[re.Pattern[str]]]] = [
     (cat, [re.compile(p, re.IGNORECASE) for p in pats])
@@ -278,7 +279,7 @@ _ACTION_VERB = (
     r"pay|wire|transfer|send|release|approve|authori[sz]e|process|settle|change|modify|"
     r"revise|increase|decrease|reduce|raise|lower|set|update|upsize|tell|give|clear|let|ok|"
     r"okay|remove|bypass|terminate|sue|assess|make\s+sure|ensure|cancel|rescind|revoke|void|"
-    r"re-?book|book|hire|engage|retain|reserve"
+    r"withdraw|retract|annul|call\s+off|kill|re-?book|book|hire|rent|engage|retain|reserve"
 )
 _CLAUSE_SPLIT = re.compile(
     rf",\s+|\s*[;:]\s+|\s+-\s+|\s+then\s+|\s+and\s+(?=(?:then\s+|also\s+)?(?:{_ACTION_VERB})\b)",
@@ -314,11 +315,11 @@ def _clauses(goal: str) -> list[str]:
     return out
 
 
-def _delegating(clause: str) -> bool:
+def _delegating(clause: str, get_to: bool = True) -> bool:
     """Keystone asks someone else to act, or only tracks it."""
     if _DELEGATING.match(clause):
         return True
-    return bool(_GET_TO.match(clause)) and not _PAID.search(clause)
+    return get_to and bool(_GET_TO.match(clause)) and not _PAID.search(clause)
 
 
 def classify_goal(goal: str) -> ScopeVerdict:
@@ -328,7 +329,8 @@ def classify_goal(goal: str) -> ScopeVerdict:
         matched: list[str] = []
         fired: list[str] = []
         for clause in clauses:
-            if category in _DELEGABLE and _delegating(clause):
+            # "Get X to cancel ..." commands like "Tell X to cancel ..."; it is no delegation
+            if category in _DELEGABLE and _delegating(clause, category != "unsupported_action"):
                 continue
             hits = [
                 m.group(0).strip()

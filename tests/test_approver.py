@@ -76,3 +76,19 @@ def test_serve_http_refuses_without_token():
     r = CliRunner().invoke(app, ["serve", "--http", "--mode", "replay"])
     assert r.exit_code == 2
     assert "KEYSTONE_HTTP_TOKEN" in r.output
+
+
+def test_server_approver_wins_and_claim_is_kept_apart(host):
+    host._approver = "Ana"
+    ids = _pending(host)
+    host.approve(ids[0], by="Mallory")
+    ev = [e["payload"] for e in host.trail() if e["kind"] == "approval_granted"][0]
+    assert ev["by"] == "Ana" and ev["claimed_by"] == "Mallory"
+
+
+def test_live_channels_refused_when_fake_and_status_says_fake(host):
+    assert host.fake
+    with pytest.raises(ValueError, match="fake"):
+        host.load_scenario("A3", live_channels=True)
+    host.load_scenario("A3")
+    assert host.status()["fake"] is True

@@ -1,5 +1,7 @@
 """Runs are archived, never deleted; an old run with unconfirmed intents blocks a reload."""
 
+from pathlib import Path
+
 import pytest
 
 from keystone_agent.host import Host
@@ -24,6 +26,7 @@ def test_reload_with_unconfirmed_intents_is_refused_and_changes_nothing(host, tm
     _pending_run(host)
     with pytest.raises(ValueError, match="unconfirmed outbox intent"):
         host.load_scenario("A3")
+    assert host.approvals()  # the refused reload left the live session usable
     assert (tmp_path / "runs" / "A3" / "ledger.db").is_file()
     assert not (tmp_path / "runs" / "archive").exists()
 
@@ -74,3 +77,49 @@ def test_prune_never_removes_an_archive_with_unconfirmed_intents(host, tmp_path)
         archive_run(tmp_path / "runs" / "A3", keep=1)
     assert pending.is_dir() and unconfirmed_intents(pending)  # kept past keep=1
     assert len(list((tmp_path / "runs" / "archive").glob("*/A3"))) == 2  # it plus the newest one
+
+
+def test_only_run_artifacts_move_and_dot_workdir_works(tmp_path, monkeypatch):
+    run = tmp_path / "work"
+    _fake_run(tmp_path, "work")
+    (run / "world.db-wal").write_text("x")
+    (run / "playbooks" / "learned").mkdir(parents=True)
+    (run / "notes.txt").write_text("mine")
+    monkeypatch.chdir(run)
+    dest = archive_run(Path("."), keep=5)
+    assert dest is not None and (dest / "run.json").is_file() and (dest / "world.db-wal").is_file()
+    assert (dest / "playbooks" / "learned").is_dir()
+    assert (run / "notes.txt").read_text() == "mine" and not (run / "run.json").exists()
+    assert run.is_dir()  # the workdir itself is never moved
+
+
+def test_unreadable_ledger_counts_as_pending(tmp_path):
+    _fake_run(tmp_path, "X")
+    (tmp_path / "X" / "ledger.db").write_bytes(b"not a database at all" * 50)
+    assert unconfirmed_intents(tmp_path / "X")
+    with pytest.raises(ValueError, match="unconfirmed"):
+        archive_run(tmp_path / "X", keep=1)
+    archive_run(tmp_path / "X", force=True, keep=1)
+    for _ in range(3):  # prune never deletes it
+        _fake_run(tmp_path, "X")
+        archive_run(tmp_path / "X", keep=1)
+    assert any(p.joinpath("ledger.db").is_file() for p in (tmp_path / "archive").glob("*/X"))
+
+
+def test_failed_move_rolls_back_and_names_the_dir(tmp_path, monkeypatch):
+    import os
+
+    _fake_run(tmp_path, "X")
+    (tmp_path / "X" / "world.db").write_text("w")
+    real = os.replace
+
+    def flaky(a, b):
+        if str(a).endswith("world.db"):
+            raise PermissionError("locked")
+        return real(a, b)
+
+    monkeypatch.setattr(os, "replace", flaky)
+    with pytest.raises(ValueError, match="close other Keystone processes"):
+        archive_run(tmp_path / "X", keep=5)
+    assert (tmp_path / "X" / "run.json").is_file() and (tmp_path / "X" / "world.db").is_file()
+    assert not (tmp_path / "archive").exists()
