@@ -574,10 +574,14 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 rid = str(tgt.get("id", "record"))
                 src = msgs.get(next((x.get("id") for x in a.get("evidence") or [] if x.get("kind") == "message"), ""), {})
                 org = _org(parties, src.get("from_party")) if src.get("from_party") else "the vendor"
-                if "answer" in patch:
+                if "answer" in patch and patch["answer"] is None:  # a cascade reopened the item
+                    title = f"Reopened {rid}: asking again"
+                    ch = f"<p>{e(a.get('rationale'))}</p>"
+                elif "answer" in patch:
                     po = rid.replace("IT-", "", 1) if rid.startswith("IT-PO-") else rid
                     title = f"Recorded {org}'s ship date: {date_s(patch['answer'])}"
-                    ch = f"<p>Purchase order {e(po)} confirmed</p>"
+                    ch = (f"<p>Purchase order {e(po)} confirmed</p>" if rid.startswith("IT-PO-")
+                          else f"<p>{e(rid)} confirmed</p>")
                 elif "promised_date" in patch:
                     title = f"Recorded the promised date for {rid}: {date_s(patch['promised_date'])}"
                     ch = f"<ul>{ch}</ul>"
@@ -606,8 +610,9 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 m = msgs.get(s.get("msg"), {})
                 to = (a.get("target") or {}).get("party_id") or m.get("to_party")
                 text = args.get("text") or m.get("body")
-                title = (f"Posted to the team ({_who(parties, to)})" if s.get("msg") else
-                         f"Wants to post to the team ({_who(parties, to)})")
+                name = (parties.get(to or "") or {}).get("name") or to or "?"  # titles are escaped: plain text only
+                title = (f"Posted to the team ({name})" if s.get("msg") else
+                         f"Wants to post to the team ({name})")
                 html = _card("team" + bad, seq, title,
                              f"<blockquote>{e(text)}</blockquote>{dup}{rec}"
                              f"{_chips(a.get('evidence'), parties)}{pol}{status}")
@@ -616,7 +621,7 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 who = args.get("attendees") or m.get("attendees") or []
                 rsvps = m.get("rsvps") or {}
                 times = f"{_when(args.get('start') or m.get('start'))} to {_when(args.get('end') or m.get('end'))}"
-                chips = "".join(f"<span class=chip>{e(_who(parties, p))}: {e(rsvps.get(p, 'no reply'))}</span>"
+                chips = "".join(f"<span class=chip>{_who(parties, p)}: {e(rsvps.get(p, 'no reply'))}</span>"
                                 for p in who)
                 title = (f"Scheduled a meeting: {args.get('title') or m.get('title')}" if s.get("meeting")
                          else f"Wants to schedule a meeting: {args.get('title')}")

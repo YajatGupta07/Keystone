@@ -314,6 +314,17 @@ def test_story_renders_team_post_and_meeting():
     assert "card email" not in html
     assert "card meeting" in html and "Factory test plan" in html
     assert "Xylo Co." in html and "accepted" in html and "12 Jan" in html
+    assert "&lt;b&gt;" not in html  # party names are markup once, never escaped twice
+
+
+def test_reopened_item_is_not_a_none_ship_date():
+    reopen = {"action": {"type": "update_record", "step_id": "r1", "target": {"entity": "item", "id": "IT-DEL-0001"},
+                         "args": {"patch": {"answer": None, "answer_quote": None, "status": "open"}},
+                         "evidence": [{"id": "IT-DEL-0001", "kind": "record", "quote": None}],
+                         "rationale": "shipping is blocked by a failed factory test: reconfirm delivery"}, "key": "K-R"}
+    html = plain(ev(1, "intent", reopen), ev(2, "effect_executed", {"key": "K-R", "result": {}}))
+    assert "None" not in html and "Purchase order" not in html
+    assert "Reopened IT-DEL-0001" in html
 
 
 def test_team_post_not_counted_as_email_sent():
