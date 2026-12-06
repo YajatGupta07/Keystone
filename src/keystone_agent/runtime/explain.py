@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 from keystone_agent.runtime.claims import EvidenceResolver, cited_content_sha256
 from keystone_agent.runtime.decisions import Action, Escalation, EvidenceRef
 from keystone_agent.runtime.gate import ENGINE_STEPS, idempotency_key
-from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
+from keystone_agent.runtime.ledger import INTAKE_JOB, EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.policy import PolicyRecord, RuleVerdict
 from keystone_agent.runtime.state import (
     APPROVAL_STALE,
@@ -287,9 +287,6 @@ EXCLUDED_REASONS: dict[str, str] = {
     "disagreement:specialist_output": "a specialist's answer failed the engine's own check or had the wrong shape; no order is placed on it",
     "disagreement:ship_vs_freight": "the vendor's ship date and the carrier's pickup date disagree; both cited, none picked",
 }
-# Not escalations at all: listed by list_refusals from their own events. The B6 close-out
-# outcome blocked_on_resubmit is not listed: its gate block is already an escalation.
-NON_ESCALATION_REFUSALS = frozenset({"approval_stale", "digest_mismatch"})
 
 
 def refusal_category(reason: str) -> str | None:
@@ -342,7 +339,7 @@ class Explainer:
     # ---- shared pieces -----------------------------------------------------------------
 
     def _jobs(self, job_id: str | None) -> list[str]:
-        jobs = list(dict.fromkeys(e.job_id for e in self.ledger.events()))
+        jobs = [j for j in dict.fromkeys(e.job_id for e in self.ledger.events()) if j != INTAKE_JOB]
         if job_id is None:
             return jobs
         if job_id not in jobs:

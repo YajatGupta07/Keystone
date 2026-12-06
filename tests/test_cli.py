@@ -72,6 +72,8 @@ def test_cli_help_lists_commands_and_options():
     run_help = runner.invoke(app, ["run", "--help"]).output
     for opt in ("--mode", "--crash-at", "--workdir", "--config"):
         assert opt in run_help
+    assert "--client-secrets" in runner.invoke(app, ["connect", "google", "--help"]).output
+    assert "status" in runner.invoke(app, ["connectors", "--help"]).output
     bench_help = runner.invoke(app, ["bench-models", "--help"]).output
     for opt in ("--models", "--base-url", "--cases"):
         assert opt in bench_help
@@ -124,6 +126,10 @@ def test_default_cassette_dir_is_repo_root_cassettes():
 
 def test_cli_demo_without_cassette_exits_2(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    from keystone_agent import cli
+
+    real_run = cli.run  # keep the run out of the repo's runs/ folder
+    monkeypatch.setattr(cli, "run", lambda *a, **k: real_run(*a, **{**k, "workdir": tmp_path / "run"}))
     result = runner.invoke(app, ["demo", "--config", str(write_config(tmp_path, REAL_TOML))])
     assert result.exit_code == 2
     assert "cassette missing or out of date for" in result.output  # a replay miss (R67 F2b)

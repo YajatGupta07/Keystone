@@ -34,6 +34,7 @@ class SimStatus(BaseModel):
     done: bool
     restarts: int
     stopped: str | None = None  # why the latest sim_advance stopped
+    unobserved_messages: list[str] = []  # real messages no job has observed (live runs)
     # set when the model provider was unavailable: the action itself took effect, only the
     # model call failed; Keystone retries in an hour of sim time (call sim_advance later)
     provider_unavailable: str | None = None
@@ -51,6 +52,21 @@ class ScenarioLoaded(BaseModel):
     job_text: str
     auto_approve: bool
     seed: int | None = None
+
+
+class ConnectorsStatus(BaseModel):
+    configured: bool
+    channels: dict[str, str]  # gmail / calendar / slack: ok, auth_error, unreadable (token file), unreachable or disabled
+    mapped_parties: list[str]  # party ids only, never addresses or Slack ids
+    warnings: list[str] = Field(default_factory=list)  # ids only
+    live_run: bool
+
+
+class PollResult(BaseModel):
+    messages: int
+    rsvps: int
+    job_requests: list[str]
+    unmapped: int
 
 
 class JobStarted(BaseModel):
@@ -115,6 +131,7 @@ class ApprovalResult(BaseModel):
     approval_id: str
     status: str
     key: str
+    message: str | None = None  # e.g. why a cancel is pending
 
 
 class ScopeOverride(BaseModel):
@@ -191,12 +208,30 @@ def build_keystone_server(host: Host) -> MCPServer:
         return ScenarioList(scenarios=tool_call(host.list_scenarios))
 
     @mcp.tool()
-    async def sim_load_scenario(scenario_id: str, seed: int | None = None) -> ScenarioLoaded:
+    async def sim_load_scenario(
+        scenario_id: str, seed: int | None = None, live_channels: bool = False
+    ) -> ScenarioLoaded:
         """Load a scenario into a fresh simulated project, discarding any previous run.
         Call this first. Every Tier-2 action then waits for YOUR approve/reject (there
         is no auto-approval over MCP). seed is recorded but unused (scenarios are fully
-        scripted)."""
-        return ScenarioLoaded(**tool_call(lambda: host.load_scenario(scenario_id, seed)))
+        scripted). live_channels=true makes the parties mapped in ~/.config/keystone/
+        connectors.toml real people on Gmail, Calendar and Slack (needs that file); the
+        rest of the world stays simulated."""
+        return ScenarioLoaded(**tool_call(
+            lambda: host.load_scenario(scenario_id, seed, live_channels=live_channels)))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def connectors_status() -> ConnectorsStatus:
+        """Which real channels are configured and healthy (a local check, no network call),
+        the mapped party ids and whether the loaded run is live. Works without a run."""
+        return ConnectorsStatus(**tool_call(host.connectors_status))
+
+    @mcp.tool()
+    async def poll_now() -> PollResult:
+        """Poll every enabled real channel once (Gmail, Calendar, Slack): real replies and
+        RSVPs enter the run, a job request in the jobs channel starts or queues a job. Only
+        in a run loaded with live_channels=true."""
+        return PollResult(**tool_call(host.poll_now))
 
     @mcp.tool()
     async def start_job(goal: str | None = None) -> JobStarted:
@@ -417,7 +452,8 @@ def build_keystone_server(host: Host) -> MCPServer:
         - duplicate: message_id (re-deliver an existing message);
         - tool_outage: tool (e.g. mail_send), hours;
         - kill_restart: (kill and restart Keystone's process).
-        Unknown parties, submittals or messages are refused, never invented. In replay mode
+        Unknown parties, submittals or messages are refused, never invented. In a live-channels
+        run, events that would speak for a mapped (real) party are refused too. In replay mode
         a free-text event is not in the cassette, so the next sim_advance returns a
         ReplayMiss error: use live mode for unscripted events."""
         fields = {
@@ -445,5 +481,12 @@ def build_keystone_server(host: Host) -> MCPServer:
         """Kill Keystone's process and restart it from its durable ledger and world (to
         show crash recovery). Nothing is lost or sent twice."""
         return SimStatus(**tool_call(host.kill_and_restart))
+
+    @mcp.tool()
+    async def sim_resume(scenario_id: str | None = None) -> SimStatus:
+        """Reopen a run whose Keystone process is gone (a real kill): same databases, run id,
+        clock and timers; the job wakes and reconciles before anything is sent. Without a
+        scenario_id, the newest run. Error `no run to resume in <dir>` when there is none."""
+        return SimStatus(**tool_call(lambda: host.resume(scenario_id)))
 
     return mcp

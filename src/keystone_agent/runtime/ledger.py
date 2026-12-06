@@ -38,6 +38,9 @@ def _tune(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA synchronous=FULL")
 
 
+INTAKE_JOB = "INTAKE"  # the ledger job that carries channel-request acknowledgements
+
+
 class EventKind(StrEnum):
     job_created = "job_created"
     plan_proposed = "plan_proposed"

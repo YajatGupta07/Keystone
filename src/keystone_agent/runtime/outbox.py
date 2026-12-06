@@ -31,6 +31,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from keystone_agent.connectors.base import ConnectorAuthError
 from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.runtime.decisions import Action
 from keystone_agent.runtime.freshness import snapshot, stale_reasons
@@ -54,6 +55,7 @@ class Outcome(BaseModel):
     key: str
     approval_id: str | None = None
     error: str | None = None  # set when status is "failed" on this call
+    channel: str | None = None  # the channel of a connector_auth failure
 
 
 def _about(action: Action) -> list[str]:
@@ -105,6 +107,11 @@ class Outbox:
                 "confirmed", "executed", "awaiting_approval", "rejected", "stale", "closed"
             ):
                 return self._passive_outcome(existing)
+            if existing.status == "failed" and any(
+                e.kind is EventKind.engine_note and e.payload.get("cancel_requested") == key
+                for e in self.ledger.events(job_id)
+            ):  # a human cancelled it while the delivery check was down: never resend
+                return Outcome(status="blocked", key=key)
             # recorded / approved / failed: continue without a new intent event, and from
             # here on act ONLY on the recorded action (what was shown for approval), never
             # on the caller's copy, which may differ in fields the key ignores (body).
@@ -156,6 +163,13 @@ class Outbox:
                 continue
             effect = self.world.effects_lookup(key)  # faultable: an outage stops the wake
             result = effect.result if effect is not None else self._world_done(record.action, key)
+            if result is None and not (record.tier == Tier.EXTERNAL and record.approval_id is None):
+                # (an unapproved Tier-2 intent cannot have been delivered: no lookup)
+                try:
+                    result = self._finish_adapter_only(record.action, key)
+                except ConnectorAuthError as exc:  # never silent: the engine escalates it
+                    self._note_auth(job_id, key, exc.channel, sim_time)
+                    continue
             if result is None:
                 continue
             if record.status != "executed":
@@ -236,14 +250,22 @@ class Outbox:
         tier: int,
         fresh: dict | None = None,
     ) -> Outcome:
-        if (
-            fresh is not None
-            and tier == Tier.EXTERNAL
-            # the world has done the key: it was sent before a crash; confirm, never void
-            and self._world_done(action, key) is None
-            # a message carrying the key is out (half-done issue_po): resume, never void
-            and not self.world.store.query("message", idempotency_key=key)
-        ):
+        try:
+            check_stale = (
+                fresh is not None
+                and tier == Tier.EXTERNAL
+                # the world has done the key: it was sent before a crash; confirm, never void
+                and self._world_done(action, key) is None
+                # a message carrying the key is out (half-done issue_po): resume, never void
+                and not self.world.store.query("message", idempotency_key=key)
+                # delivered on a real channel but not yet recorded: finish it, never void
+                and not self._delivered_externally(action, key)
+            )
+        except ToolUnavailable:
+            return self._fail(job_id, key, "tool_unavailable", sim_time)
+        except ConnectorAuthError as exc:
+            return self._fail(job_id, key, "connector_auth", sim_time, channel=exc.channel)
+        if check_stale:
             reasons = stale_reasons(fresh, action, self.world.store)
             if reasons:
                 self.ledger.append(
@@ -258,6 +280,8 @@ class Outbox:
             result = self._call_world(action, key)
         except ToolUnavailable:
             return self._fail(job_id, key, "tool_unavailable", sim_time)
+        except ConnectorAuthError as exc:
+            return self._fail(job_id, key, "connector_auth", sim_time, channel=exc.channel)
         except (UnknownParty, KeyError, ValueError) as exc:
             return self._fail(job_id, key, type(exc).__name__, sim_time)
         self.crash_hook(f"after_execute:{action.type}")
@@ -267,11 +291,77 @@ class Outbox:
         self.ledger.append(job_id, EventKind.effect_confirmed, {"key": key}, sim_time)
         return Outcome(status="executed", key=key)
 
-    def _fail(self, job_id: str, key: str, error: str, sim_time: datetime) -> Outcome:
-        self.ledger.append(
-            job_id, EventKind.effect_failed, {"key": key, "error": error}, sim_time
-        )
-        return Outcome(status="failed", key=key, error=error)
+    def _fail(
+        self, job_id: str, key: str, error: str, sim_time: datetime, channel: str | None = None
+    ) -> Outcome:
+        payload: dict = {"key": key, "error": error}
+        if channel is not None:
+            payload["channel"] = channel
+        self.ledger.append(job_id, EventKind.effect_failed, payload, sim_time)
+        return Outcome(status="failed", key=key, error=error, channel=channel)
+
+    def _finish_adapter_only(self, action: Action, key: str) -> dict | None:
+        """Spec 6.3: a routed write the real service already holds but the world does not
+        (crash after delivery). Recorded here, before any gate re-check could strand it. The
+        external id found is handed to the write, so it cannot look up again and resend. An
+        outage or world error leaves the intent untouched for the next wake;
+        ConnectorAuthError propagates to the caller."""
+        try:
+            found = self._external_lookup(action, key)
+            if found is None:
+                return None
+            self.world.adopt_external(key, found)
+            return self._call_world(action, key)
+        except (ToolUnavailable, UnknownParty, KeyError, ValueError):
+            return None
+
+    def _note_auth(self, job_id: str, key: str, channel: str | None, sim_time: datetime) -> None:
+        """Record a reconcile-time auth failure once per run of failures, so the engine's
+        retry path escalates ``connector_auth:<channel>`` even if the gate now refuses."""
+        last = [e for e in self.ledger.events(job_id)
+                if e.kind is EventKind.effect_failed and e.payload["key"] == key]
+        if last and last[-1].payload.get("error") == "connector_auth":
+            return
+        self._fail(job_id, key, "connector_auth", sim_time, channel=channel)
+
+    def _delivered_externally(self, action: Action, key: str) -> bool:
+        """Does the real service already hold the key? Remembers the found id for the write."""
+        found = self._external_lookup(action, key)
+        if found is not None:
+            self.world.adopt_external(key, found)
+        return found is not None
+
+    def _external_lookup(self, action: Action, key: str) -> dict | None:
+        """Mapped path of ``_world_done`` (spec 6.3): ``{channel, id}`` if the real service
+        already holds the key though the world has no record yet. Lookup only, never delivers.
+        A failing lookup raises (ToolUnavailable / ConnectorAuthError): 'unknown' is never read
+        as 'not delivered', so the caller fails the attempt and retries next wake."""
+        a = action.args
+        try:
+            if action.type in ("send_email", "issue_po"):
+                spec = self.world.external_payload(
+                    "email", party_id=action.target["party_id"], subject=a["subject"],
+                    body=a["body"], thread_id=a.get("thread_id"), about=_about(action),
+                )
+                kind = "email"
+            elif action.type == "post_team_update":
+                spec = self.world.external_payload(
+                    "team", party_id=action.target["party_id"], text=a["text"],
+                    thread_id=a.get("thread_id"), about=_about(action),
+                )
+                kind = "team"
+            elif action.type == "schedule_meeting":
+                spec = self.world.external_payload(
+                    "meeting", title=a["title"], start=_dt(a["start"]), end=_dt(a["end"]),
+                    attendees=list(a["attendees"]), about=_about(action),
+                    agenda=a.get("agenda", ""),
+                )
+                kind = "meeting"
+            else:
+                return None
+            return None if spec is None else self.world.delivered_externally(kind, *spec, key)
+        except KeyError:  # an action missing a field has nothing routed to look up
+            return None
 
     def _call_world(self, action: Action, key: str) -> dict:
         if action.type == "send_email":

@@ -1,5 +1,7 @@
 # Keystone: the complete project overview (basics to advanced)
 
+Start with docs/KEYSTONE-FOR-EVERYONE.md (the complete plain-language guide)
+
 *Written 2026-11-28; refreshed 2026-11-29 at commit `e23e068` on branch `rishit` (Phase 2 Tasks 1–7, 11 and 14–17 done). Counts and the R68–R72 coverage were updated on 2026-12-01 to match the code (1045 tests, 23 scenarios).*
 *For Rishit and Yajat. It explains what Keystone is, how every part works, everything built so far, and every task that remains.*
 
@@ -372,7 +374,7 @@ A cassette key is a hash of the exact prompt. Tasks 4, 7, 14, 15 and 16 changed 
 | Topic | File |
 |---|---|
 | Binding design spec | `docs/keystone-design.md` |
-| Handoff state | `docs/HANDOFF.md` (partly stale: says 262 tests, R1–R34) |
+| Handoff state | `docs/handoff/HANDOFF-2026-11-28-phase-0-1.md` (partly stale: says 262 tests, R1–R34) |
 | Rulings and progress | `docs/handoff/build-ledger.md` |
 | Phase 0+1 plan | `docs/superpowers/plans/2026-11-27-keystone-phase0-1-durable-core.md` |
 | Phase 2 plan | `docs/superpowers/plans/2026-11-28-keystone-phase2-trust.md` |

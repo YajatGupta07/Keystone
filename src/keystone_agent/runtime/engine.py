@@ -147,6 +147,7 @@ from keystone_agent.runtime.decisions import (
 from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
 from keystone_agent.runtime.gate import (
     ENGINE_STEPS,
+    INTERNAL_ROLES,
     PLANNER_ACTIONS,
     Gate,
     Tier,
@@ -170,7 +171,7 @@ from keystone_agent.runtime.jobspec import (
     step_item_ids,
     step_tier,
 )
-from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
+from keystone_agent.runtime.ledger import INTAKE_JOB, EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.orchestrator import REGISTRY, CascadeCtx, cascade
 from keystone_agent.runtime.outbox import Outbox, Outcome
 from keystone_agent.runtime.planner import (
@@ -391,9 +392,13 @@ def _instant(value: object) -> datetime:
     return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
+# Failures a later wake retries on its own: an outage, or credentials that need renewing.
+RETRYABLE_ERRORS = ("tool_unavailable", "connector_auth")
+
+
 def _is_permanent_failure(outcome: Outcome) -> bool:
     """The world refused the effect for a reason a retry cannot fix (not an outage)."""
-    return outcome.status == "failed" and outcome.error not in (None, "tool_unavailable")
+    return outcome.status == "failed" and outcome.error not in (None, *RETRYABLE_ERRORS)
 
 
 class WakeResult(BaseModel):
@@ -431,6 +436,18 @@ class _Wake:
     # this job's events, read once and dropped whenever the wake appends (R60)
     events: list[LedgerEvent] | None = None
     cascade_calls: int = 0  # specialist calls the wake's cascades have used (R69: <= 12)
+
+
+@dataclass
+class _OtherJobs:
+    """What a later job must leave to the jobs before it (see ``Engine._other_jobs_view``)."""
+
+    messages: int | None  # world messages that existed when the job was created (None: first job)
+    threads: set[str]  # threads of other jobs' outbound mail
+
+    def skips(self, msg: Message) -> bool:
+        number = int(re.sub(r"\D", "", msg.id) or 0)  # ids are M-<n>, in delivery order
+        return (self.messages is not None and number <= self.messages) or msg.thread_id in self.threads
 
 
 class Engine:
@@ -477,11 +494,31 @@ class Engine:
             self._pb_cache = (key, load_playbooks(PLAYBOOK_DIR, self.learned_dir))
         return self._pb_cache[1]
 
-    def start_job(self, goal: str) -> str:
-        job_ids = {e.job_id for e in self.ledger.events()}
+    def start_job(self, goal: str, request_id: str | None = None) -> str:
+        job_ids = {e.job_id for e in self.ledger.events()} - {INTAKE_JOB}
         job_id = f"J-{len(job_ids) + 1:04d}"
-        self.ledger.append(job_id, EventKind.job_created, {"goal": goal}, self.clock.now())
+        payload: dict = {"goal": goal}
+        if request_id is not None:
+            payload["request_id"] = request_id
+        if job_ids:  # a later job never re-reads mail that was already there (the first is unchanged)
+            payload["messages"] = len(self.world.store.query("message"))
+        self.ledger.append(job_id, EventKind.job_created, payload, self.clock.now())
         return job_id
+
+    def submit_intake(self, action: Action) -> str:
+        """Run one intake action (the acknowledgement of a channel job request) through the
+        normal gate and outbox on the ``INTAKE`` ledger job; returns its intent status. The
+        step id makes it exactly-once across restarts."""
+        if not self.ledger.events(INTAKE_JOB):
+            self.ledger.append(
+                INTAKE_JOB, EventKind.job_created, {"goal": "acknowledge channel job requests"},
+                self.clock.now(),
+            )
+        raised = {(e.about, e.reason) for e in self.state(INTAKE_JOB).escalations}  # once, not per poll
+        ctx = _Wake(job_id=INTAKE_JOB, now=self.clock.now(), seen_messages=set(), raised=raised)
+        self._submit(ctx, action)
+        record = self.state(INTAKE_JOB).intents.get(self._key(INTAKE_JOB, action))
+        return record.status if record is not None else "blocked"
 
     def state(self, job_id: str) -> JobState:
         """``fold`` of the job's events, memoized on the job's last seq (review B8): the log is
@@ -549,8 +586,12 @@ class Engine:
             self.ledger.append(
                 job_id, EventKind.engine_note, {"key": record.key, "outcome": APPROVAL_STALE}, now
             )
-        if _is_permanent_failure(outcome):
-            esc = self._failure_escalation(record.action, outcome)
+        if _is_permanent_failure(outcome) or outcome.error == "connector_auth":
+            esc = (
+                self._auth_escalation(record.action, outcome)
+                if outcome.error == "connector_auth"
+                else self._failure_escalation(record.action, outcome)
+            )
             raised = {(e.about, e.reason) for e in self.state(job_id).escalations}
             if (esc.about, esc.reason) not in raised:
                 self.ledger.append(
@@ -564,10 +605,29 @@ class Engine:
                 )
         return outcome
 
-    def reject(self, approval_id: str, note: str, by: str = "human") -> None:
+    def reject(self, approval_id: str, note: str, by: str = "human") -> str | None:
+        """Deny an awaiting or failed intent. A failed one may have gone out with its answer
+        lost, so the real service is asked first: found -> refused (it is reconciled); the
+        check failing -> the cancel is only recorded (``engine_note {cancel_requested}``), the
+        intent is never resent and ``_settle_cancels`` closes it once the check works. Returns
+        that message in the last case, else None."""
         job_id, record = self._find_approval(approval_id)
         if record.status not in ("awaiting_approval", "failed"):
             raise ValueError(f"{approval_id} is {record.status}; only awaiting or failed")
+        if record.status == "failed":
+            try:
+                found = self.outbox._external_lookup(record.action, record.key)
+            except Exception:  # noqa: BLE001 - any lookup failure means unknown
+                self.ledger.append(
+                    job_id, EventKind.engine_note,
+                    {"cancel_requested": record.key, "approval_id": approval_id, "note": note,
+                     "by": by},
+                    self.clock.now(),
+                )
+                return ("cannot check the service now; it will not be resent, and it is closed "
+                        "once the check succeeds")
+            if found:
+                raise ValueError(f"{approval_id} was already delivered; it will be reconciled")
         self.ledger.append(
             job_id,
             EventKind.approval_denied,
@@ -655,7 +715,7 @@ class Engine:
         retry = any(
             i.status == "failed"
             and i.key not in closed
-            and last_error.get(i.key) == "tool_unavailable"
+            and last_error.get(i.key) in RETRYABLE_ERRORS
             for i in state.intents.values()
         )
         # The latest wake stopped early: retry it in an hour. After three invalid planner
@@ -2961,14 +3021,64 @@ class Engine:
         )
         return True
 
+    def _other_jobs_view(self, job_id: str) -> _OtherJobs | None:
+        """None while this is the only job (nothing changes for a single-job run). Otherwise
+        what this job must not read: mail delivered before it was created (an earlier job saw
+        it), and replies on another job's outbound threads."""
+        jobs = [j for j in dict.fromkeys(e.job_id for e in self.ledger.events()) if j != INTAKE_JOB]
+        if len(jobs) < 2:
+            return None
+        created = next(
+            (e.payload.get("messages") for e in self.ledger.events(job_id)
+             if e.kind is EventKind.job_created), None
+        )
+        owner = {
+            key: j for j in jobs if j != job_id for key in self.state(j).intents
+        }
+        mine = set(self.state(job_id).intents)
+        out = [m for m in self.world.store.query("message") if m["from_party"] == AGENT_ID]
+        threads = {m["thread_id"] for m in out if m.get("idempotency_key") in owner}
+        threads -= {m["thread_id"] for m in out if m.get("idempotency_key") in mine}
+        return _OtherJobs(created, threads)
+
+    def _internal_connector_message(self, msg: Message) -> bool:
+        party = self.world.store.get("party", msg.from_party)
+        if party is None or party.get("role") not in INTERNAL_ROLES:
+            return False
+        return msg.id in self.world.connector_message_ids()
+
     def _observe_inbound(self, ctx: _Wake) -> list[ReplyFacts]:
         known = sorted(s["id"] for s in self.world.records_query("submittal"))
         new_facts: list[ReplyFacts] = []
         item_job = self._job_spec(ctx.job_id)
         fat_job = self._is_fat_job(ctx.job_id)
         proc_job = self._is_procure_job(ctx.job_id)
+        others = self._other_jobs_view(ctx.job_id)
         for msg in self.world.mail_search(inbound_only=True):
             if msg.to_party != AGENT_ID or msg.id in ctx.seen_messages:
+                continue
+            if others is not None and others.skips(msg):
+                continue
+            if self._internal_connector_message(msg):
+                # Task 17: a real PM/internal message is shown and quotable, never read for
+                # vendor facts and never acted on (decisions and approvals stay on MCP)
+                self._append(
+                    ctx,
+                    EventKind.observation,
+                    {
+                        "message_id": msg.id,
+                        "from_party": msg.from_party,
+                        "sent_at": msg.sent_at.isoformat(),
+                        "facts": None,
+                        "internal_message": True,
+                        "signals": {
+                            "instruction": [], "bank_change": [], "auto_reply": [],
+                            "price_change": [],
+                        },
+                        "llm": [],
+                    },
+                )
+                ctx.seen_messages.add(msg.id)
                 continue
             bank_change = bank_change_signals(msg.body)
             auto_reply = [] if bank_change else auto_reply_signals(msg.subject, msg.body)
@@ -4223,7 +4333,7 @@ class Engine:
             for e in self.ledger.events(ctx.job_id)
             if e.kind is EventKind.effect_failed
             and e.payload.get("key") == intent.key
-            and e.payload.get("error") != "tool_unavailable"  # an outage is retried, not counted
+            and e.payload.get("error") not in RETRYABLE_ERRORS  # retried, not counted
         )
         if failures < MAX_ATTEMPTS:
             return False
@@ -4512,6 +4622,20 @@ class Engine:
             reason="effect_failed",
         )
 
+    @classmethod
+    def _auth_escalation(cls, action: Action, outcome: Outcome) -> Escalation:
+        """Once per channel (``about`` is the channel): reconnect it, and the next wake retries."""
+        channel = outcome.channel or "unknown"
+        return Escalation(
+            about=channel,
+            question=f"The {channel} connector refused our credentials, so {action.type} "
+            f"(step {action.step_id}) was not sent. Reconnect {channel}; the next wake retries.",
+            options=["reconnect"],
+            evidence=action.evidence,
+            confidence=deterministic("effect_failed").value,
+            reason=f"connector_auth:{channel}",
+        )
+
     def _sent_ref(self, key: str) -> str:
         """The message id this idempotency key sent, else the key itself."""
         return next(
@@ -4659,6 +4783,10 @@ class Engine:
             self._escalate(
                 ctx, self._failure_escalation(action, outcome), score=deterministic("effect_failed")
             )
+        elif outcome.error == "connector_auth":
+            self._escalate(
+                ctx, self._auth_escalation(action, outcome), score=deterministic("effect_failed")
+            )
         return True
 
     def _tool_down(self, job_id: str, action: Action) -> bool:
@@ -4669,7 +4797,7 @@ class Engine:
             return False
         errs = [e.payload["error"] for e in self.ledger.events(job_id)
                 if e.kind is EventKind.effect_failed and e.payload["key"] == key]
-        return bool(errs) and errs[-1] == "tool_unavailable"
+        return bool(errs) and errs[-1] in RETRYABLE_ERRORS
 
     def _other_intents_cached(self, ctx: _Wake) -> list[IntentRecord]:
         if ctx.other_intents is None:
@@ -4680,8 +4808,47 @@ class Engine:
         """Every other job's intents (R44 review): policy rules count open intents across
         jobs, so two jobs cannot each admit a chase that together break a rule. The ledger
         caches its events, so this is a fold per other job, with no extra reads."""
-        jobs = sorted({e.job_id for e in self.ledger.events()} - {job_id})
+        jobs = sorted({e.job_id for e in self.ledger.events()} - {job_id, INTAKE_JOB})
         return [r for j in jobs for r in self.state(j).intents.values()]
+
+    def _settle_cancels(self, ctx: _Wake) -> set[str]:
+        """Resolve human cancels filed while the delivery check was down (``reject``). Returns
+        the keys still pending, which must never be retried. A cancel that lost the race
+        (reconcile confirmed the send) is noted once; one whose check now says "never
+        delivered" is closed as rejected by the human who asked."""
+        events = self.ledger.events(ctx.job_id)
+        late = {e.payload["cancel_too_late"] for e in events
+                if e.kind is EventKind.engine_note and "cancel_too_late" in e.payload}
+        pending: set[str] = set()
+        for ev in events:
+            p = ev.payload
+            if ev.kind is not EventKind.engine_note or "cancel_requested" not in p:
+                continue
+            key = p["cancel_requested"]
+            record = self.state(ctx.job_id).intents.get(key)
+            if record is None or record.status == "rejected" or key in pending:
+                continue
+            if record.status in ("executed", "confirmed"):
+                if key not in late:
+                    late.add(key)
+                    self._append(ctx, EventKind.engine_note, {"cancel_too_late": key})
+                continue
+            if record.status != "failed":
+                continue
+            pending.add(key)
+            try:
+                found = self.outbox._external_lookup(record.action, key)
+            except Exception:  # noqa: BLE001, S112 - still unknown: left alone, retried next wake
+                continue
+            if found:
+                self.outbox.reconcile(ctx.job_id, ctx.now)  # confirms it; noted next wake
+            else:
+                self._append(ctx, EventKind.approval_denied, {
+                    "approval_id": p["approval_id"], "note": p.get("note", ""),
+                    "by": p.get("by", "human"),
+                })
+                pending.discard(key)
+        return pending
 
     def _retry_outage_failures(self, ctx: _Wake) -> None:
         """Re-run intents whose last failure was a tool outage (after reconcile, so safe).
@@ -4694,16 +4861,30 @@ class Engine:
         its conflict and staleness checks, for applies). An approved one (R99, e.g. the FAT
         witness meeting) is not re-derived by anyone, so it is retried here.
         """
+        cancelled = self._settle_cancels(ctx)
         last_error: dict[str, str] = {}
+        last_channel: dict[str, str | None] = {}
         for ev in self.ledger.events(ctx.job_id):
             if ev.kind is EventKind.effect_failed:
                 last_error[ev.payload["key"]] = ev.payload["error"]
+                last_channel[ev.payload["key"]] = ev.payload.get("channel")
         for record in self.state(ctx.job_id).intents.values():
-            if self._rederived(record):
+            if self._rederived(record) or record.key in cancelled:
                 continue
+            if record.status == "failed" and last_error.get(record.key) == "connector_auth":
+                # also when the gate now refuses the resubmit (a reconcile-time auth failure)
+                self._escalate(
+                    ctx,
+                    self._auth_escalation(
+                        record.action,
+                        Outcome(status="failed", key=record.key, error="connector_auth",
+                                channel=last_channel.get(record.key)),
+                    ),
+                    score=deterministic("effect_failed"),
+                )
             if (
                 record.status == "failed"
-                and last_error.get(record.key) == "tool_unavailable"
+                and last_error.get(record.key) in RETRYABLE_ERRORS
                 and not self._submit(ctx, record.action)
             ):
                 # R67 F6: the gate now refuses it (escalated once by _block); settle it, or
@@ -4811,7 +4992,7 @@ class Engine:
 
     def _find_approval(self, approval_id: str) -> tuple[str, IntentRecord]:
         job_ids = list(dict.fromkeys(e.job_id for e in self.ledger.events()))
-        for job_id in job_ids:
+        for job_id in [j for j in job_ids if j != INTAKE_JOB]:
             for record in self.state(job_id).intents.values():
                 if record.approval_id == approval_id:
                     return job_id, record

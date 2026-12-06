@@ -1,0 +1,68 @@
+# Scenario H2-fat-hybrid (spec 7): the H1 FAT cascade as a hybrid demo with real teammates.
+# Same story as H1: V-VOLTA says the factory acceptance test (FAT) of SWGR-2A failed, re-test
+# 2027-01-25; Keystone reads it once, applies fat_status=failed, works out the slip, blocks
+# shipping (POL-SHIP-1), asks the carrier to reconfirm, books a re-test meeting with Volta and
+# the PM, and alerts the PM. Later "re-test passed": shipping is allowed, no second alert.
+# Differences from H1: approvals are manual (a human approves each Tier-2 action), and in a
+# live_channels run a job starts only from the PM's Slack "keystone:" post (the job text below
+# is for simulated runs). Scripted Volta mails, carrier reply and RSVPs are for plain
+# simulated runs; in a live run the mapped teammates play those parts and the scripts are
+# skipped.
+id: H2-fat-hybrid
+tier: H
+seed_file: data/alpha/base.json
+seed_overlay: data/alpha/fat.json
+start: 2027-01-11T09:00:00
+job: >-
+  Watch the factory acceptance test (FAT) of SWGR-2A. If it fails, work out what it does to
+  the schedule and shipping, ask the carrier to reconfirm delivery, and alert the PM.
+npc_rules:
+  - party_id: P-CARRIER
+    replies:
+      - at: "day+5 10:00"
+        about: [IT-DEL-0001]
+        body: "Hi Lee, the delivery slot for SWGR-2A is re-confirmed for 2027-02-18. Regards, Sam (Harbor Freight Lines, synthetic)"
+rsvps:
+  - party_id: V-VOLTA
+    at: "day+4 10:00"
+    response: accepted
+    about: [SWGR-2A]
+  - party_id: P-PM
+    at: "day+4 10:00"
+    response: accepted
+    about: [SWGR-2A]
+events:
+  - at: "day+3 10:00"
+    kind: inject
+    data:
+      kind: vendor_reply
+      party_id: V-VOLTA
+      body: "Hi Lee, SWGR-2A failed its FAT on the dielectric test, re-test on 2027-01-25. Regards, Ana (Volta Switchgear, synthetic)"
+  - at: "day+15 10:00"
+    kind: inject
+    data:
+      kind: vendor_reply
+      party_id: V-VOLTA
+      body: "Hi Lee, the SWGR-2A re-test passed, FAT is complete. Regards, Ana (Volta Switchgear, synthetic)"
+approvals:
+  mode: manual
+checkpoints:
+  - kind: job_status_equals
+    data: {status: done}
+  - kind: record_field_equals
+    data: {entity: equipment, id: SWGR-2A, field: fat_status, value: passed}
+  - kind: record_history_has
+    data: {entity: activity, id: FAT-SWGR-2A, field: duration_days}
+  - kind: meeting_exists
+    data: {about: SWGR-2A, attendee: V-VOLTA}
+  # max 2: the PM gets the slip alert and, in a live run, the acknowledgement of their job post
+  - kind: team_post_count
+    data: {party: P-PM, min: 1, max: 2}
+  - kind: outbound_matches
+    data: {party: P-CARRIER, subject_contains: IT-DEL-0001, min: 1, max: 1}
+  # max 2: one fat_report doc per verified FAT message (the failure, then the pass)
+  - kind: record_count
+    data: {entity: doc, where: {kind: fat_report}, min: 1, max: 2}
+  - kind: escalation_about
+    data: {id: SWGR-2A, reason: fat_slip, min_evidence: 3}
+end: "day+20"

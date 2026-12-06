@@ -11,7 +11,8 @@ is code, and its ``verifier`` checks its own output before the output counts.
 Limits (breach: the engine escalates ``cascade_limit``): depth <= 6 rounds, <= 12 calls per
 wake, and a field set twice in one cascade stops it (no ping-pong between two entries).
 
-The FAT chain (O2): ``fat_apply`` -> ``slip_impact`` + ``ship_release_check`` ->
+The FAT chain (O2): ``fat_apply`` -> ``fat_file_report`` + ``slip_impact`` +
+``ship_release_check`` ->
 ``delivery_reconfirm`` + ``pm_alert``; ``schedule_apply`` writes the slip, ``retest_meeting``
 books the witness, ``pm_alert`` also posts to the PM's team channel. The entries act through
 the engine (``ctx.engine``, ``ctx.wake``): every write is an engine apply through the gate,
@@ -218,6 +219,35 @@ def _fat_apply_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
     rec = ctx.engine.world.store.get("equipment", ctx.values["fat_report"]["equipment_id"]) or {}
     bad = [k for k, v in out.items() if str(rec.get(k)) != str(v)]
     return (not bad, "ok" if not bad else f"world does not hold {', '.join(bad)}")
+
+
+def _fat_file_report(ctx: CascadeCtx) -> dict[str, Any]:
+    """File the verified FAT message as a ``fat_report`` doc (spec 7): Tier 1, one doc per FAT
+    message (the key derives from the message id), text = the message body verbatim."""
+    r = ctx.values["fat_report"]
+    action = Action(
+        type="file_document",
+        step_id=f"docs-fat-{r['message_id']}",
+        target={"message_id": r["message_id"]},
+        args={"kind": "fat_report", "about": [r["equipment_id"]]},
+        evidence=[EvidenceRef(kind="message", id=r["message_id"], quote=r["quote"])],
+        confidence=1.0,
+        rationale="a verified factory-test report is filed verbatim",
+    )
+    ctx.engine._submit(ctx.wake, action)
+    if ctx.engine._tool_down(ctx.wake.job_id, action):
+        raise ToolUnavailable  # the cascade is not done: it resumes later
+    doc = next(iter(ctx.engine.world.store.query(
+        "doc", source_message=r["message_id"], kind="fat_report")), None)
+    ctx.detail = f"{doc['id']} files {r['message_id']}" if doc else "not filed"
+    return {"fat_doc": doc["id"] if doc else ""}
+
+
+def _fat_file_report_ok(ctx: CascadeCtx, out: dict) -> tuple[bool, str]:
+    doc = ctx.engine.world.store.get("doc", out["fat_doc"]) if out["fat_doc"] else None
+    msg = ctx.engine.world.store.get("message", ctx.values["fat_report"]["message_id"])
+    ok = doc is not None and msg is not None and doc["text"] == msg["body"]
+    return ok, "ok" if ok else "no fat_report doc holds the message"
 
 
 def _baseline_acts(ctx: CascadeCtx) -> list:
@@ -467,6 +497,7 @@ class _FatApplyOut(BaseModel):
 
 
 _FatDateIn = _model("FatDateIn", fat_date=str)
+_FileOut = _model("FileOut", fat_doc=str)
 _SlipOut = _model("SlipOut", slip_days=int)
 _FatStatusIn = _model("FatStatusIn", fat_status=str)
 _ShipOut = _model("ShipOut", ship_release=Literal["allow", "block"])
@@ -483,6 +514,10 @@ REGISTRY: list[Entry] = [
            {"fat_report"}, {"fat_status", "fat_date"}, _fat_apply, _fat_apply_ok,
            "Apply a verified factory-test result to the equipment record.",
            _FatReportIn, _FatApplyOut, 1),
+    _entry("fat_file_report", "a verified FAT message is filed as a fat_report document",
+           {"fat_status"}, {"fat_doc"}, _fat_file_report, _fat_file_report_ok,
+           "File the verified factory-test message as a report document (verbatim text).",
+           _FatStatusIn, _FileOut, 1),
     _entry("slip_impact", "a new FAT date slips the FAT activity; CPM gives the finish delay",
            {"fat_date"}, {"slip_days"}, _slip_impact, _slip_impact_ok,
            "Compute the project finish delay from a moved factory-test date (CPM).",

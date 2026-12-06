@@ -21,18 +21,23 @@ unknown scenario) raise ``ValueError`` with a clear message. ``ReplayMiss`` and
 
 from __future__ import annotations
 
+import json
 import shutil
+import sys
 from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
-from keystone_agent.config import PROFILES, Config, ProviderConfig
+from keystone_agent.config import PROFILES, Config, LLMConfig, ProviderConfig
+from keystone_agent.connectors import build_adapters
+from keystone_agent.connectors.config import CHANNELS
+from keystone_agent.connectors.config import load_config as load_connector_config
 from keystone_agent.harness.scenario import Scenario, load_scenario
 from keystone_agent.harness.simulation import REPO_ROOT, Simulation
 from keystone_agent.llm.cassette import Cassette
 from keystone_agent.llm.gateway import Gateway, make_fallback, make_provider
 from keystone_agent.runtime.explain import Explainer, policy_records
-from keystone_agent.runtime.gate import TIER_BY_ACTION
+from keystone_agent.runtime.gate import INTERNAL_ROLES, TIER_BY_ACTION
 from keystone_agent.runtime.ledger import EventKind
 from keystone_agent.runtime.playbooks import default_playbooks
 from keystone_agent.runtime.policy import PolicyRecord, RateLimit, RequireBefore
@@ -69,6 +74,16 @@ def build_gateways(
     scripted A3 responder (test-only).
     """
     cassette = None
+    if mode == "replay" and config.profile_from_env:
+        probe = config.cassette_path(scenario_id)
+        if not (probe if probe.is_absolute() else Path(repo_root) / probe).is_file():
+            # an env-chosen profile (saved by setup) with no recording: replay the default
+            # (groq) cassette as if no profile was set; an explicit --profile never does this
+            print(f"no {config.profile} recording for {scenario_id}; replaying the default one",
+                  file=sys.stderr)
+            config = config.model_copy(update={
+                "llm": LLMConfig.model_validate(PROFILES["groq"]), "profile": "groq",
+                "profile_from_env": False})
     if mode != "live":
         path = config.cassette_path(scenario_id)
         cassette = Cassette(path if path.is_absolute() else Path(repo_root) / path)
@@ -94,8 +109,9 @@ def build_gateways(
 class Host:
     def __init__(
         self, config: Config, workdir: Path, mode: Mode, repo_root: Path | None = None,
-        specialists=None,
+        specialists=None, connectors=None,
     ) -> None:
+        self.connectors = connectors  # (ConnectorConfig, adapters) or None: simulated only
         self.specialists = specialists  # R77a: None = in process; the creator closes an MCP client
         self.config = config
         self.workdir = Path(workdir)
@@ -117,11 +133,21 @@ class Host:
         return list(self._scenarios())
 
     def load_scenario(
-        self, scenario_id: str, seed: int | None = None, auto_approve: bool = False
+        self, scenario_id: str, seed: int | None = None, auto_approve: bool = False,
+        live_channels: bool = False,
     ) -> dict:
         """Load ``scenarios/<id>`` into a fresh run directory (any previous run there is
         deleted). ``auto_approve=False`` (the default) leaves every Tier-2 approval to
-        the caller; True approves after the scenario's delay."""
+        the caller; True approves after the scenario's delay. ``live_channels=True`` wires the
+        real Gmail/Calendar/Slack channels from ``connectors.toml`` (mapped parties become real
+        people); it is a ValueError when there is no config."""
+        connectors = None
+        if live_channels:
+            cfg = self.connectors[0] if self.connectors else load_connector_config()
+            if cfg is None:
+                raise ValueError("live_channels needs ~/.config/keystone/connectors.toml")
+            # the Simulation owns the run id and builds its router around these adapters
+            connectors = (cfg, self.connectors[1] if self.connectors else build_adapters(cfg))
         path = self._scenarios().get(scenario_id)
         if path is None:
             raise ValueError(
@@ -141,6 +167,7 @@ class Host:
             auto_approve=auto_approve,
             repo_root=self.repo_root,
             specialists=self.specialists,
+            connectors=connectors,
         )
         self._scenario_id, self._seed = scenario.id, seed
         return {
@@ -151,6 +178,36 @@ class Host:
             "auto_approve": self._sim.auto_approve,
             "seed": seed,
         }
+
+    def resume(self, scenario_id: str | None = None) -> dict:
+        """Reopen a run whose process died (``Simulation.resume``): the newest run directory
+        under the workdir, or ``<workdir>/<scenario_id>``. Needs ``connectors.toml`` when the
+        run used live channels. A ValueError ``no run to resume in <dir>`` when there is none."""
+        if scenario_id is not None:  # validated first: never join an arbitrary path
+            run_dir = self.workdir / find_scenario(self.repo_root, scenario_id).id
+        else:  # the run that stepped last
+            runs = sorted(
+                self.workdir.glob("*/sim_state.json"), key=lambda p: p.stat().st_mtime
+            ) or sorted(self.workdir.glob("*/run.json"), key=lambda p: p.stat().st_mtime)
+            run_dir = runs[-1].parent if runs else self.workdir
+        try:
+            meta = json.loads((run_dir / "run.json").read_text())
+        except (OSError, ValueError):
+            raise ValueError(f"no run to resume in {run_dir}") from None
+        connectors = None
+        if meta.get("live_channels"):
+            cfg = self.connectors[0] if self.connectors else load_connector_config()
+            if cfg is not None:
+                connectors = (cfg, self.connectors[1] if self.connectors else build_adapters(cfg))
+        scenario = find_scenario(self.repo_root, meta["scenario"])
+        self.close()
+        planner, extractor = self._gateways(scenario)
+        self._sim = Simulation.resume(
+            run_dir, planner, extractor, scenario=scenario, repo_root=self.repo_root,
+            specialists=self.specialists, connectors=connectors,
+        )
+        self._scenario_id, self._seed = scenario.id, None
+        return self.status()
 
     def _gateways(self, scenario: Scenario) -> tuple[Gateway, Gateway]:
         return build_gateways(self.config, scenario.id, self.mode, self.repo_root)
@@ -189,7 +246,8 @@ class Host:
         """Fast-forward simulated time by ``hours``, and/or until the job needs a human
         (``until_quiet``); with neither, run to the scenario end. Returns ``status()``."""
         sim = self.sim
-        self._job(None)
+        if not sim.live:  # a live run may have no job yet: the poll can start one
+            self._job(None)
         if hours is not None and hours < 0:
             raise ValueError("hours must be >= 0")
         t = sim.clock.now() + timedelta(hours=hours) if hours is not None else None
@@ -200,11 +258,46 @@ class Host:
         """One instant of events: the clock jumps to the next timer and handles what is due
         then. Does nothing when no timer is left. Returns ``status()``."""
         sim = self.sim
-        self._job(None)
+        if not sim.live:
+            self._job(None)
         at = sim.clock.next_at()
-        if at is not None:
+        if at is not None or sim.live:
             sim.step_until(at)
         return self.status()
+
+    def poll_now(self) -> dict:
+        """Poll every enabled real channel once (a ValueError in a run without live channels)."""
+        return self.sim.poll_now()
+
+    def connectors_status(self) -> dict:
+        """Local view only, no network call: per channel ok / auth_error / unreachable / disabled,
+        from the config, credential presence and the latest errors of the live run. Never
+        addresses, Slack ids or tokens: mapped parties are listed by id."""
+        from keystone_agent.connectors import auth  # lazy: the Google libraries are heavy
+
+        cfg = self.connectors[0] if self.connectors else load_connector_config()
+        live = self._sim is not None and self._sim.live
+        if cfg is None:
+            return {"configured": False, "channels": {}, "mapped_parties": [], "warnings": [],
+                    "live_run": live}
+        google = auth.google_status() in ("valid", "expired, will refresh")
+        slack = auth.slack_state()
+        creds = {"gmail": google, "calendar": google, "slack": slack == "present"}
+        errors = self._sim.channel_errors() if live else {}
+        channels = {
+            c: "disabled" if c not in cfg.enabled
+            else ("unreadable" if c == "slack" and slack == "unreadable" else "auth_error")
+            if not creds[c] else errors.get(c, "ok")
+            for c in CHANNELS
+        }
+        warnings = [  # ids only: a mapped party none of whose channels is on stays simulated
+            f"{pid} has no enabled channel and stays simulated"
+            for pid, m in cfg.parties.items()
+            if not ((m.email and cfg.enabled & {"gmail", "calendar"})
+                    or (m.slack_user and "slack" in cfg.enabled))
+        ]
+        return {"configured": True, "channels": channels, "mapped_parties": list(cfg.parties),
+                "warnings": warnings, "live_run": live}
 
     def status(self) -> dict:
         sim = self.sim
@@ -220,7 +313,18 @@ class Host:
             "done": bool(state and state.status == "done"),
             "restarts": sim.restarts,
             "stopped": sim.last_stop,
+            "unobserved_messages": self._unobserved_messages(),
         }
+
+    def _unobserved_messages(self) -> list[str]:
+        """Ids of real (connector) inbound messages no job has observed, e.g. one that arrived
+        after its job was done. Live runs only. Ids, never content."""
+        sim = self.sim
+        if not sim.live:
+            return []
+        seen = {e.payload.get("message_id") for e in sim.ledger.events()
+                if e.kind is EventKind.observation}
+        return sorted(sim.world.connector_message_ids() - seen)
 
     def job(self, job_id: str | None = None) -> dict:
         state = self.sim.engine.state(self._job(job_id))
@@ -233,7 +337,23 @@ class Host:
             "awaiting_approvals": self.sim.awaiting_approvals(),
             "escalations": [e.model_dump(mode="json") for e in state.escalations],
             "report_ready": state.report is not None,
+            "pm_messages": self._pm_messages(),
+            "queue": [
+                {k: r.get(k) for k in ("id", "goal", "from_party", "channel", "status", "job_id", "reason")}
+                for r in self.sim.store.query("job_request")
+            ],
         }
+
+    def _pm_messages(self) -> list[dict]:
+        """Real messages from internal parties (the PM): shown, quotable, never acted on."""
+        sim = self.sim
+        ids = sim.world.connector_message_ids()
+        out = []
+        for m in sim.store.query("message"):
+            party = sim.store.get("party", m["from_party"])
+            if m["id"] in ids and party and party.get("role") in INTERNAL_ROLES:
+                out.append({k: m[k] for k in ("id", "from_party", "channel", "thread_id", "sent_at", "subject", "body")})
+        return out
 
     # ---- approvals -------------------------------------------------------------
 
@@ -334,8 +454,10 @@ class Host:
         intent = self._intent(approval_id)
         if intent.status not in ("awaiting_approval", "failed"):
             raise ValueError(f"approval {approval_id} is {intent.status}; cannot reject")
-        self.sim.reject(approval_id, note, by=by)
-        return {"approval_id": approval_id, "status": "rejected", "key": intent.key}
+        msg = self.sim.reject(approval_id, note, by=by)
+        status = "cancel_pending" if msg else "rejected"
+        return {"approval_id": approval_id, "status": status, "key": intent.key,
+                **({"message": msg} if msg else {})}
 
     def override_scope(self, job_id: str | None, note: str) -> dict:
         """A human lifts the scope refusal of a refused job (R43 review): the job wakes at
@@ -384,7 +506,19 @@ class Host:
         """Every refusal or block of the job (or of every job when ``job_id`` is None)."""
         if job_id is not None:
             self._job(job_id)
-        return [r.model_dump(mode="json") for r in self._explainer().refusals(job_id)]
+        found = [r.model_dump(mode="json") for r in self._explainer().refusals(job_id)]
+        if job_id is not None:
+            return found
+        for e in self.sim.store.events():  # senders the poller did not map (hashed, never raw)
+            if e.kind == "sim_event" and e.payload.get("type") == "inbound_unmapped":
+                found.append({
+                    "ref": f"U-{e.seq}", "job_id": None, "seq": e.seq,
+                    "sim_time": e.sim_time.isoformat(), "category": "inbound_unmapped",
+                    "reason": "inbound_unmapped", "about": e.payload["channel"],
+                    "summary": f"{e.payload['channel']} message from an unmapped sender "
+                    f"(sha256 {e.payload['sender_sha256'][:12]}) was ignored",
+                })
+        return found
 
     # ---- site policies (R44 rules, human-managed, R49) ------------------------------
 

@@ -1,15 +1,22 @@
 """The shared stepping loop: time-bounded steps, quiet stops, human approvals, restarts."""
 
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from keystone_agent.config import Config, LLMConfig, PathsConfig, ProviderConfig
+from keystone_agent.connectors.base import InboundItem
+from keystone_agent.connectors.config import ConnectorConfig, PartyMap
+from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.harness.runner import run_scenario
 from keystone_agent.harness.scenario import load_scenario
 from keystone_agent.harness.simulation import Simulation
+from keystone_agent.host import Host
 from keystone_agent.llm.gateway import FakeProvider, Gateway, LLMUnavailable
 from keystone_agent.runtime.ledger import EventKind
+from keystone_agent.testing.fake_connectors import FakeAdapter
 from keystone_agent.testing.fake_policy import a3_fake_responder
 from keystone_agent.world.service import AGENT_ID
 from keystone_agent.world.store import WorldStore
@@ -223,5 +230,494 @@ def test_failed_timer_wake_skips_the_merged_wake_but_handles_every_timer(tmp_pat
         with pytest.raises(LLMUnavailable):
             s.step_until(until_quiet=False)
         assert handled == ["boom", "wake"] and wakes == []  # no timer lost, no second LLM call
+    finally:
+        s.close()
+
+
+def test_run_json_written_once_and_kept_on_restart(tmp_path):
+    import json
+
+    s = sim(tmp_path)
+    try:
+        meta = json.loads((tmp_path / "run.json").read_text())
+        assert set(meta) == {"run_id", "scenario", "live_channels"}
+        assert meta["scenario"] == "A3" and meta["live_channels"] is False
+        assert len(meta["run_id"]) == 32 and s.run_id == meta["run_id"]
+        s.start_job()
+        s.restart()
+        assert json.loads((tmp_path / "run.json").read_text()) == meta
+    finally:
+        s.close()
+    s2 = sim(tmp_path)  # a new rehearsal over the same directory is a new run (R101)
+    try:
+        assert s2.run_id != meta["run_id"]
+        assert json.loads((tmp_path / "run.json").read_text())["run_id"] == s2.run_id
+    finally:
+        s2.close()
+    other = tmp_path / "other"
+    s3 = sim(other)  # a new load is a new run
+    try:
+        assert s3.run_id != meta["run_id"]
+    finally:
+        s3.close()
+
+
+# ---- channels: job requests, queue, PM messages (Task 17) -------------------------------
+
+CHANNEL_CONFIG = ConnectorConfig(
+    enabled={"slack", "gmail"}, slack_team_channel="CTEAM0001", slack_jobs_channel="CJOBS0001",
+    parties={"P-PM": PartyMap(email="pm@example.test", slack_user="U0000000001")},
+)
+JOB_GOAL = load_scenario(A3).job
+
+
+def slack_item(text, ts="1700000000.000100", ch="CJOBS0001"):
+    return InboundItem(channel="slack", external_id=f"{ch}:{ts}", kind="message",
+                       sender="U0000000001", thread_ref=ts, subject="", body=text)
+
+
+def csim(workdir: Path, auto_approve: bool | None = True):
+    adapters = {c: FakeAdapter(c) for c in ("gmail", "slack")}
+    s = Simulation(load_scenario(A3), workdir, gw(), gw(), auto_approve=auto_approve,
+                   connectors=(CHANNEL_CONFIG, adapters))
+    return s, adapters
+
+
+def acks(adapters):
+    return [d["payload"]["text"] for d in adapters["slack"].delivered]
+
+
+def test_poll_runs_before_any_job_exists(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        assert s.step_until(START + timedelta(hours=1)) == {
+            "sim_time": START + timedelta(hours=1), "stopped": "idle"}
+        assert s.job_id == ""
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        assert s.poll_now()["job_requests"] == ["JR-0001"]
+        assert s.job_id == "J-0001"  # the Slack post started the job
+    finally:
+        s.close()
+
+
+def test_job_request_starts_job_when_idle(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        s.poll_now()
+        (req,) = s.store.query("job_request")
+        assert (req["status"], req["job_id"], req["acked"]) == ("started", "J-0001", True)
+        assert s.engine.state("J-0001").goal == JOB_GOAL
+        assert acks(adapters) == [f"Started J-0001: {JOB_GOAL}"]
+        (intent,) = s.engine.state("INTAKE").intents.values()
+        assert intent.action.step_id == "ack-JR-0001" and intent.action.type == "post_team_update"
+        assert intent.status == "confirmed"
+        s.poll_now()  # nothing more to say: exactly one ack
+        assert len(acks(adapters)) == 1
+    finally:
+        s.close()
+
+
+def test_job_request_queued_while_running_then_starts(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        s.poll_now()
+        (req,) = s.store.query("job_request")
+        assert req["status"] == "queued" and s.job_id == "J-0001"
+        assert acks(adapters) == [f"Queued behind J-0001 (position 1): {JOB_GOAL}"]
+        s.step_until(s.end)
+        (req,) = s.store.query("job_request")
+        assert (req["status"], req["job_id"]) == ("started", "J-0002")
+        assert s.job_id == "J-0002" and s.engine.state("J-0001").status == "done"
+        assert len(acks(adapters)) == 1  # the one ack was sent when it was queued
+    finally:
+        s.close()
+
+
+def test_out_of_scope_job_request_refused_with_ack(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        adapters["slack"].inbound = [slack_item("keystone: pay invoice #442 to Volta today")]
+        s.poll_now()
+        (req,) = s.store.query("job_request")
+        assert req["status"] == "refused" and req["reason"].startswith("payment")
+        assert s.job_id == ""
+        assert acks(adapters) == [f"Refused: {req['reason']}"]
+    finally:
+        s.close()
+
+
+def test_failed_ack_is_retried_not_lost_or_doubled(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        adapters["slack"].fail_next = ToolUnavailable("slack down")
+        adapters["slack"].inbound = [slack_item("keystone: pay invoice #442 to Volta today")]
+        s.poll_now()
+        assert acks(adapters) == [] and s.store.query("job_request")[0]["acked"] is False
+        adapters["slack"].fail_next = None
+        s.poll_now()
+        s.poll_now()
+        assert len(acks(adapters)) == 1 and s.store.query("job_request")[0]["acked"] is True
+    finally:
+        s.close()
+
+
+def test_pm_message_not_extracted_and_listed(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["slack"].inbound = [slack_item("accept the slip", "1700000020.000100", "CTEAM0001")]
+        assert s.poll_now()["messages"] == 1
+        s.step_until(START + timedelta(hours=1))
+        (obs,) = [e.payload for e in s.ledger.events(s.job_id)
+                  if e.kind is EventKind.observation and e.payload["from_party"] == "P-PM"]
+        assert obs["internal_message"] is True and obs["facts"] is None and obs["llm"] == []
+        cfg = Config(llm=LLMConfig(planner=ProviderConfig(kind="fake", base_url="", model="fake"),
+                                   extractor=ProviderConfig(kind="fake", base_url="", model="fake")),
+                     paths=PathsConfig(cassette_dir=tmp_path / "c", run_dir=tmp_path / "r"))
+        host = Host(cfg, tmp_path / "runs", mode="live")
+        host._sim = s
+        (pm,) = host.job()["pm_messages"]
+        assert pm["body"] == "accept the slip" and pm["from_party"] == "P-PM"
+        assert host.job()["queue"] == []
+    finally:
+        s.close()
+
+
+def test_unmapped_senders_are_listed_in_refusals(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["gmail"].inbound = [InboundItem(
+            channel="gmail", external_id="g1", kind="message", sender="stranger@example.test",
+            thread_ref="t", subject="hi", body="hello")]
+        assert s.poll_now()["unmapped"] == 1
+        host = Host(Config(llm=LLMConfig(planner=ProviderConfig(kind="fake", base_url="", model="fake"),
+                                         extractor=ProviderConfig(kind="fake", base_url="", model="fake")),
+                           paths=PathsConfig(cassette_dir=tmp_path / "c", run_dir=tmp_path / "r")),
+                    tmp_path / "runs", mode="live")
+        host._sim = s
+        (r,) = [r for r in host.refusals() if r["category"] == "inbound_unmapped"]
+        assert r["job_id"] is None and "stranger" not in json.dumps(r)
+    finally:
+        s.close()
+
+
+def test_restart_does_not_replay_inbound_or_resend_the_ack(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        item = slack_item("keystone: " + JOB_GOAL)
+        adapters["slack"].inbound = [item]
+        s.poll_now()
+        s.restart()
+        adapters["slack"].inbound = [item]
+        assert s.poll_now()["job_requests"] == []
+        assert len(s.store.query("job_request")) == 1 and len(acks(adapters)) == 1
+    finally:
+        s.close()
+
+
+def test_queued_job_does_not_reobserve_earlier_messages(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        s.poll_now()
+        s.step_until(s.end)
+        assert s.job_id == "J-0002"
+        created = next(e for e in s.ledger.events("J-0002") if e.kind is EventKind.job_created)
+        old = {m["id"] for m in s.store.query("message")
+               if m["to_party"] == AGENT_ID and m["sent_at"] < created.sim_time.isoformat()}
+        seen = {e.payload["message_id"] for e in s.ledger.events("J-0002")
+                if e.kind is EventKind.observation}
+        assert old and not (seen & old)
+        # J-0001's vendor threads are J-0001's: J-0002 never reads replies to them
+        j1 = {m["thread_id"] for m in s.store.query("message")
+              if m["from_party"] == AGENT_ID and m.get("idempotency_key")
+              and m["idempotency_key"] in s.engine.state("J-0001").intents}
+        mine = {m["thread_id"] for m in s.store.query("message") if m["id"] in seen}
+        assert j1 and not (mine & j1)
+    finally:
+        s.close()
+
+
+def test_ack_text_is_frozen_across_retries(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["slack"].fail_next = ToolUnavailable("slack down")
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        s.poll_now()
+        assert acks(adapters) == []
+        (req,) = s.store.query("job_request")
+        queued = f"Queued behind J-0001 (position 1): {JOB_GOAL}"
+        assert req["ack_text"] == queued
+        adapters["slack"].fail_next = None
+        s.step_until(s.end)  # J-0001 ends, the request starts, its ack is retried
+        assert s.store.query("job_request")[0]["status"] == "started"
+        assert acks(adapters) == [queued]  # same text, same key: one ack, not a "Started" second
+    finally:
+        s.close()
+
+
+def test_blocked_ack_is_retried_and_recorded_once(tmp_path):
+    from keystone_agent.runtime.gate import GateResult
+
+    s, adapters = csim(tmp_path)
+    try:
+        real = s.engine.gate.check
+        blocked = GateResult(allowed=False, needs_approval=False, reason="policy:POL-X", tier=1)
+        s.engine.gate.check = lambda *a, **k: blocked
+        adapters["slack"].inbound = [slack_item("keystone: pay invoice #442 now")]
+        s.poll_now()
+        s.poll_now()
+        assert acks(adapters) == [] and s.store.query("job_request")[0]["acked"] is False
+        notes = [e for e in s.store.events()
+                 if e.kind == "sim_event" and e.payload.get("type") == "ack_blocked"]
+        assert len(notes) == 1 and notes[0].payload["request"] == "JR-0001"
+        s.engine.gate.check = real  # the rule lifts: the next poll sends it
+        s.poll_now()
+        assert len(acks(adapters)) == 1 and s.store.query("job_request")[0]["acked"] is True
+    finally:
+        s.close()
+
+
+def test_intake_acks_stay_out_of_other_jobs_views(tmp_path):
+    from keystone_agent.runtime.explain import Explainer
+
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["slack"].inbound = [slack_item("keystone: pay invoice #442 now")]
+        s.poll_now()
+        assert s.engine.state("INTAKE").intents  # the ack exists
+        assert s.engine._other_intents("J-0001") == []
+        ex = Explainer(s.ledger, s.world, s.engine.state, s.engine.withheld)
+        assert ex._jobs(None) == ["J-0001"]
+        with pytest.raises(KeyError):
+            s.engine._find_approval("AP-none")
+    finally:
+        s.close()
+
+
+def test_crash_between_job_created_and_request_started_does_not_start_twice(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        real = s._patch_request
+        boom = {"n": 0}
+
+        def flaky(rid, **patch):
+            if patch.get("status") == "started" and not boom["n"]:
+                boom["n"] += 1
+                raise RuntimeError("process died")
+            return real(rid, **patch)
+
+        s._patch_request = flaky
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        with pytest.raises(RuntimeError):
+            s.poll_now()
+        assert s.store.query("job_request")[0]["status"] == "starting"
+        created = [e for e in s.ledger.events("J-0001") if e.kind is EventKind.job_created]
+        assert created[0].payload["request_id"] == "JR-0001"
+        s._job_id = ""  # the process really died: nothing in memory
+        s.poll_now()
+        (req,) = s.store.query("job_request")
+        assert (req["status"], req["job_id"]) == ("started", "J-0001")
+        assert {e.job_id for e in s.ledger.events()} - {"INTAKE"} == {"J-0001"}
+        assert s.job_id == "J-0001" and len(acks(adapters)) == 1
+        assert any(e.kind is EventKind.wake for e in s.ledger.events("J-0001"))
+    finally:
+        s.close()
+
+
+# ---- live runs: real parties replace the simulated ones (Task 18) ------------------------
+
+VENDOR_CONFIG = ConnectorConfig(
+    enabled={"gmail"}, keystone_email="keystone@example.test",
+    parties={"V-VOLTA": PartyMap(email="volta@example.test")},
+)
+
+
+def vsim(workdir: Path, auto_approve: bool | None = True):
+    adapters = {"gmail": FakeAdapter("gmail")}
+    s = Simulation(load_scenario(A3), workdir, gw(), gw(), auto_approve=auto_approve,
+                   connectors=(VENDOR_CONFIG, adapters))
+    return s, adapters
+
+
+def test_live_run_skips_npc_for_mapped_party(tmp_path):
+    s, adapters = vsim(tmp_path / "live", auto_approve=False)
+    plain = sim(tmp_path / "plain", auto_approve=True)
+    try:
+        for x in (s, plain):
+            x.start_job()
+        for aid in s.awaiting_approvals():
+            s.approve(aid)
+        s.step_until(START + timedelta(days=5))
+        plain.step_until(START + timedelta(days=5))
+        replies = lambda x, p: [m for m in x.store.query("message") if m["from_party"] == p]
+        assert replies(plain, "V-VOLTA")  # the scripted vendor answers
+        assert replies(s, "V-VOLTA") == []  # a real person answers over Gmail instead
+        assert replies(s, "V-DYNAGEN")  # unmapped vendors stay scripted
+        assert adapters["gmail"].delivered  # and the mapped vendor was mailed for real
+    finally:
+        s.close()
+        plain.close()
+
+
+def test_live_run_skips_scenario_inject_events(tmp_path):
+    scenario = load_scenario(A3.parent / "A3c-ball-returns.yaml")
+    live = Simulation(scenario, tmp_path / "a", gw(), gw(),
+                      connectors=(VENDOR_CONFIG, {"gmail": FakeAdapter("gmail")}))
+    plain = Simulation(scenario, tmp_path / "b", gw(), gw())
+    try:
+        assert plain.clock.pending["inject"] > 0
+        assert live.clock.pending["inject"] == 0
+    finally:
+        live.close()
+        plain.close()
+
+
+def test_live_run_never_auto_approves_mapped_recipient(tmp_path):
+    s, adapters = vsim(tmp_path, auto_approve=True)  # scenario mode auto_after
+    try:
+        s.start_job()
+        s.step_until(START + timedelta(hours=6))
+        pending = {
+            i.action.target["party_id"] for i in s.engine.state(s.job_id).intents.values()
+            if i.status == "awaiting_approval"
+        }
+        assert pending == {"V-VOLTA"}  # the real recipient waits for a human...
+        assert {m["to_party"] for m in outbound(s)} >= {"V-DYNAGEN"}  # ...simulated ones went out
+        assert adapters["gmail"].delivered == []
+        assert s.step_until(until_quiet=True)["stopped"] == "awaiting_human"
+        for aid in s.awaiting_approvals():
+            s.approve(aid)
+        assert len(adapters["gmail"].delivered) == 1
+    finally:
+        s.close()
+
+
+def test_live_sim_inject_refuses_fabricated_mapped_party_events(tmp_path):
+    s, _ = vsim(tmp_path)
+    try:
+        s.start_job()
+        for ev in (
+            {"kind": "vendor_reply", "party_id": "V-VOLTA", "body": "We ship Friday."},
+            {"kind": "approver_away", "party_id": "V-VOLTA", "until": "2027-02-01"},
+            {"kind": "date_slip", "submittal_id": "S-262300-01", "new_date": "2027-02-01"},
+            {"kind": "price_change", "submittal_id": "S-262300-01", "new_price": "USD 1"},
+        ):
+            with pytest.raises(ValueError, match="real party"):
+                s.inject(ev)
+        mid = s.world.next_message_id()
+        s.store.append("message_delivered", {"message": {
+            "id": mid, "channel": "email", "thread_id": "T-x", "from_party": "V-VOLTA",
+            "to_party": AGENT_ID, "sent_at": START.isoformat(), "subject": "s", "body": "b",
+            "language": "en"}}, START, cause="connector")
+        with pytest.raises(ValueError, match="real party"):
+            s.inject({"kind": "duplicate", "message_id": mid})
+        assert s.clock.pending["inject"] == 0  # nothing was scheduled
+        s.inject({"kind": "vendor_reply", "party_id": "V-DYNAGEN", "body": "We ship Friday."})
+        s.inject({"kind": "tool_outage", "tool": "mail_send", "hours": 1})
+        assert s.clock.pending["inject"] == 2
+        # a scenario duplicate_delivery of that real message is skipped, too
+        s.clock.schedule(s.clock.now(), {"kind": "duplicate_delivery", "data": {"message_id": mid}})
+        s.step_until(s.clock.now() + timedelta(minutes=1))
+        assert len(s.store.query("message", from_party="V-VOLTA")) == 1
+    finally:
+        s.close()
+
+
+def test_npc_skipped_for_mapped_party_whose_channel_is_disabled(tmp_path):
+    cfg = ConnectorConfig(enabled={"slack"}, slack_team_channel="CTEAM0001",
+                          parties={"V-VOLTA": PartyMap(email="volta@example.test")})
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True,
+                   connectors=(cfg, {"slack": FakeAdapter("slack")}))
+    try:  # gmail is off, so routing does not cover V-VOLTA: only the skip keeps its script out
+        s.start_job()
+        s.step_until(START + timedelta(days=5))
+        assert [m for m in s.store.query("message") if m["from_party"] == "V-VOLTA"] == []
+        assert [m for m in s.store.query("message") if m["from_party"] == "V-DYNAGEN"]
+    finally:
+        s.close()
+
+
+def test_scripted_rsvp_skipped_for_mapped_party(tmp_path):
+    from keystone_agent.harness.scenario import ScriptedRsvp
+
+    rsvp = ScriptedRsvp(party_id="V-VOLTA", at="day+1 10:00", response="accepted", about=["x"])
+    scenario = load_scenario(A3).model_copy(update={"rsvps": [rsvp]})
+    live = Simulation(scenario, tmp_path / "a", gw(), gw(),
+                      connectors=(VENDOR_CONFIG, {"gmail": FakeAdapter("gmail")}))
+    plain = Simulation(scenario, tmp_path / "b", gw(), gw())
+    try:
+        assert plain.clock.pending["rsvp"] == 1
+        assert live.clock.pending["rsvp"] == 0
+    finally:
+        live.close()
+        plain.close()
+
+
+def test_live_run_meeting_and_po_with_mapped_party_wait_for_a_human(tmp_path):
+    from keystone_agent.runtime.decisions import Action, EvidenceRef
+    from keystone_agent.runtime.engine import _Wake
+
+    s, _ = vsim(tmp_path, auto_approve=True)
+    try:
+        s.start_job()
+        meeting = Action(
+            type="schedule_meeting", step_id="m1", target={}, confidence=0.9, rationale="sync",
+            args={"title": "Sync", "start": "2027-01-12T10:00:00", "end": "2027-01-12T11:00:00",
+                  "attendees": ["P-PM", "V-VOLTA"], "about": [], "agenda": "x"},
+            evidence=[EvidenceRef(kind="record", id="S-262300-01")],
+        )
+        ctx = _Wake(job_id=s.job_id, now=s.clock.now(), seen_messages=set(), raised=set())
+        s.engine._submit(ctx, meeting)
+        s.step_until(START + timedelta(hours=6))
+        waiting = {i.action.type for i in s.engine.state(s.job_id).intents.values()
+                   if i.status == "awaiting_approval"}
+        assert "schedule_meeting" in waiting  # not auto-approved
+        po = Action(type="issue_po", step_id="p1", target={"party_id": "V-VOLTA", "package": "PKG"},
+                    args={}, confidence=0.9, rationale="order", evidence=[])
+        assert s._real_party(po) and s._real_party(meeting)
+        other = po.model_copy(update={"target": {"party_id": "V-DYNAGEN"}})
+        assert not s._real_party(other)
+    finally:
+        s.close()
+
+
+def test_channel_errors_recover_per_channel(tmp_path):
+    from keystone_agent.runtime.ledger import EventKind
+
+    s, _ = vsim(tmp_path)
+    try:
+        s.start_job()
+        for ch in ("gmail", "slack"):
+            s.ledger.append(s.job_id, EventKind.effect_failed,
+                            {"key": f"k-{ch}", "error": "connector_auth", "channel": ch}, START)
+        s.store.append("message_delivered", {
+            "message": {"id": "M-9", "idempotency_key": "k-gmail"},
+            "external": {"channel": "gmail", "id": "g1"}}, START)
+        assert s.channel_errors() == {"gmail": "auth_error", "slack": "auth_error"}
+        s.ledger.append(s.job_id, EventKind.effect_executed, {"key": "k-gmail", "result": {}}, START)
+        assert s.channel_errors() == {"slack": "auth_error"}  # only gmail recovered
+    finally:
+        s.close()
+
+
+def test_failing_ack_adds_one_escalation_not_one_per_poll(tmp_path):
+    from keystone_agent.connectors.base import ConnectorAuthError
+
+    s, adapters = csim(tmp_path)
+    try:
+        adapters["slack"].fail_next = ConnectorAuthError("slack invalid_auth", "slack")
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        for _ in range(5):
+            s.poll_now()
+        escs = [e for e in s.ledger.events("INTAKE") if e.kind.value == "escalation"]
+        assert len(escs) == 1
     finally:
         s.close()

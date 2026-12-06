@@ -34,6 +34,7 @@ keystone server and read results from its trail and report.
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import sys
@@ -45,8 +46,11 @@ from typing import Annotated
 import typer
 from mcp.server import MCPServer
 
+from keystone_agent import setup as ks_setup
 from keystone_agent.config import PROFILE_ENV, PROFILES, Config, active_profile, load_config
-from keystone_agent.harness.runner import RunResult, run_scenario
+from keystone_agent.connectors import auth, build_adapters
+from keystone_agent.connectors.config import load_config as load_connector_config
+from keystone_agent.harness.runner import RunResult, grade, run_scenario
 from keystone_agent.harness.scenario import Scenario
 from keystone_agent.harness.simulation import REPO_ROOT, CrashHook, Simulation
 from keystone_agent.host import Host, Mode, build_gateways, find_scenario
@@ -65,6 +69,14 @@ app = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_show_locals=False,  # tracebacks must never print API keys
 )
+
+
+
+@app.callback()
+def _load_saved_keys() -> None:
+    """Every command starts by filling unset variables from ./.env and ~/.config/keystone/keys.env."""
+    ks_setup.load_env()
+
 
 _PROFILE_NAMES = " or ".join(PROFILES)
 _KEY_ENVS = " or ".join(dict.fromkeys(p["planner"]["api_key_env"] for p in PROFILES.values()))
@@ -448,6 +460,61 @@ def demo(config: ConfigOpt = None, profile: ProfileOpt = None) -> None:
     )
 
 
+@app.command()
+def resume(
+    scenario_id: Annotated[str, typer.Argument(help="Scenario id or file name of the run.")],
+    mode: ModeOpt = "live",
+    workdir: Annotated[
+        Path | None, typer.Option(help="Run directory (default runs/<scenario id>).")
+    ] = None,
+    config: ConfigOpt = None,
+    profile: ProfileOpt = None,
+) -> None:
+    """Resume a run whose process was killed, finish it and grade it."""
+    try:
+        scenario = find_scenario(REPO_ROOT, scenario_id)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / scenario.id
+    if not (run_dir / "run.json").is_file():  # before the key check: nothing to resume
+        typer.echo(f"no run to resume in {run_dir}", err=True)
+        raise typer.Exit(2)
+    cfg = _load(config, profile, mode)
+    planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
+    connectors = None
+    if json.loads((run_dir / "run.json").read_text()).get("live_channels"):
+        ccfg = load_connector_config()  # a live run resumes on the same real channels
+        if ccfg is not None:
+            connectors = (ccfg, build_adapters(ccfg))
+    sim = None
+    try:  # the restart wake inside resume() calls the model, so it is covered too
+        sim = Simulation.resume(
+            run_dir, planner, extractor, scenario=scenario, repo_root=REPO_ROOT,
+            connectors=connectors,
+        )
+        sim.step_until()
+        result = grade(sim)
+    except ValueError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    except ReplayMiss as e:
+        typer.echo(f"cassette missing or out of date for {scenario.id}: {e}", err=True)
+        raise typer.Exit(2) from None
+    except LLMUnavailable as e:
+        typer.echo(NEEDS_KEY, err=True)
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    except CassetteCorrupt as e:
+        typer.echo(f"the cassette is damaged: {e}", err=True)
+        raise typer.Exit(2) from None
+    finally:
+        if sim is not None:
+            sim.close()
+    for line in _summary(scenario.id, mode, result):
+        typer.echo(line)
+    raise typer.Exit(0 if not result.checkpoints.failed and result.invariants.ok else 1)
+
+
 def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer]:
     """The two MCP servers over one shared Host, keyed by server name (no transport started)."""
     return {
@@ -641,3 +708,65 @@ def eval_general(
     if rows and all(r.passed is None for r in rows):
         typer.echo("warning: no model answered; is the provider reachable?", err=True)
         raise typer.Exit(1)
+
+
+connect_app = typer.Typer(help="Connect Keystone to Google or Slack.", no_args_is_help=True)
+connectors_app = typer.Typer(help="Inspect the connector setup.", no_args_is_help=True)
+app.add_typer(connect_app, name="connect")
+app.add_typer(connectors_app, name="connectors")
+
+
+@connect_app.command("google")
+def connect_google(
+    client_secrets: Annotated[Path, typer.Option(help="OAuth client JSON from Google Cloud.")],
+) -> None:
+    """Run the browser OAuth flow and store the token (mode 0600)."""
+    auth.google_login(client_secrets)
+    typer.echo("google: connected")
+
+
+@connect_app.command("slack")
+def connect_slack() -> None:
+    """Read the Slack bot token from a hidden prompt and store it (mode 0600)."""
+    token = getpass.getpass("Slack bot token: ").strip()
+    if not token:
+        raise typer.BadParameter("empty token")
+    auth.slack_save(token)
+    typer.echo("slack: token stored")
+    if os.environ.get("SLACK_BOT_TOKEN"):
+        typer.echo("warning: env SLACK_BOT_TOKEN overrides the stored file")
+
+
+@connectors_app.command("status")
+def connectors_status() -> None:
+    """Show enabled channels, credential state and mapped party ids. Never prints secrets."""
+    try:
+        cfg = load_connector_config()
+    except ValueError as e:
+        typer.echo(f"connectors: bad config: {e}", err=True)
+        raise typer.Exit(2) from None
+    if cfg is None:
+        typer.echo("connectors: off (no ~/.config/keystone/connectors.toml)")
+        return
+    typer.echo(f"connectors: {', '.join(sorted(cfg.enabled)) or 'none enabled'}")
+    if cfg.enabled & {"gmail", "calendar"}:
+        typer.echo(f"google credential: {auth.google_status()}")
+    if "slack" in cfg.enabled:
+        typer.echo(f"slack credential: {auth.slack_state()}")
+    for pid, m in cfg.parties.items():
+        chans = [c for c, v in (("gmail", m.email), ("slack", m.slack_user)) if v]
+        typer.echo(f"  {pid}: {', '.join(chans)}")
+
+
+@app.command()
+def setup(skip: Annotated[bool, typer.Option(help="Write nothing (for CI and scripts).")] = False,
+          ) -> None:
+    """Interactive first-run wizard: API keys (optional), default profile, connectors (optional)."""
+    if not skip:
+        ks_setup.run_setup()
+
+
+@app.command()
+def doctor() -> None:
+    """Check the install (no network): versions, keys as counts only, demo, connectors."""
+    ks_setup.run_doctor(connectors_status)

@@ -49,6 +49,7 @@ class Config(BaseModel):
     pricing: dict[str, Price] = Field(default_factory=dict)
     paths: PathsConfig = Field(default_factory=PathsConfig)
     profile: str | None = None  # the named profile this config was loaded with, if any
+    profile_from_env: bool = False  # True when it came from $KEYSTONE_PROFILE, not --profile
 
     def cassette_path(self, scenario_id: str) -> Path:
         """``<cassette_dir>/<scenario>/calls.jsonl`` for the groq family (and no profile), so the
@@ -131,10 +132,12 @@ def load_config(path: Path | None = None, profile: str | None = None) -> Config:
     path = Path(path) if path is not None else _default_path()
     with path.open("rb") as f:
         data = tomllib.load(f)
+    from_env = profile is None and bool(os.environ.get(PROFILE_ENV))
     profile = profile or os.environ.get(PROFILE_ENV) or None
     if profile is not None:
         if profile not in PROFILES:
             raise ValueError(f"unknown profile {profile!r}; known: {', '.join(PROFILES)}")
         data["llm"] = PROFILES[profile]
         data["profile"] = profile
+        data["profile_from_env"] = from_env
     return Config.model_validate(data)

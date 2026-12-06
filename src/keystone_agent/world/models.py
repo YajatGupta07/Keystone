@@ -220,7 +220,10 @@ class JobRequest(BaseModel):
     goal: str
     from_party: str
     channel: Literal["slack", "email", "mcp"]
-    status: Literal["queued", "started", "refused"]
+    status: Literal["queued", "starting", "started", "refused"]
     job_id: str | None = None
     reason: str | None = None
     received_at: datetime
+    acked: bool = False  # the intake acknowledgement has been sent
+    ack_text: str | None = None  # frozen at the first attempt: a retry never changes the key
+    ack_blocked: bool = False  # the gate refused the ack at least once
