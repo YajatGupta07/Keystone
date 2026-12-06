@@ -40,6 +40,21 @@ class FaultInjector:
         """Add a rule at run time (an injected outage, ruling R46)."""
         self._rules.append(rule)
 
+    def snapshot(self) -> list[dict]:
+        """The rules as they stand (counts used up included), for saving the run."""
+        return [
+            {"tool": r.tool, "start": r.start.isoformat(), "count": r.count,
+             "end": r.end.isoformat() if r.end else None}
+            for r in self._rules
+        ]
+
+    def restore(self, rules: list[dict]) -> None:
+        self._rules[:] = [
+            FaultRule(r["tool"], datetime.fromisoformat(r["start"]),
+                      datetime.fromisoformat(r["end"]) if r["end"] else None, int(r["count"]))
+            for r in rules
+        ]
+
     def before_tool(self, tool: str, now: datetime) -> None:
         for rule in self._rules:
             if rule.tool != tool or rule.count <= 0:

@@ -47,7 +47,7 @@ import typer
 from mcp.server import MCPServer
 
 from keystone_agent.config import PROFILE_ENV, PROFILES, Config, active_profile, load_config
-from keystone_agent.connectors import auth
+from keystone_agent.connectors import auth, build_adapters
 from keystone_agent.connectors.config import load_config as load_connector_config
 from keystone_agent.harness.runner import RunResult, grade, run_scenario
 from keystone_agent.harness.scenario import Scenario
@@ -472,16 +472,31 @@ def resume(
         raise typer.Exit(2)
     cfg = _load(config, profile, mode)
     planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
+    connectors = None
+    if json.loads((run_dir / "run.json").read_text()).get("live_channels"):
+        ccfg = load_connector_config()  # a live run resumes on the same real channels
+        if ccfg is not None:
+            connectors = (ccfg, build_adapters(ccfg))
     try:
-        sim = Simulation.resume(run_dir, planner, extractor, scenario=scenario, repo_root=REPO_ROOT)
+        sim = Simulation.resume(
+            run_dir, planner, extractor, scenario=scenario, repo_root=REPO_ROOT,
+            connectors=connectors,
+        )
     except ValueError as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(2) from None
     try:
         sim.step_until()
         result = grade(sim)
-    except (ReplayMiss, LLMUnavailable) as e:
-        typer.echo(f"{NEEDS_KEY}\n{e}", err=True)
+    except ReplayMiss as e:
+        typer.echo(f"cassette missing or out of date for {scenario.id}: {e}", err=True)
+        raise typer.Exit(2) from None
+    except LLMUnavailable as e:
+        typer.echo(NEEDS_KEY, err=True)
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    except CassetteCorrupt as e:
+        typer.echo(f"the cassette is damaged: {e}", err=True)
         raise typer.Exit(2) from None
     finally:
         sim.close()

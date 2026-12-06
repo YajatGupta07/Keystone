@@ -11,10 +11,12 @@ from _kill_child import A3, CONFIG, START, PersistentFake, gw
 from typer.testing import CliRunner
 
 from keystone_agent.cli import app
+from keystone_agent.harness.faults import FaultRule
 from keystone_agent.harness.invariants import check_invariants
 from keystone_agent.harness.scenario import load_scenario
-from keystone_agent.harness.simulation import Simulation
+from keystone_agent.harness.simulation import CrashHook, Simulation
 from keystone_agent.host import Host
+from keystone_agent.runtime.ledger import EventKind
 
 
 def timers(s: Simulation) -> list:
@@ -91,9 +93,11 @@ def test_real_kill_mid_run_resumes_exactly_once(tmp_path):
     sent = json.loads(delivered.read_text())
     assert len(sent) == 1  # delivered for real, then the process died before recording it
     adapter = PersistentFake(delivered)
+    run_id = json.loads((run / "run.json").read_text())["run_id"]
     r = Simulation.resume(run, gw(), gw(), auto_approve=False, connectors=(CONFIG, {"gmail": adapter}))
     try:
         assert r.live and r.job_id == "J-0001"
+        assert r.run_id == run_id  # never a fresh id: the keys must match the dead process's
         for _ in range(20):
             for aid in r.awaiting_approvals():
                 r.approve(aid)
@@ -102,5 +106,101 @@ def test_real_kill_mid_run_resumes_exactly_once(tmp_path):
         keys = [d["key"] for d in adapter.delivered]
         assert keys[0] == sent[0]["key"] and len(keys) == len(set(keys))  # exactly once, same run id
         assert check_invariants(r.ledger, r.store).ok
+        # one delivery per intent: the external ids behind confirmed ledger effects are exactly
+        # the adapter's deliveries (a duplicate send under another key would add one)
+        by_message = {
+            e.payload["message"]["id"]: e.payload["external"]["id"] for e in r.store.events()
+            if e.kind == "message_delivered" and e.payload.get("external", {}).get("id")
+        }
+        confirmed = [
+            by_message[e.payload["result"]["message_id"]] for e in r.ledger.events()
+            if e.kind is EventKind.effect_executed
+            and e.payload["result"].get("message_id") in by_message
+        ]
+        assert sorted(confirmed) == sorted(d["id"] for d in adapter.delivered)
     finally:
         r.close()
+
+
+class Killed(BaseException):
+    """A hard kill stand-in: nothing in the process catches it."""
+
+
+def _kill_in_approve(monkeypatch, s):
+    """Run A3 (auto-approve) to the first pending approve timer; kill inside its handler."""
+    s.start_job()
+    for _ in range(200):
+        appr = [t for t in s.clock.timers() if t.payload["kind"] == "approve"]
+        if appr:
+            break
+        s.step_until(s.clock.next_at())
+    at = appr[0].at
+
+    def hook(self, point):
+        if point.startswith("after_execute:"):
+            raise Killed(point)
+
+    with monkeypatch.context() as m:
+        m.setattr(CrashHook, "__call__", hook)
+        with pytest.raises(Killed):
+            s.step_until(at)
+    return at
+
+
+def test_kill_inside_one_of_several_due_timers_loses_none(tmp_path, monkeypatch):
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True)
+    _kill_in_approve(monkeypatch, s)
+    s.close()
+    r = Simulation.resume(tmp_path, gw(), gw(), auto_approve=True)
+    try:
+        r.step_until()
+        assert r.finished() and r.engine.state(r.job_id).status == "done"
+        assert check_invariants(r.ledger, r.store).ok
+    finally:
+        r.close()
+
+
+def test_kill_keeps_a_co_due_world_patch(tmp_path, monkeypatch):
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True)
+    s.start_job()
+    for _ in range(200):
+        appr = [t for t in s.clock.timers() if t.payload["kind"] == "approve"]
+        if appr:
+            break
+        s.step_until(s.clock.next_at())
+    sub = s.store.query("submittal")[0]["id"]
+    s.clock.schedule(appr[0].at, {"kind": "world_patch", "data": {
+        "entity": "submittal", "id": sub, "patch": {"notes": "PROBE"}}})
+    with monkeypatch.context() as m:
+        m.setattr(CrashHook, "__call__", lambda self, point: (_ for _ in ()).throw(Killed(point))
+                  if point.startswith("after_execute:") else None)
+        with pytest.raises(Killed):
+            s.step_until(appr[0].at)
+    s.close()
+    r = Simulation.resume(tmp_path, gw(), gw(), auto_approve=True)
+    try:
+        r.step_until()
+        assert r.store.get("submittal", sub)["notes"] == "PROBE"
+    finally:
+        r.close()
+
+
+def test_resume_restores_fault_rules(tmp_path):
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True)
+    s.start_job()
+    s.faults.add(FaultRule("mail_send", START, START + timedelta(days=30), 7))  # an injected outage
+    s.step_until(START + timedelta(days=1))
+    before = s.faults.snapshot()
+    assert any(r["tool"] == "mail_send" for r in before)
+    s.close()
+    r = Simulation.resume(tmp_path, gw(), gw(), auto_approve=True)
+    try:
+        assert r.faults.snapshot() == before
+    finally:
+        r.close()
+
+
+def test_host_resume_rejects_a_path_as_scenario_id(tmp_path):
+    host = Host(None, tmp_path, "live")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unknown scenario"):
+        host.resume("../x")

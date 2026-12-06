@@ -188,6 +188,7 @@ class Simulation:
         self.last_stop: str | None = None  # ``stopped`` of the latest step_until
         self._approvals_scheduled: set[str] = set()
         self._wake_times: set[datetime] = set()
+        self._unhandled: list[Timer] = []  # popped, handler not finished (see ``_save_state``)
 
         # The process: rebuilt from disk on every restart.
         self._store: WorldStore
@@ -278,7 +279,7 @@ class Simulation:
             pending = [(datetime.fromisoformat(t["at"]), t["payload"]) for t in state["timers"]]
             job_id, restarts = state["job_id"], int(state["restarts"])
             npc_done = {(str(a), int(b)) for a, b in state["npc_scheduled"]}
-            approvals = set(state["approvals_scheduled"])
+            fault_rules = state["faults"]
             kw.setdefault("auto_approve", bool(state["auto_approve"]))
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise ValueError(f"cannot resume: {workdir / _STATE_FILE} is missing or torn ({e!r})") from None
@@ -287,23 +288,40 @@ class Simulation:
 
             kw["scenario"] = find_scenario(kw.get("repo_root") or REPO_ROOT, meta["scenario"])
         sim = cls(workdir=workdir, planner=planner, extractor=extractor, _resume=True, **kw)
-        sim._clock.advance_to(now)
-        for at, payload in pending:
-            sim._clock.schedule(at, payload)
-        sim._job_id, sim._restarts = job_id, restarts
-        sim._approvals_scheduled = approvals
-        assert sim.npc is not None
-        sim.npc._scheduled |= npc_done
-        for m in sim._store.query("message", from_party=AGENT_ID):  # replies the dead process
-            sim.npc.on_outbound(Message.model_validate(m))  # never got to schedule (idempotent)
-        for meeting in sim._store.query("meeting"):
-            sim.npc.on_meeting(meeting)
-        if job_id:
-            sim.restart()  # logs ``restart``, wakes the job: the outbox reconciles first
-        if sim._poller is not None:
-            sim._process_requests()  # a request left ``starting``, acks still owed
-        sim._save_state()
+        try:
+            sim._restore(now, pending, job_id, restarts, npc_done, fault_rules)
+        except BaseException:
+            sim.close()
+            raise
         return sim
+
+    def _restore(
+        self, now: datetime, pending: list, job_id: str, restarts: int, npc_done: set,
+        fault_rules: list[dict],
+    ) -> None:
+        self._clock.advance_to(now)
+        for at, payload in pending:
+            self._clock.schedule(at, payload)
+        self.faults.restore(fault_rules)
+        self._job_id, self._restarts = job_id, restarts
+        assert self.npc is not None
+        self.npc._scheduled |= npc_done
+        for m in self._store.query("message", from_party=AGENT_ID):  # replies the dead process
+            self.npc.on_outbound(Message.model_validate(m))  # never got to schedule (idempotent)
+        for meeting in self._store.query("meeting"):
+            self.npc.on_meeting(meeting)
+        if job_id:
+            # an approval is "scheduled" if its timer is back or it is no longer awaiting; an
+            # awaiting one with neither (killed inside the approve handler) is rescheduled below
+            awaiting = set(self.awaiting_approvals())
+            self._approvals_scheduled = {
+                i.approval_id for i in self._engine.state(job_id).intents.values()
+                if i.approval_id and i.approval_id not in awaiting
+            } | {p["approval_id"] for _, p in pending if p["kind"] == "approve"}
+            self.restart()  # logs ``restart``, wakes the job: the outbox reconciles first
+        if self._poller is not None:
+            self._process_requests()  # a request left ``starting``, acks still owed
+        self._save_state()
 
     def _save_state(self) -> None:
         """Atomically write ``sim_state.json`` (temp file, fsync, rename): what ``resume``
@@ -314,10 +332,14 @@ class Simulation:
             "auto_approve": self.auto_approve,
             "restarts": self._restarts,
             "now": self._clock.now().isoformat(),
-            "timers": [{"at": t.at.isoformat(), "payload": t.payload} for t in self._clock.timers()],
+            # popped but not yet handled timers stay pending: a kill inside handler k must not
+            # lose timers k+1..n (each is dropped from the file only after its handler returns)
+            "timers": [
+                {"at": t.at.isoformat(), "payload": t.payload}
+                for t in [*self._unhandled, *self._clock.timers()]
+            ],
             "npc_scheduled": sorted([p, i] for p, i in self.npc._scheduled),
-            "approvals_scheduled": sorted(self._approvals_scheduled),
-            "wake_times": sorted(t.isoformat() for t in self._wake_times),
+            "faults": self.faults.snapshot(),
         }
         path = self.workdir / _STATE_FILE
         tmp = path.with_suffix(".tmp")
@@ -692,14 +714,19 @@ class Simulation:
             self._clock.advance_to(at)
             reasons: list[str] = []
             failed: LLMUnavailable | None = None
-            due = self._clock.pop_due(at)
-            self._save_state()  # a kill while handling must not replay timers already fired
-            for timer in due:  # popped timers are gone: handle every one
-                try:
-                    if r := self._handle(timer):
-                        reasons.append(r)
-                except LLMUnavailable as e:
-                    failed = failed or e
+            self._unhandled = self._clock.pop_due(at)
+            self._save_state()
+            try:
+                for timer in list(self._unhandled):  # popped timers are gone: handle every one
+                    try:
+                        if r := self._handle(timer):
+                            reasons.append(r)
+                    except LLMUnavailable as e:
+                        failed = failed or e
+                    self._unhandled.remove(timer)
+                    self._save_state()
+            finally:
+                self._unhandled = []  # an error in flight: the in-memory timers are gone, as before
             if failed is not None:  # no merged wake: it would hit the same dead model; the retry wake covers it
                 raise failed
             if reasons:  # coalesce: one wake for everything due at this instant

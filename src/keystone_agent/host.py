@@ -172,10 +172,12 @@ class Host:
         """Reopen a run whose process died (``Simulation.resume``): the newest run directory
         under the workdir, or ``<workdir>/<scenario_id>``. Needs ``connectors.toml`` when the
         run used live channels. A ValueError ``no run to resume in <dir>`` when there is none."""
-        if scenario_id is not None:
-            run_dir = self.workdir / scenario_id
-        else:
-            runs = sorted(self.workdir.glob("*/run.json"), key=lambda p: p.stat().st_mtime)
+        if scenario_id is not None:  # validated first: never join an arbitrary path
+            run_dir = self.workdir / find_scenario(self.repo_root, scenario_id).id
+        else:  # the run that stepped last
+            runs = sorted(
+                self.workdir.glob("*/sim_state.json"), key=lambda p: p.stat().st_mtime
+            ) or sorted(self.workdir.glob("*/run.json"), key=lambda p: p.stat().st_mtime)
             run_dir = runs[-1].parent if runs else self.workdir
         try:
             meta = json.loads((run_dir / "run.json").read_text())
