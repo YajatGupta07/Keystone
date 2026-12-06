@@ -46,6 +46,7 @@ from typing import Annotated
 import typer
 from mcp.server import MCPServer
 
+from keystone_agent import setup as ks_setup
 from keystone_agent.config import PROFILE_ENV, PROFILES, Config, active_profile, load_config
 from keystone_agent.connectors import auth, build_adapters
 from keystone_agent.connectors.config import load_config as load_connector_config
@@ -68,6 +69,14 @@ app = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_show_locals=False,  # tracebacks must never print API keys
 )
+
+
+
+@app.callback()
+def _load_saved_keys() -> None:
+    """Every command starts by filling unset variables from ./.env and ~/.config/keystone/keys.env."""
+    ks_setup.load_env()
+
 
 _PROFILE_NAMES = " or ".join(PROFILES)
 _KEY_ENVS = " or ".join(dict.fromkeys(p["planner"]["api_key_env"] for p in PROFILES.values()))
@@ -747,3 +756,17 @@ def connectors_status() -> None:
     for pid, m in cfg.parties.items():
         chans = [c for c, v in (("gmail", m.email), ("slack", m.slack_user)) if v]
         typer.echo(f"  {pid}: {', '.join(chans)}")
+
+
+@app.command()
+def setup(skip: Annotated[bool, typer.Option(help="Write nothing (for CI and scripts).")] = False,
+          ) -> None:
+    """Interactive first-run wizard: API keys (optional), default profile, connectors (optional)."""
+    if not skip:
+        ks_setup.run_setup()
+
+
+@app.command()
+def doctor() -> None:
+    """Check the install (no network): versions, keys as counts only, demo, connectors."""
+    ks_setup.run_doctor(connectors_status)

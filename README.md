@@ -17,7 +17,7 @@ Everything runs inside **Project Alpha**, a synthetic data-center project world.
 vendor, person and address in it is fictional (`@example.test`).
 
 > **Status (2026-12-02): the durable core, the trust layer, the conductor, playbooks and the
-> general agent (R78) are done, with 1243 automated tests.** Seen jobs run on exact playbooks
+> general agent (R78) are done, with 1893 automated tests.** Seen jobs run on exact playbooks
 > and pipelines; any other job goes to the [general agent](#the-general-agent-jobs-nothing-else-fits),
 > which looks things up with read-only tools and acts through the same gate. The trust
 > layer adds a report claim checker, computed confidence, provenance and taint checks on
@@ -38,8 +38,19 @@ pinned Python 3.12 for you.
 
 ```bash
 git clone https://github.com/YajatGupta07/Keystone.git && cd Keystone
-uv sync
-uv run pytest -q -W error        # 1243 passed
+./start.sh                       # Windows: .\start.ps1
+```
+
+`start.sh` syncs the dependencies, runs the setup wizard once, runs `keystone doctor`, replays the
+no-key demo (`checkpoints: 7/7 passed`) and prints what to run next. Every wizard question is
+optional: press Enter to skip the Groq key, the Gemini key and the connectors step, and the demo
+still works. Keys are typed hidden and saved to `~/.config/keystone/keys.env` (mode 0600, outside
+the repo, never printed). Re-run the wizard any time with `uv run keystone setup`; check the
+install with `uv run keystone doctor` (key counts only, no network). Precedence for keys: real
+environment, then `./.env`, then `keys.env`.
+
+```bash
+uv run pytest -q -W error        # 1893 passed
 uv run keystone --help
 ```
 
