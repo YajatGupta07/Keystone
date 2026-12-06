@@ -107,6 +107,11 @@ class Outbox:
                 "confirmed", "executed", "awaiting_approval", "rejected", "stale", "closed"
             ):
                 return self._passive_outcome(existing)
+            if existing.status == "failed" and any(
+                e.kind is EventKind.engine_note and e.payload.get("cancel_requested") == key
+                for e in self.ledger.events(job_id)
+            ):  # a human cancelled it while the delivery check was down: never resend
+                return Outcome(status="blocked", key=key)
             # recorded / approved / failed: continue without a new intent event, and from
             # here on act ONLY on the recorded action (what was shown for approval), never
             # on the caller's copy, which may differ in fields the key ignores (body).

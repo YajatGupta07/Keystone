@@ -599,3 +599,21 @@ def test_cancel_that_came_too_late_is_confirmed_once(tmp_path):
 def test_reject_of_a_failed_send_the_service_never_saw_is_allowed(tmp_path):
     _rig, engine, aid = _failed_send(tmp_path, response_lost=False)
     engine.reject(aid, "no")
+
+
+def test_resubmitting_a_cancel_pending_send_is_blocked_then_closes_rejected(tmp_path):
+    rig, engine, aid = _failed_send(tmp_path, response_lost=False)
+    ad = rig.adapters["gmail"]
+    ad.fail_lookup = ToolUnavailable("down")
+    engine.reject(aid, "cancel this")
+    job = next(iter({e.job_id for e in engine.ledger.events()}))
+    record = next(i for i in engine.state(job).intents.values() if i.approval_id == aid)
+    ad.deliver = lambda kind, payload, key: pytest.fail("a cancelled send was redelivered")
+    n = len(engine.ledger.events(job))
+    out = rig.outbox.submit(job, record.action, Gate().check(
+        record.action, engine.state(job), rig.world), T0)  # a later wake re-decides the step
+    assert out.status == "blocked" and len(engine.ledger.events(job)) == n
+    assert rig.outbox.execute_approved(job, record.key, T0).status == "failed"  # passive
+    ad.fail_lookup = None
+    _wake_later(rig, engine, job)
+    assert _status(engine, aid) == "rejected" and not ad.delivered
