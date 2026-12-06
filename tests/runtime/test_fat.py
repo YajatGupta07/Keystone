@@ -259,3 +259,27 @@ def test_pm_alert_posts_team_update(tmp_path):
     assert a["target"] == {"party_id": "P-PM"} and a["step_id"].startswith("apply-alert-CAS-")
     assert a["args"]["text"] == esc["question"] and len(a["evidence"]) == 3
     assert intent["tier"] == 1
+
+
+def test_fat_file_report_files_each_verified_message_once_tier1(tmp_path):
+    from keystone_agent.world.store import WorldStore
+
+    _, evs = run_with(tmp_path)
+    intents = _intents(evs, "file_document")
+    assert len(intents) == 2 and all(i["tier"] == 1 for i in intents)  # the failure, the pass
+    store = WorldStore(tmp_path / "world.db")
+    try:
+        docs = store.query("doc", kind="fat_report")
+        bodies = {m["id"]: m["body"] for m in store.query("message")}
+    finally:
+        store.close()
+    assert len(docs) == 2
+    for d, i in zip(sorted(docs, key=lambda d: d["source_message"]), intents, strict=True):
+        mid = i["action"]["target"]["message_id"]
+        assert d["source_message"] == mid and d["text"] == bodies[mid]  # verbatim, right source
+        assert i["action"]["step_id"] == f"docs-fat-{mid}"
+        assert i["action"]["args"]["about"] == ["SWGR-2A"]
+    fat_apply = {e.seq: e for e in evs if e.payload.get("name") == "fat_apply"}
+    filed = [e for e in evs if e.payload.get("name") == "fat_file_report"]
+    assert len(filed) == 2 and all(e.parent_seq in fat_apply for e in filed)
+

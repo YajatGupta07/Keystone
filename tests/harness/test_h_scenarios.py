@@ -22,6 +22,8 @@ CRASHES = [
     "after_execute:update_schedule#1",
     "after_intent:post_team_update#1",
     "after_execute:post_team_update#1",
+    "after_intent:file_document#1",
+    "after_execute:file_document#1",
     "after_intent:schedule_meeting#1",
     "after_execute:schedule_meeting#1",
 ]
@@ -63,6 +65,13 @@ def test_clean_run_reaches_every_checkpoint(tmp_path):
     result = run(tmp_path)
     assert result.checkpoints.failed == [] and result.checkpoints.score == 1.0
     assert result.invariants.violations == []
+    store = WorldStore(tmp_path / "world.db")
+    try:  # one fat_report per verified FAT message: the failure and the pass
+        docs = store.query("doc", kind="fat_report")
+    finally:
+        store.close()
+    assert len(docs) == 2 and len({d["source_message"] for d in docs}) == 2
+    assert all(d["id"].startswith("DOC-") for d in docs)
 
 
 def test_the_cascade_is_two_chains_in_registry_order_with_parents(tmp_path):
@@ -71,19 +80,21 @@ def test_the_cascade_is_two_chains_in_registry_order_with_parents(tmp_path):
     seen = [e for e in evs if e.kind is EventKind.specialist_call and "cascade_id" in e.payload]
     first = [c for c in seen if c.payload["cascade_id"] == seen[0].payload["cascade_id"]]
     assert [c.payload["name"] for c in first] == [
-        "fat_apply", "slip_impact", "ship_release_check", "retest_meeting", "schedule_apply",
-        "delivery_reconfirm", "pm_alert",
+        "fat_apply", "fat_file_report", "slip_impact", "ship_release_check", "retest_meeting",
+        "schedule_apply", "delivery_reconfirm", "pm_alert",
     ]
     assert all(c.payload["verdict"] == "ok" for c in first)
     by_seq = {e.seq: e for e in evs}
     obs = by_seq[first[0].parent_seq]
     assert obs.kind is EventKind.observation and obs.payload["fat"]["result"] == "failed"
-    assert by_seq[first[1].parent_seq] is first[0]  # slip_impact was caused by fat_apply
-    assert by_seq[first[3].parent_seq] is first[0]  # the re-test meeting by fat_apply (fat_date)
-    assert by_seq[first[4].parent_seq] is first[1]  # the schedule write by slip_impact
-    assert by_seq[first[5].parent_seq] is first[2]  # delivery by the shipping check
+    assert by_seq[first[1].parent_seq] is first[0]  # the FAT report filing by fat_apply
+    assert by_seq[first[2].parent_seq] is first[0]  # slip_impact was caused by fat_apply
+    assert by_seq[first[4].parent_seq] is first[0]  # the re-test meeting by fat_apply (fat_date)
+    assert by_seq[first[5].parent_seq] is first[2]  # the schedule write by slip_impact
+    assert by_seq[first[6].parent_seq] is first[3]  # delivery by the shipping check
     second = [c for c in seen if c not in first]
-    assert [c.payload["name"] for c in second] == ["fat_apply", "ship_release_check", "delivery_reconfirm"]
+    assert [c.payload["name"] for c in second] == [
+        "fat_apply", "fat_file_report", "ship_release_check", "delivery_reconfirm"]
 
 
 def test_the_alert_cites_the_message_the_computation_and_the_policy(tmp_path):
@@ -111,7 +122,7 @@ def test_a_crash_changes_neither_the_mail_nor_the_cascade(crash, tmp_path):
 def test_two_clean_runs_derive_the_same_calls(tmp_path):
     run(tmp_path / "a")
     run(tmp_path / "b")
-    assert calls(tmp_path / "a") == calls(tmp_path / "b") and len(calls(tmp_path / "a")) == 10
+    assert calls(tmp_path / "a") == calls(tmp_path / "b") and len(calls(tmp_path / "a")) == 12
 
 
 def explainer(workdir: Path):
@@ -140,7 +151,8 @@ def test_explain_draws_the_cascade_as_a_tree(tmp_path):
         assert out.resolved_as == "cascade"
         depth = {n.name: n.depth for n in out.cascade}
         assert depth == {
-            "observation": 0, "fat_apply": 1, "slip_impact": 2, "ship_release_check": 2,
+            "observation": 0, "fat_apply": 1, "fat_file_report": 2, "slip_impact": 2,
+            "ship_release_check": 2,
             "retest_meeting": 2, "ship_release": 2, "schedule_apply": 3, "delivery_reconfirm": 3,
             "pm_alert": 3, "fat_slip": 4,
         }
