@@ -33,6 +33,10 @@ def test_parse_env_inline_comments_unbalanced_quotes_export_whitespace():
     assert ks.parse_env(text) == {"A": "val", "D": "4", "E": "a # b", "F": "a#b"}
 
 
+def test_parse_env_quoted_value_then_comment():
+    assert ks.parse_env('A="gsk_x" # main\nB=\'y\'   #c\nC="z"q\n') == {"A": "gsk_x", "B": "y"}
+
+
 def test_parse_env_handles_comments_blanks_quotes_export():
     text = "# c\n\nA=1\nexport B = 'two'\nC=\"th ree\"\nbad line\nD=x=y\n  E=5  \n"
     assert ks.parse_env(text) == {"A": "1", "B": "two", "C": "th ree", "D": "x=y", "E": "5"}
@@ -231,6 +235,7 @@ def test_saved_gemini_profile_still_replays_default_cassette(monkeypatch):
     r = runner.invoke(app, ["run", "A3-late-submittals", "--mode", "replay"])
     assert r.exit_code == 0, r.output
     assert "checkpoints: 7/7 passed" in r.output
+    assert "no gemini recording for A3; replaying the default one" in r.output
 
 
 def test_explicit_missing_profile_cassette_still_errors(monkeypatch):
@@ -272,3 +277,10 @@ def test_start_scripts_skip_setup_only_with_done_marker_and_quote_job():
     ps = (REPO / "start.ps1").read_text()
     assert "KEYSTONE_SETUP_DONE=1" in sh and "KEYSTONE_SETUP_DONE=1" in ps
     assert "('  uv run keystone job \"Chase every late submittal\"'" in ps
+
+
+def test_start_script_polish():
+    assert "|| true" in (REPO / "start.sh").read_text()
+    ps = (REPO / "start.ps1").read_text()
+    assert "$profile" not in ps and "$prof " in ps and "-LiteralPath" in ps
+    assert " -Path " not in ps

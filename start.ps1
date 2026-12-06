@@ -13,19 +13,19 @@ function Step { & $args[0] $args[1..($args.Length - 1)]; if ($LASTEXITCODE -ne 0
 
 Step uv sync --quiet
 $keys = Join-Path $HOME ".config\keystone\keys.env"
-$done = (Test-Path $keys) -and (Select-String -Path $keys -Pattern '^KEYSTONE_SETUP_DONE=1$' -Quiet)
+$done = (Test-Path -LiteralPath $keys) -and (Select-String -LiteralPath $keys -Pattern '^KEYSTONE_SETUP_DONE=1$' -Quiet)
 if (-not $done) { Step uv run keystone setup }
 else { Write-Host "Setup already done ($keys). Re-run it any time: uv run keystone setup" }
 Step uv run keystone doctor
 Step uv run keystone demo
 
 Write-Host ""
-$profile = ""
-if (Test-Path $keys) {
-    $m = Select-String -Path $keys -Pattern '^KEYSTONE_PROFILE=(.+)$' | Select-Object -First 1
-    if ($m) { $profile = " --profile " + $m.Matches[0].Groups[1].Value }
+$prof = ""
+if (Test-Path -LiteralPath $keys) {
+    $m = Select-String -LiteralPath $keys -Pattern '^KEYSTONE_PROFILE=(.+)$' | Select-Object -First 1
+    if ($m) { $prof = " --profile " + $m.Matches[0].Groups[1].Value }
 }
 Write-Host "Next:"
-Write-Host ('  uv run keystone job "Chase every late submittal"' + $profile + '   # a job, real model')
+Write-Host ('  uv run keystone job "Chase every late submittal"' + $prof + '   # a job, real model')
 Write-Host "  uv run keystone story A3     # open a finished run as a story"
 Write-Host "  uv run keystone serve        # the MCP server for Claude Desktop"

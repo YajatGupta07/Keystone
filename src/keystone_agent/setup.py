@@ -43,9 +43,10 @@ def parse_env(text: str) -> dict[str, str]:
         key = re.sub(r"^export\s+", "", key.strip()).strip()
         value = value.strip()
         if value[:1] in ("'", '"'):
-            if len(value) < 2 or value[-1] != value[0] or value[0] in value[1:-1]:
+            m = re.fullmatch(r"(['\"])((?:(?!\1).)*)\1(?:\s+#.*)?", value)
+            if not m:
                 continue
-            value = value[1:-1]
+            value = m.group(2)
         else:
             value = re.split(r"\s#", value, maxsplit=1)[0].strip()
         if key:

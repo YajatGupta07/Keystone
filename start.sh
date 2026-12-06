@@ -22,7 +22,7 @@ fi
 uv run keystone doctor
 uv run keystone demo
 
-PROFILE="$(sed -n 's/^KEYSTONE_PROFILE=//p' "$KEYS" 2>/dev/null | head -n 1)"
+PROFILE="$(sed -n 's/^KEYSTONE_PROFILE=//p' "$KEYS" 2>/dev/null | head -n 1)" || true
 echo
 echo "Next:"
 echo "  uv run keystone job \"Chase every late submittal\"${PROFILE:+ --profile $PROFILE}   # a job, real model"
