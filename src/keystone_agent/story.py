@@ -46,7 +46,6 @@ KIND_TITLES = {"plan_approved": "Plan approved", "memory_write": "Noted for next
 YOU = "presenter"  # the live UI's human approver; shown as "you"
 
 HINT = "run it first: keystone run {scenario} --mode replay --profile {profile}"
-HIDDEN = {"engine_note"}
 
 
 class RunMissing(FileNotFoundError):

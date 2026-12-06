@@ -287,9 +287,6 @@ EXCLUDED_REASONS: dict[str, str] = {
     "disagreement:specialist_output": "a specialist's answer failed the engine's own check or had the wrong shape; no order is placed on it",
     "disagreement:ship_vs_freight": "the vendor's ship date and the carrier's pickup date disagree; both cited, none picked",
 }
-# Not escalations at all: listed by list_refusals from their own events. The B6 close-out
-# outcome blocked_on_resubmit is not listed: its gate block is already an escalation.
-NON_ESCALATION_REFUSALS = frozenset({"approval_stale", "digest_mismatch"})
 
 
 def refusal_category(reason: str) -> str | None:
