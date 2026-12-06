@@ -42,7 +42,10 @@ def log_path() -> Path:
 
 def setup_logging() -> Path | None:
     """Attach the rotating file handler once; None (and no logging) if the file cannot be made."""
-    path = log_path()
+    try:
+        path = log_path()
+    except RuntimeError:  # no home directory (a bare environment)
+        return None
     for h in log.handlers:
         if isinstance(h, RotatingFileHandler) and Path(h.baseFilename) == path.resolve():
             return path
