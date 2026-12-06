@@ -112,6 +112,7 @@ from pydantic import BaseModel, Field, ValidationError
 from keystone_agent.harness.clock import VirtualClock, add_business_days
 from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable, ReplayMiss
+from keystone_agent.logs import log
 from keystone_agent.runtime.chase import (
     _unquoted,
     chase_action,
@@ -577,6 +578,7 @@ class Engine:
         except ToolUnavailable:
             self._mark_wake_error(ctx, "tool_unavailable")
         except LLMUnavailable as exc:  # includes ReplayMiss: recorded, then re-raised
+            log.warning("provider error job=%s: %s", ctx.job_id, exc)
             self._mark_wake_error(ctx, type(exc).__name__)
             raise
         # The terminal marker (ruling R24a): a wake with neither this nor a wake_error
@@ -606,6 +608,8 @@ class Engine:
             self.ledger.append(
                 job_id, EventKind.approval_granted, {"approval_id": approval_id, "by": by}, now
             )
+            log.info("approval granted approval=%s job=%s key=%s by=%s",
+                     approval_id, job_id, record.key, by)
         outcome = self.outbox.execute_approved(job_id, record.key, now)
         if outcome.status == "stale" and record.key not in self._closed(job_id):
             self.ledger.append(
@@ -659,6 +663,8 @@ class Engine:
             {"approval_id": approval_id, "note": note, "by": by},
             self.clock.now(),
         )
+        log.info("approval denied approval=%s job=%s key=%s by=%s",
+                 approval_id, job_id, record.key, by)
 
     def override_scope(self, job_id: str, by: str, note: str) -> None:
         """A human lifts the scope refusal of a refused job (R43 review). Human-only: it is no
@@ -4777,6 +4783,7 @@ class Engine:
     def _mark_wake_error(self, ctx: _Wake, error: str) -> None:
         """Log that this wake stopped early (``engine_note {wake_error}``; fold ignores it)."""
         self._append(ctx, EventKind.engine_note, {"wake_error": error})
+        log.warning("wake error job=%s error=%s", ctx.job_id, error)
         ctx.error = error
 
     def _close_out(self, ctx: _Wake, intent: IntentRecord | None, outcome: str) -> None:

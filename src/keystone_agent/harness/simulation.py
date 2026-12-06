@@ -61,6 +61,7 @@ from keystone_agent.harness.inject import (
 )
 from keystone_agent.harness.scenario import Scenario, parse_offset
 from keystone_agent.llm.gateway import Gateway, LLMUnavailable
+from keystone_agent.logs import log, set_run
 from keystone_agent.runtime.decisions import Action, EvidenceRef
 from keystone_agent.runtime.engine import Engine
 from keystone_agent.runtime.gate import Gate
@@ -211,6 +212,8 @@ class Simulation:
             json.loads((self.workdir / "run.json").read_text())["run_id"] if _resume
             else self._new_run_id(connectors is not None)
         )
+        set_run(self.run_id)
+        log.info("run %s scenario=%s", "resumed" if _resume else "started", scenario.id)
         self._router = (
             ChannelRouter(connectors[0], connectors[1], self.run_id) if connectors else None
         )

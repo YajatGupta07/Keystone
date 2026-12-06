@@ -30,3 +30,8 @@ def _isolated_key_files(tmp_path_factory, monkeypatch):
 def _no_ambient_operator_env(monkeypatch):
     monkeypatch.delenv("KEYSTONE_APPROVER", raising=False)
     monkeypatch.delenv("KEYSTONE_HTTP_TOKEN", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _keystone_home(tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("KEYSTONE_HOME", str(tmp_path_factory.mktemp("kshome")))

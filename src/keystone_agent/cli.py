@@ -58,6 +58,7 @@ from keystone_agent.host import Host, Mode, build_gateways, find_scenario
 from keystone_agent.llm import bench, routing_eval
 from keystone_agent.llm.cassette import CassetteCorrupt
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
+from keystone_agent.logs import setup_logging
 from keystone_agent.mcp.keystone_server import build_keystone_server
 from keystone_agent.mcp.specialists_server import build_specialists_server
 from keystone_agent.mcp.world_server import build_world_server
@@ -76,6 +77,7 @@ app = typer.Typer(
 def _utf8_streams() -> None:
     """Goals and quotes hold non-ASCII text; a redirected stdout on Windows (cp1252) would crash."""
     ks_setup.load_env()
+    setup_logging()
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
