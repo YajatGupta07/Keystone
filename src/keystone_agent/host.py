@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Literal
 
 from keystone_agent.config import PROFILES, Config, ProviderConfig
-from keystone_agent.connectors import auth, build_router
+from keystone_agent.connectors import build_adapters
 from keystone_agent.connectors.config import CHANNELS
 from keystone_agent.connectors.config import load_config as load_connector_config
 from keystone_agent.harness.scenario import Scenario, load_scenario
@@ -134,9 +134,8 @@ class Host:
             cfg = self.connectors[0] if self.connectors else load_connector_config()
             if cfg is None:
                 raise ValueError("live_channels needs ~/.config/keystone/connectors.toml")
-            # the Simulation owns the run id and builds the final router around these adapters
-            connectors = (cfg, self.connectors[1] if self.connectors
-                          else build_router(cfg, "").adapters)
+            # the Simulation owns the run id and builds its router around these adapters
+            connectors = (cfg, self.connectors[1] if self.connectors else build_adapters(cfg))
         path = self._scenarios().get(scenario_id)
         if path is None:
             raise ValueError(
@@ -232,10 +231,13 @@ class Host:
         """Local view only, no network call: per channel ok / auth_error / unreachable / disabled,
         from the config, credential presence and the latest errors of the live run. Never
         addresses, Slack ids or tokens: mapped parties are listed by id."""
+        from keystone_agent.connectors import auth  # lazy: the Google libraries are heavy
+
         cfg = self.connectors[0] if self.connectors else load_connector_config()
         live = self._sim is not None and self._sim.live
         if cfg is None:
-            return {"configured": False, "channels": {}, "mapped_parties": [], "live_run": live}
+            return {"configured": False, "channels": {}, "mapped_parties": [], "warnings": [],
+                    "live_run": live}
         google = auth.google_status() in ("valid", "expired, will refresh")
         creds = {"gmail": google, "calendar": google, "slack": bool(auth.slack_token())}
         errors = self._sim.channel_errors() if live else {}
@@ -244,8 +246,14 @@ class Host:
             else "auth_error" if not creds[c] else errors.get(c, "ok")
             for c in CHANNELS
         }
+        warnings = [  # ids only: a mapped party none of whose channels is on stays simulated
+            f"{pid} has no enabled channel and stays simulated"
+            for pid, m in cfg.parties.items()
+            if not ((m.email and cfg.enabled & {"gmail", "calendar"})
+                    or (m.slack_user and "slack" in cfg.enabled))
+        ]
         return {"configured": True, "channels": channels, "mapped_parties": list(cfg.parties),
-                "live_run": live}
+                "warnings": warnings, "live_run": live}
 
     def status(self) -> dict:
         sim = self.sim

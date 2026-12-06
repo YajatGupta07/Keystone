@@ -48,9 +48,12 @@ from keystone_agent.harness.clock import Timer, VirtualClock, add_business_days
 from keystone_agent.harness.faults import FaultInjector, FaultRule, SimulatedCrash
 from keystone_agent.harness.inject import (
     ApproverAway,
+    DateSlip,
     Duplicate,
     KillRestart,
+    PriceChange,
     ToolOutage,
+    VendorReply,
     parse_event,
     render_message,
     validate_against_world,
@@ -460,6 +463,7 @@ class Simulation:
         self._require_job()
         ev = parse_event(event)
         validate_against_world(ev, self._store)
+        self._refuse_fabricated(ev)
         now = self._clock.now()
         at = now if ev.at is None else parse_offset(ev.at, self.start)
         if at < now:
@@ -471,6 +475,22 @@ class Simulation:
         if self._engine.state(self._job_id).status == "done":
             note = "the job is done and no longer wakes; the event only reaches the world"
         return {"kind": ev.kind, "at": at.isoformat(), "note": note}
+
+    def _refuse_fabricated(self, ev: Any) -> None:
+        """Hard rule 1: in a live run a mapped party is a real person, so nobody may make up
+        their email (reply, date slip, price change, away notice) or re-deliver their message."""
+        if isinstance(ev, VendorReply | ApproverAway):
+            pid = ev.party_id
+        elif isinstance(ev, DateSlip | PriceChange):
+            pid = ev.party_id or self._store.get("submittal", ev.submittal_id)["vendor_id"]
+        elif isinstance(ev, Duplicate):
+            pid = self._store.get("message", ev.message_id)["from_party"]
+        else:
+            return
+        if pid in self._mapped:
+            raise ValueError(
+                f"{ev.kind} would fabricate an email from {pid}, a real party in this live run"
+            )
 
     def _fire_injection(self, data: dict) -> str | None:
         """Apply a fired ``inject`` timer; return the wake reason it calls for, if any."""
@@ -635,13 +655,19 @@ class Simulation:
                     out[p["channel"]] = (
                         "auth_error" if err.startswith("ConnectorAuthError") else "unreachable"
                     )
+        via: dict[str, str] = {}  # idempotency key -> the real channel that carried it
+        for e in self._store.events():
+            x = e.payload.get("external")
+            rec = e.payload.get("message") or e.payload.get("data") or {}
+            if isinstance(x, dict) and rec.get("idempotency_key") and "channel" in x:
+                via[rec["idempotency_key"]] = x["channel"]
         sent: dict[str, str] = {}
         for e in self._ledger.events():
             if e.kind is EventKind.effect_failed and e.payload.get("error") == "connector_auth":
                 if ch := e.payload.get("channel"):
                     sent[ch] = "auth_error"
-            elif e.kind in (EventKind.effect_executed, EventKind.effect_confirmed):
-                sent.clear()
+            elif e.kind is EventKind.effect_executed:
+                sent.pop(via.get(e.payload["key"], ""), None)  # only that channel recovered
         return {**sent, **out}
 
     def _job_running(self) -> bool:
@@ -773,6 +799,8 @@ class Simulation:
             message = self._store.get("message", mid)
             if message is None:
                 raise ValueError(f"duplicate_delivery of unknown message {mid!r}")
+            if message["from_party"] in self._mapped:
+                return None  # a real party's message is never replayed by the simulation
             self._store.append(
                 "message_delivered", {"message": message}, now, cause="duplicate_delivery"
             )

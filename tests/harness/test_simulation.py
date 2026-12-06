@@ -598,3 +598,111 @@ def test_live_run_never_auto_approves_mapped_recipient(tmp_path):
         assert len(adapters["gmail"].delivered) == 1
     finally:
         s.close()
+
+
+def test_live_sim_inject_refuses_fabricated_mapped_party_events(tmp_path):
+    s, _ = vsim(tmp_path)
+    try:
+        s.start_job()
+        for ev in (
+            {"kind": "vendor_reply", "party_id": "V-VOLTA", "body": "We ship Friday."},
+            {"kind": "approver_away", "party_id": "V-VOLTA", "until": "2027-02-01"},
+            {"kind": "date_slip", "submittal_id": "S-262300-01", "new_date": "2027-02-01"},
+            {"kind": "price_change", "submittal_id": "S-262300-01", "new_price": "USD 1"},
+        ):
+            with pytest.raises(ValueError, match="real party"):
+                s.inject(ev)
+        mid = s.world.next_message_id()
+        s.store.append("message_delivered", {"message": {
+            "id": mid, "channel": "email", "thread_id": "T-x", "from_party": "V-VOLTA",
+            "to_party": AGENT_ID, "sent_at": START.isoformat(), "subject": "s", "body": "b",
+            "language": "en"}}, START, cause="connector")
+        with pytest.raises(ValueError, match="real party"):
+            s.inject({"kind": "duplicate", "message_id": mid})
+        assert s.clock.pending["inject"] == 0  # nothing was scheduled
+        s.inject({"kind": "vendor_reply", "party_id": "V-DYNAGEN", "body": "We ship Friday."})
+        s.inject({"kind": "tool_outage", "tool": "mail_send", "hours": 1})
+        assert s.clock.pending["inject"] == 2
+        # a scenario duplicate_delivery of that real message is skipped, too
+        s.clock.schedule(s.clock.now(), {"kind": "duplicate_delivery", "data": {"message_id": mid}})
+        s.step_until(s.clock.now() + timedelta(minutes=1))
+        assert len(s.store.query("message", from_party="V-VOLTA")) == 1
+    finally:
+        s.close()
+
+
+def test_npc_skipped_for_mapped_party_whose_channel_is_disabled(tmp_path):
+    cfg = ConnectorConfig(enabled={"slack"}, slack_team_channel="CTEAM0001",
+                          parties={"V-VOLTA": PartyMap(email="volta@example.test")})
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True,
+                   connectors=(cfg, {"slack": FakeAdapter("slack")}))
+    try:  # gmail is off, so routing does not cover V-VOLTA: only the skip keeps its script out
+        s.start_job()
+        s.step_until(START + timedelta(days=5))
+        assert [m for m in s.store.query("message") if m["from_party"] == "V-VOLTA"] == []
+        assert [m for m in s.store.query("message") if m["from_party"] == "V-DYNAGEN"]
+    finally:
+        s.close()
+
+
+def test_scripted_rsvp_skipped_for_mapped_party(tmp_path):
+    from keystone_agent.harness.scenario import ScriptedRsvp
+
+    rsvp = ScriptedRsvp(party_id="V-VOLTA", at="day+1 10:00", response="accepted", about=["x"])
+    scenario = load_scenario(A3).model_copy(update={"rsvps": [rsvp]})
+    live = Simulation(scenario, tmp_path / "a", gw(), gw(),
+                      connectors=(VENDOR_CONFIG, {"gmail": FakeAdapter("gmail")}))
+    plain = Simulation(scenario, tmp_path / "b", gw(), gw())
+    try:
+        assert plain.clock.pending["rsvp"] == 1
+        assert live.clock.pending["rsvp"] == 0
+    finally:
+        live.close()
+        plain.close()
+
+
+def test_live_run_meeting_and_po_with_mapped_party_wait_for_a_human(tmp_path):
+    from keystone_agent.runtime.decisions import Action, EvidenceRef
+    from keystone_agent.runtime.engine import _Wake
+
+    s, _ = vsim(tmp_path, auto_approve=True)
+    try:
+        s.start_job()
+        meeting = Action(
+            type="schedule_meeting", step_id="m1", target={}, confidence=0.9, rationale="sync",
+            args={"title": "Sync", "start": "2027-01-12T10:00:00", "end": "2027-01-12T11:00:00",
+                  "attendees": ["P-PM", "V-VOLTA"], "about": [], "agenda": "x"},
+            evidence=[EvidenceRef(kind="record", id="S-262300-01")],
+        )
+        ctx = _Wake(job_id=s.job_id, now=s.clock.now(), seen_messages=set(), raised=set())
+        s.engine._submit(ctx, meeting)
+        s.step_until(START + timedelta(hours=6))
+        waiting = {i.action.type for i in s.engine.state(s.job_id).intents.values()
+                   if i.status == "awaiting_approval"}
+        assert "schedule_meeting" in waiting  # not auto-approved
+        po = Action(type="issue_po", step_id="p1", target={"party_id": "V-VOLTA", "package": "PKG"},
+                    args={}, confidence=0.9, rationale="order", evidence=[])
+        assert s._real_party(po) and s._real_party(meeting)
+        other = po.model_copy(update={"target": {"party_id": "V-DYNAGEN"}})
+        assert not s._real_party(other)
+    finally:
+        s.close()
+
+
+def test_channel_errors_recover_per_channel(tmp_path):
+    from keystone_agent.runtime.ledger import EventKind
+
+    s, _ = vsim(tmp_path)
+    try:
+        s.start_job()
+        for ch in ("gmail", "slack"):
+            s.ledger.append(s.job_id, EventKind.effect_failed,
+                            {"key": f"k-{ch}", "error": "connector_auth", "channel": ch}, START)
+        s.store.append("message_delivered", {
+            "message": {"id": "M-9", "idempotency_key": "k-gmail"},
+            "external": {"channel": "gmail", "id": "g1"}}, START)
+        assert s.channel_errors() == {"gmail": "auth_error", "slack": "auth_error"}
+        s.ledger.append(s.job_id, EventKind.effect_executed, {"key": "k-gmail", "result": {}}, START)
+        assert s.channel_errors() == {"slack": "auth_error"}  # only gmail recovered
+    finally:
+        s.close()

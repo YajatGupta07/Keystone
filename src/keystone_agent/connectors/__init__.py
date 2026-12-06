@@ -6,6 +6,10 @@ from keystone_agent.connectors.router import ChannelRouter
 
 
 def build_router(config: ConnectorConfig, run_id: str) -> ChannelRouter:
+    return ChannelRouter(config, build_adapters(config), run_id)
+
+
+def build_adapters(config: ConnectorConfig) -> dict:
     """Real adapters for the ``enabled`` channels only. Token callables are lazy: a missing or
     expired credential raises ConnectorAuthError when first used (an escalation), never at load."""
     from keystone_agent.connectors import auth
@@ -39,4 +43,4 @@ def build_router(config: ConnectorConfig, run_id: str) -> ChannelRouter:
             slack_token, need(config.slack_team_channel, "slack_team_channel"),
             config.slack_jobs_channel,
         )
-    return ChannelRouter(config, adapters, run_id)
+    return adapters

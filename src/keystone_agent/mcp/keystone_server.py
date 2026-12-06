@@ -57,6 +57,7 @@ class ConnectorsStatus(BaseModel):
     configured: bool
     channels: dict[str, str]  # gmail / calendar / slack: ok, auth_error, unreachable or disabled
     mapped_parties: list[str]  # party ids only, never addresses or Slack ids
+    warnings: list[str] = Field(default_factory=list)  # ids only
     live_run: bool
 
 
@@ -449,7 +450,8 @@ def build_keystone_server(host: Host) -> MCPServer:
         - duplicate: message_id (re-deliver an existing message);
         - tool_outage: tool (e.g. mail_send), hours;
         - kill_restart: (kill and restart Keystone's process).
-        Unknown parties, submittals or messages are refused, never invented. In replay mode
+        Unknown parties, submittals or messages are refused, never invented. In a live-channels
+        run, events that would speak for a mapped (real) party are refused too. In replay mode
         a free-text event is not in the cassette, so the next sim_advance returns a
         ReplayMiss error: use live mode for unscripted events."""
         fields = {

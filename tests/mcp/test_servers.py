@@ -1008,7 +1008,6 @@ async def test_world_server_lists_meetings(host):
 from keystone_agent.connectors import auth
 from keystone_agent.connectors.base import ConnectorAuthError, InboundItem
 from keystone_agent.connectors.config import ConnectorConfig, PartyMap
-from keystone_agent.connectors.router import ChannelRouter
 from keystone_agent.testing.fake_connectors import FakeAdapter
 
 LIVE_CFG = ConnectorConfig(
@@ -1028,8 +1027,7 @@ def live(monkeypatch):
     """Config present, adapters fake, credentials stubbed: no file, network or token touched."""
     adapters = {c: FakeAdapter(c) for c in ("gmail", "slack")}
     monkeypatch.setattr(host_module, "load_connector_config", lambda: LIVE_CFG)
-    monkeypatch.setattr(host_module, "build_router",
-                        lambda cfg, run_id: ChannelRouter(cfg, adapters, run_id))
+    monkeypatch.setattr(host_module, "build_adapters", lambda cfg: adapters)
     monkeypatch.setattr(auth, "google_status", lambda: "valid")
     monkeypatch.setattr(auth, "slack_token", lambda: "placeholder-slack-credential")
     return adapters
@@ -1043,7 +1041,8 @@ async def test_live_load_without_config_is_tool_error(host, monkeypatch):
         assert result.is_error
         assert "live_channels needs ~/.config/keystone/connectors.toml" in str(result.content)
         off = await call(c, "connectors_status")
-    assert off == {"configured": False, "channels": {}, "mapped_parties": [], "live_run": False}
+    assert off == {"configured": False, "channels": {}, "mapped_parties": [], "warnings": [],
+                   "live_run": False}
 
 
 @pytest.mark.anyio
@@ -1092,3 +1091,32 @@ async def test_live_advance_without_job_polls_instead_of_refusing(host, live):
         assert (await call(c, "sim_advance", {"hours": 1}))["job_id"] == "J-0001"
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})  # simulated: still refuses
         assert (await c.call_tool("sim_advance", {"hours": 1})).is_error
+
+
+@pytest.mark.anyio
+async def test_live_sim_inject_refuses_events_from_mapped_parties(host, live):
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3", "live_channels": True})
+        await call(c, "start_job")
+        for ev in (
+            {"kind": "vendor_reply", "party_id": "V-VOLTA", "body": "We ship Friday."},
+            {"kind": "date_slip", "submittal_id": "S-262300-01", "new_date": "2027-02-01"},
+        ):
+            r = await c.call_tool("sim_inject", ev)
+            assert r.is_error and "real party" in str(r.content)
+        ok = await call(c, "sim_inject", {
+            "kind": "vendor_reply", "party_id": "V-DYNAGEN", "body": "We ship Friday."})
+        assert ok["kind"] == "vendor_reply"
+        assert (await call(c, "sim_inject", {"kind": "tool_outage", "tool": "mail_send",
+                                             "hours": 1}))["kind"] == "tool_outage"
+
+
+@pytest.mark.anyio
+async def test_connectors_status_warns_about_party_without_enabled_channel(host, live, monkeypatch):
+    cfg = ConnectorConfig(enabled={"slack"}, slack_team_channel="CTEAM0001",
+                          parties={"V-VOLTA": PartyMap(email="volta@example.test"),
+                                   "P-PM": PartyMap(slack_user="U0000000099")})
+    monkeypatch.setattr(host_module, "load_connector_config", lambda: cfg)
+    async with Client(build_keystone_server(host)) as c:
+        status = await call(c, "connectors_status")
+    assert status["warnings"] == ["V-VOLTA has no enabled channel and stays simulated"]
