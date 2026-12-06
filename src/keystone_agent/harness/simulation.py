@@ -311,7 +311,10 @@ class Simulation:
         self._done_uids = {
             e.payload["timer_uid"] for e in self._store.events() if e.payload.get("timer_uid")
         }
-        seen = [p["uid"] for _, p in pending if "uid" in p] + list(self._done_uids)
+        seen = (
+            [p["uid"] for _, p in pending if "uid" in p] + list(self._done_uids)
+            + [r["uid"] for r in fault_rules if r.get("uid")]  # an outage's uid is not reused
+        )
         self._clock.next_uid = 1 + max((int(u[1:]) for u in seen if u[1:].isdigit()), default=0)
         self._job_id, self._restarts = job_id, restarts
         assert self.npc is not None
@@ -319,7 +322,8 @@ class Simulation:
         for m in self._store.query("message", from_party=AGENT_ID):  # replies the dead process
             self.npc.on_outbound(Message.model_validate(m))  # never got to schedule (idempotent)
         for meeting in self._store.query("meeting"):
-            self.npc.on_meeting(meeting)
+            if not meeting.get("external_id"):  # a real meeting never reaches a scripted NPC
+                self.npc.on_meeting(meeting)
         if job_id:
             # an approval is "scheduled" if its timer is back or it is no longer awaiting; an
             # awaiting one with neither (killed inside the approve handler) is rescheduled below
@@ -617,6 +621,8 @@ class Simulation:
         now = self._clock.now()
         record = {"inject": ev.model_dump(mode="json", exclude_none=True), "timer_uid": uid}
         if isinstance(ev, ToolOutage):
+            # no timer_uid: the saved faults, not this event, decide whether the outage applied
+            record["outage_uid"] = record.pop("timer_uid")
             if any(r["uid"] == uid for r in self.faults.snapshot() if uid):
                 return None  # the rule came back with the saved faults
             self.faults.add(
@@ -914,12 +920,12 @@ class Simulation:
         if kind == "rsvp":
             return self._fire_rsvp(p, now)
         if kind == "approve":
-            awaiting = any(
-                i.approval_id == p["approval_id"] and i.status == "awaiting_approval"
-                for i in self._engine.state(self._job_id).intents.values()
-            )
-            if not awaiting:
-                return None
+            awaiting = [
+                i for i in self._engine.state(self._job_id).intents.values()
+                if i.approval_id == p["approval_id"] and i.status == "awaiting_approval"
+            ]
+            if not awaiting or self._real_party(awaiting[0].action):
+                return None  # a mapped party is a real person: only a human may approve
             self._call(lambda e: e.approve(p["approval_id"], by="auto"))
             return "approval"
         if kind == "approval":  # a human approved or rejected since the last step

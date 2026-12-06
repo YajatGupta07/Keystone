@@ -275,3 +275,87 @@ def test_cli_resume_reports_a_model_outage_cleanly(tmp_path, monkeypatch):
     assert res.exit_code != 0
     assert isinstance(res.exception, SystemExit), repr(res.exception)  # no traceback
     assert "model" in res.output
+
+
+class _Kill(BaseException):
+    pass
+
+
+def test_kill_after_outage_write_resumes_with_the_rule_and_no_uid_reuse(tmp_path):
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True)
+    s.start_job()
+    s.inject({"kind": "tool_outage", "tool": "mail_send", "hours": 1})
+    orig = s.store.append
+
+    def append(kind, payload, *a, **k):
+        r = orig(kind, payload, *a, **k)
+        if kind == "sim_event" and "inject" in payload:
+            raise _Kill()  # dies right after the world write, before _save_state
+        return r
+
+    s.store.append = append
+    with pytest.raises(_Kill):
+        s.step_until(s.clock.now())
+    s.close()
+    r = Simulation.resume(tmp_path, gw(), gw(), auto_approve=True)
+    try:
+        r.step_until(r.clock.now())
+        assert len([x for x in r.faults.snapshot() if x["uid"]]) == 1
+        for tool in ("records_get", "records_query", "schedule_get", "contacts_get"):
+            r.inject({"kind": "tool_outage", "tool": tool, "hours": 1})
+            r.step_until(r.clock.now())
+        assert len([x for x in r.faults.snapshot() if x["uid"]]) == 5
+    finally:
+        r.close()
+
+
+def test_resume_never_reuses_an_applied_outages_uid(tmp_path):
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True)
+    s.start_job()
+    s.inject({"kind": "tool_outage", "tool": "mail_send", "hours": 1})
+    s.step_until(s.clock.now())
+    first = {x["uid"] for x in s.faults.snapshot() if x["uid"]}
+    assert len(first) == 1
+    s.close()
+    r = Simulation.resume(tmp_path, gw(), gw(), auto_approve=True)
+    try:
+        r.inject({"kind": "tool_outage", "tool": "records_get", "hours": 1})
+        r.step_until(r.clock.now())
+        assert len({x["uid"] for x in r.faults.snapshot() if x["uid"]}) == 2
+    finally:
+        r.close()
+
+
+def test_resume_does_not_replay_real_meetings_to_the_npcs(tmp_path, monkeypatch):
+    from keystone_agent.world.models import Meeting
+    from keystone_agent.world.npc import NpcEngine
+
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True)
+    s.start_job()
+    for n, ext in ((1, "cal-ext-1"), (2, None)):
+        m = Meeting(id=f"MTG-90{n}", title="t", start=START, end=START + timedelta(hours=1),
+                    attendees=["V-VOLTA"], external_id=ext)
+        s.store.append("entity_upsert", {"entity": "meeting", "id": m.id,
+                                         "data": m.model_dump(mode="json")}, START, cause="engine")
+    s.close()
+    seen: list[str] = []
+    monkeypatch.setattr(NpcEngine, "on_meeting", lambda self, m: seen.append(m["id"]))
+    Simulation.resume(tmp_path, gw(), gw(), auto_approve=True).close()
+    assert seen == ["MTG-902"]  # the real one (external id) is never fed to a scripted NPC
+
+
+def test_approve_timer_skips_an_intent_that_turned_real_since_it_was_scheduled(tmp_path):
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=False)
+    try:
+        s.start_job()
+        s.step_until(START + timedelta(hours=6))
+        aid = s.awaiting_approvals()[0]
+        intent = next(i for i in s.engine.state(s.job_id).intents.values()
+                      if i.approval_id == aid)
+        s._mapped = {intent.action.target["party_id"]}  # the recipient is a real person now
+        timer = type("T", (), {"payload": {"kind": "approve", "approval_id": aid, "uid": "ux"},
+                               "at": s.clock.now()})()
+        assert s._handle(timer) is None
+        assert aid in s.awaiting_approvals()
+    finally:
+        s.close()
