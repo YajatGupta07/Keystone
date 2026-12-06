@@ -372,7 +372,7 @@ A cassette key is a hash of the exact prompt. Tasks 4, 7, 14, 15 and 16 changed 
 | Topic | File |
 |---|---|
 | Binding design spec | `docs/keystone-design.md` |
-| Handoff state | `docs/HANDOFF.md` (partly stale: says 262 tests, R1–R34) |
+| Handoff state | `docs/handoff/HANDOFF-2026-11-28-phase-0-1.md` (partly stale: says 262 tests, R1–R34) |
 | Rulings and progress | `docs/handoff/build-ledger.md` |
 | Phase 0+1 plan | `docs/superpowers/plans/2026-11-27-keystone-phase0-1-durable-core.md` |
 | Phase 2 plan | `docs/superpowers/plans/2026-11-28-keystone-phase2-trust.md` |
