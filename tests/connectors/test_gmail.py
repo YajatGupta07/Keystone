@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from keystone_agent.connectors.base import ConnectorAuthError
-from keystone_agent.connectors.gmail import GmailAdapter
+from keystone_agent.connectors.gmail import GmailAdapter, _authenticated
 from keystone_agent.harness.faults import ToolUnavailable
 
 EXT = "ab12" * 16
@@ -318,3 +318,40 @@ def test_gmail_token_called_per_request_and_auth_propagates():
 
     with pytest.raises(ConnectorAuthError):
         adapter(lambda r: httpx.Response(200, json={}), token=bad).fetch_new({"after": 0})
+
+
+def ar(value):
+    return [{"name": "Authentication-Results", "value": value}]
+
+
+@pytest.mark.parametrize("value", [
+    ("mx.google.com; spf=pass (domain of dmarc=pass@evil.test ok) smtp.mailfrom=dmarc=pass@evil.test;"
+     " dmarc=fail (p=NONE) header.from=example.test"),
+    ("mx.google.com; spf=softfail (domain of dkim=pass@evil.test) smtp.mailfrom=dkim=pass@evil.test;"
+     " dmarc=fail header.from=example.test"),
+    "mx.google.com; dmarc=pass (p=NONE) header.from=evil.test",
+    "mx.google.com; dkim=pass",
+    "mx.google.com; dmarc=pass",
+    'mx.google.com; spf=pass smtp.mailfrom="a;dmarc=pass header.from=example.test"@evil.test',
+    "mx.google.com; spf=pass (c (nested; dmarc=pass header.from=example.test) x) smtp.mailfrom=a@b",
+    "mx.google.com; dkim=pass header.i=@evilexample.test",
+    "mx.google.com; dmarc=pass header.from=sub.example.test",
+])
+def test_gmail_auth_gate_rejects_injection(value):
+    assert not _authenticated(ar(value), "vendor@example.test")
+
+
+@pytest.mark.parametrize("value", [
+    "mx.google.com; dkim=pass header.i=@sub.example.test header.s=s",
+    "mx.google.com; dkim=pass header.i=user@example.test",
+    "MX.GOOGLE.COM; DKIM=PASS header.d=EXAMPLE.test",
+    "mx.google.com; spf=pass (c) smtp.mailfrom=a@b; dmarc=pass (p=REJECT) header.from=Example.Test",
+])
+def test_gmail_auth_gate_accepts_aligned(value):
+    assert _authenticated(ar(value), "vendor@example.test")
+
+
+def test_gmail_non_string_page_token_is_unavailable():
+    a = adapter(lambda r: httpx.Response(200, json={"messages": [], "nextPageToken": 5}))
+    with pytest.raises(ToolUnavailable):
+        a.fetch_new({"after": 0})

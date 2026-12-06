@@ -18,9 +18,9 @@ from keystone_agent.harness.faults import ToolUnavailable
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 _HEX = re.compile(r"[0-9a-f]+")
 _QUOTE_HEAD = re.compile(r"^(On .+ wrote:|-{2,}\s*Original Message\s*-{2,})$", re.IGNORECASE)
-_PASS = re.compile(r"\b(dkim|dmarc)=pass\b([^;]*)", re.IGNORECASE)
-_SIGNER = re.compile(r"header\.(?:i|d)=@?([\w.-]+)", re.IGNORECASE)
-OVERLAP = 600  # seconds: re-read recent mail so a late-indexed message is not lost; deduped downstream
+# Re-read recent mail so a late-indexed message is not lost. The poller (Task 17) must dedupe on
+# external_id; the skipped_* counters over-count inside this window.
+OVERLAP = 600
 MAX_PAGES = 20
 
 
@@ -48,22 +48,57 @@ def _plain_part(part: dict) -> str:
     return ""
 
 
+def _strip_comments_and_quotes(value: str) -> str:
+    """Drop RFC 5322 comments (nested) and quoted strings, so text a sender controls (a comment,
+    a quoted local part) can never look like a result."""
+    out, depth, quoted, i = [], 0, False, 0
+    while i < len(value):
+        c = value[i]
+        if c == "\\" and (depth or quoted):
+            i += 2
+            continue
+        if quoted:
+            quoted = c != '"'
+        elif depth:
+            depth += (c == "(") - (c == ")")
+        elif c == '"':
+            quoted = True
+        elif c == "(":
+            depth = 1
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _aligned(signer: str, domain: str) -> bool:
+    signer = signer.rpartition("@")[2].lower()
+    return signer == domain or signer.endswith("." + domain)
+
+
 def _authenticated(headers: list[dict], sender: str) -> bool:
-    """Gmail's own (topmost) Authentication-Results shows dmarc=pass, or dkim=pass signed by the
-    sender's domain. A sender cannot forge the topmost header: Gmail prepends its own."""
+    """Gmail's own (topmost) Authentication-Results has a result segment that starts with
+    dkim=pass signed by the From domain (or a subdomain), or dmarc=pass for exactly the From
+    domain. Only whole segments count: never text inside comments, quotes or smtp.mailfrom."""
     values = [h["value"] for h in headers if h["name"].lower() == "authentication-results"]
-    if not values or values[0].split(";")[0].strip().lower() != "mx.google.com":
+    if not values:
         return False
-    domain = sender.rpartition("@")[2]
-    for kind, rest in _PASS.findall(values[0]):
-        signer = _SIGNER.search(rest)
-        if kind.lower() == "dmarc" or not signer or _same_domain(signer[1].lower(), domain):
+    first, *segments = _strip_comments_and_quotes(values[0]).split(";")
+    if not first.split() or first.split()[0].lower() != "mx.google.com":
+        return False
+    domain = sender.rpartition("@")[2].lower()
+    for seg in segments:
+        tokens = seg.split()
+        if not tokens:
+            continue
+        props = {k.lower(): v for k, _, v in (t.partition("=") for t in tokens[1:]) if v}
+        head = tokens[0].lower()
+        if head == "dmarc=pass" and props.get("header.from", "").lower() == domain:
+            return True
+        signers = [props[k] for k in ("header.d", "header.i") if k in props]
+        if head == "dkim=pass" and signers and all(_aligned(x, domain) for x in signers):
             return True
     return False
-
-
-def _same_domain(signer: str, domain: str) -> bool:
-    return signer == domain or signer.endswith("." + domain)
 
 
 def _refs(data: dict) -> list[dict]:
@@ -129,6 +164,8 @@ class GmailAdapter:
             data = self._call("GET", "/messages", params={**params, **({"pageToken": token} if token else {})})
             refs += _refs(data)
             token = data.get("nextPageToken")
+            if token is not None and not isinstance(token, str):
+                raise ToolUnavailable("gmail: bad page token")
             if not token:
                 return refs
         raise ToolUnavailable("gmail: too many result pages")
