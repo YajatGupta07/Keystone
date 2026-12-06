@@ -13,6 +13,8 @@ simulated days (late replies, silence, outages, duplicate mail, being killed and
 never sends the same email twice. Everything runs inside **Project Alpha**, a synthetic project
 world: every vendor, person and address is fictional (`@example.test`).
 
+Live held-out results: [`docs/RESULTS.md`](docs/RESULTS.md).
+
 New here? Read [`docs/KEYSTONE-FOR-EVERYONE.md`](docs/KEYSTONE-FOR-EVERYONE.md), the complete
 plain-language guide to the whole project.
 

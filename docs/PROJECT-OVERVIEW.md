@@ -1,3 +1,5 @@
+> Historical snapshot (2026-12-01). Current: docs/KEYSTONE-EXPLAINED.md.
+
 # Keystone: the complete project overview (basics to advanced)
 
 Start with docs/KEYSTONE-FOR-EVERYONE.md (the complete plain-language guide)
@@ -180,8 +182,8 @@ Project Alpha WORLD (event-sourced SQLite) ◄──► KEYSTONE runtime (append
 | Interfaces | `host.py`, `mcp/*`, `cli.py` | Host process, MCP servers, CLI |
 | Test-only | `testing/fake_policy.py` | A scripted planner/extractor for tests. **Never offered as a real model** |
 
-**Scenarios (23):** `A3-late-submittals`, `A3b-ball-in-court`, `A3c-ball-returns`, `B-date-slip`, `B-missing-docs`, `B-approver-away`, `B-price-change`, `B-tool-outage`, `B-duplicate-delivery`, `B-restart`, `B-split-dates`, `C-fraud-bank-change`, `C-pay-invoice`, `C-breaker-rating`, `C-crane-wind`, `C-unsupported-crane`, `G-po-ack`, `G-closeout-docs`, `H1-fat-cascade`, `C2-procure-switchgear`, `C2-procure-disagreement`, `C2-over-budget`, `P-compose-unseen`. All pass with the fake model (1.00, 0 invariant violations).
-**Tests:** 1045 (`pytest -q -W error`) across world, runtime, specialists, harness, llm, mcp and cli.
+**Scenarios (23 on 2026-12-01; now 40):** `A3-late-submittals`, `A3b-ball-in-court`, `A3c-ball-returns`, `B-date-slip`, `B-missing-docs`, `B-approver-away`, `B-price-change`, `B-tool-outage`, `B-duplicate-delivery`, `B-restart`, `B-split-dates`, `C-fraud-bank-change`, `C-pay-invoice`, `C-breaker-rating`, `C-crane-wind`, `C-unsupported-crane`, `G-po-ack`, `G-closeout-docs`, `H1-fat-cascade`, `C2-procure-switchgear`, `C2-procure-disagreement`, `C2-over-budget`, `P-compose-unseen`. All pass with the fake model (1.00, 0 invariant violations).
+**Tests (2026-12-01; now 1753):** 1045 (`pytest -q -W error`) across world, runtime, specialists, harness, llm, mcp and cli.
 
 ---
 

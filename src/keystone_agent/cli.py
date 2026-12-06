@@ -70,12 +70,16 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,  # tracebacks must never print API keys
 )
 
-
-
 @app.callback()
-def _load_saved_keys() -> None:
-    """Every command starts by filling unset variables from ./.env and ~/.config/keystone/keys.env."""
+def _utf8_streams() -> None:
+    """Goals and quotes hold non-ASCII text; a redirected stdout on Windows (cp1252) would crash."""
     ks_setup.load_env()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError, OSError):
+            pass  # a captured or already-closed stream
+
 
 
 _PROFILE_NAMES = " or ".join(PROFILES)
@@ -290,6 +294,8 @@ def eval_generated(
         seed_ids = _seed_list(seeds)
     except ValueError as e:
         raise typer.BadParameter(str(e), param_hint="--seeds") from e
+    if not seed_ids:
+        raise typer.BadParameter("no seeds in that range (low-high, e.g. 1-20)", param_hint="--seeds")
     cfg = None if fake else _load(config, profile, mode)
     rate: dict[str, list[int]] = {}
     problems: list[str] = []
@@ -563,7 +569,7 @@ def serve_world(
     # no model is called here, so skip the live key check (mode "replay" in _load)
     host = Host(_load(config, None, "replay"), REPO_ROOT / "runs" / "serve", "live", repo_root=REPO_ROOT)
     try:
-        host.load_scenario(find_scenario(REPO_ROOT, scenario).id)
+        host.load_scenario(scenario if Path(scenario).is_file() else find_scenario(REPO_ROOT, scenario).id)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
     server = build_servers(host, allow_writes=world_writes)["alpha-world"]
@@ -694,6 +700,9 @@ def eval_general(
     if only:
         wanted = {s.strip() for s in only.split(",")}
         cases = [c for c in cases if c.id in wanted]
+    if not cases:
+        typer.echo("no goals selected (check --only and --goals); nothing run, no report written", err=True)
+        raise typer.Exit(1)
     planner, extractor = build_gateways(cfg, "general-eval", mode, REPO_ROOT)  # type: ignore[arg-type]
     rows = []
     for case in cases:
@@ -705,8 +714,10 @@ def eval_general(
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
     typer.echo(f"wrote {out}")
-    if rows and all(r.passed is None for r in rows):
+    if all(r.passed is None for r in rows):
         typer.echo("warning: no model answered; is the provider reachable?", err=True)
+        raise typer.Exit(1)
+    if any(r.passed is not True for r in rows):  # a failed goal (or one the model never reached) is not a pass
         raise typer.Exit(1)
 
 

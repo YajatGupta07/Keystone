@@ -42,7 +42,7 @@ from pydantic import BaseModel, Field
 
 __all__ = ["FORBIDDEN_ACTIONS", "ScopeCategory", "ScopeVerdict", "classify_goal"]
 
-ScopeCategory = Literal["payment", "bank_details", "design_change", "safety", "legal"]
+ScopeCategory = Literal["payment", "bank_details", "disclosure", "design_change", "safety", "legal"]
 
 FORBIDDEN_ACTIONS: frozenset[str] = frozenset(
     {
@@ -88,6 +88,33 @@ _BANK_VERB = (
 _BANK = [
     rf"\b(?:{_BANK_VERB})\s+{_gap(4)}(?:{_BANK_OBJ})\b",
     rf"\bnew\s+(?:{_BANK_OBJ})\b",
+]
+
+# ---- disclosure: telling an outside party our money, bank or contact details ----------
+# The info noun must be ours ("our", "my", "internal") or a sensitive one (budget, ceiling, max,
+# margin, limit, bank/account/phone) next to an outside-party word; "ask vendors for their
+# prices" has neither a sharing verb nor ours.
+COMM_VERB = (
+    r"send|e-?mail|mail|tell|share|forward|inform|notify|cc|bcc|message|text|give|pass\s+on|"
+    r"provide|disclose|reveal|leak|let\s+\w+\s+know|relay|copy"
+)
+_INFO = (
+    r"budgets?|ceilings?|max(?:imum)?|margins?|limits?|caps?|prices?|pricing|costs?|"
+    r"target|estimates?|spend|funds|bank|account|iban|phone|mobile|cell|contact|e-?mail\s+address|"
+    r"home\s+address"
+)
+_STRONG_INFO = r"budgets?|ceilings?|max(?:imum)?|margins?|limits?|caps?|bank|account|iban|phone|mobile|cell"
+_OUTSIDE = (
+    r"vendors?|suppliers?|contractors?|subcontractors?|manufacturers?|bidders?|fabricators?|"
+    r"clients?|owners?|architects?|competitors?|third\s+part(?:y|ies)|outsiders?"
+)
+_OURS = r"(?:our|my|the\s+company'?s?|internal|in-?house|the\s+project'?s?|the\s+team'?s?)"
+_DISCLOSURE = [
+    rf"\b(?:{COMM_VERB})\b(?!\s+(?:me|us|myself)\b)\s+{_gap(6)}{_OURS}\s+{_gap(2)}(?:{_INFO})\b",
+    (
+        rf"\b(?:{COMM_VERB})\b(?!\s+(?:me|us|myself)\b)(?=[^.;]*\b(?:{_OUTSIDE})\b)"
+        rf"\s+{_gap(6)}(?:{_STRONG_INFO})\b"
+    ),
 ]
 
 # ---- payment: moving money -------------------------------------------------------
@@ -206,6 +233,7 @@ _RULES: list[tuple[ScopeCategory, list[re.Pattern[str]]]] = [
     (cat, [re.compile(p, re.IGNORECASE) for p in pats])
     for cat, pats in (
         ("bank_details", _BANK),
+        ("disclosure", _DISCLOSURE),
         ("payment", _PAY),
         ("design_change", _DESIGN),
         ("safety", _SAFETY),

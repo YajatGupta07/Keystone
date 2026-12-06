@@ -149,6 +149,8 @@ class Host:
             # the Simulation owns the run id and builds its router around these adapters
             connectors = (cfg, self.connectors[1] if self.connectors else build_adapters(cfg))
         path = self._scenarios().get(scenario_id)
+        if path is None and Path(scenario_id).is_file():  # a scenario YAML given by path
+            path = Path(scenario_id)
         if path is None:
             raise ValueError(
                 f"unknown scenario {scenario_id!r}; known: {', '.join(self.list_scenarios())}"

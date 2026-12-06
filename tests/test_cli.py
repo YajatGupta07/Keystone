@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -489,3 +490,47 @@ def test_cli_eval_general_scores_goals_offline(tmp_path):
     assert result.exit_code == 0, result.output
     text = out.read_text(encoding="utf-8")
     assert "**Passed 2/2**" in text and "| cant-clash | cannot_do | general | PASS |" in text
+
+
+def test_eval_generated_rejects_an_empty_seed_range():
+    res = runner.invoke(app, ["eval-generated", "--seeds", "5-1", "--fake"])
+    assert res.exit_code != 0
+
+
+def test_eval_general_exits_1_on_no_selection_without_writing_the_report(tmp_path):
+    out = tmp_path / "ge.md"
+    res = runner.invoke(app, ["eval-general", "--config", str(write_config(tmp_path)), "--mode", "live",
+                              "--only", "nope", "--out", str(out)])
+    assert res.exit_code == 1 and not out.exists()
+
+
+def test_eval_general_exits_1_when_a_goal_fails(tmp_path, monkeypatch):
+    from keystone_agent.llm import general_eval
+
+    row = general_eval.EvalRow("x", "answer", "general", False, "bad")
+    monkeypatch.setattr(general_eval, "run_goal", lambda *a, **k: row)
+    res = runner.invoke(app, ["eval-general", "--config", str(write_config(tmp_path)), "--mode", "live",
+                              "--only", "cant-clash", "--out", str(tmp_path / "ge.md")])
+    assert res.exit_code == 1
+
+
+def test_stdout_is_utf8_even_when_redirected(tmp_path):
+    import subprocess
+    import sys
+
+    out = tmp_path / "o.txt"
+    with out.open("wb") as f:
+        p = subprocess.run([sys.executable, "-c", "from keystone_agent.cli import app; app()", "job",
+                            "Compare the switchgear bids (納期 確認)", "--config",
+                            str(write_config(tmp_path)), "--workdir", str(tmp_path / "w")],
+                           check=False, stdout=f, stderr=subprocess.PIPE, env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert b"UnicodeEncodeError" not in p.stderr, p.stderr[-300:]
+
+
+def test_serve_world_accepts_a_scenario_path(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(Host, "load_scenario", lambda self, sid, *a, **k: seen.setdefault("sid", sid) or {})
+    monkeypatch.setattr(cli, "build_servers", lambda host, allow_writes=False: {"alpha-world": type("S", (), {"run": lambda s, *a, **k: None})()})
+    path = REPO / "scenarios" / "A3-late-submittals.yaml"
+    runner.invoke(app, ["serve-world", "--scenario", str(path), "--config", str(write_config(tmp_path))])
+    assert seen["sid"] == str(path)

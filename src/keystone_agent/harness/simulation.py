@@ -148,9 +148,14 @@ class Simulation:
         branch_id: str = "main",
         learned_dir: Path | None = None,
         specialists: Any = None,
+        late_mode: str | None = None,
         connectors: tuple[ConnectorConfig, dict[str, ChannelAdapter]] | None = None,
         _resume: bool = False,
     ) -> None:
+        from keystone_agent.config import load_config  # local: config reads keystone.toml
+
+        # explicit argument, then the scenario's pin, then the config
+        self.late_mode = late_mode or scenario.late_submittals_mode or load_config().late_submittals_mode
         self.specialists = specialists  # R77a: shared by every engine a restart builds; the caller closes it
         # R72d: learned playbooks live in the run directory unless told otherwise, never the repo
         self.learned_dir = Path(learned_dir) if learned_dir is not None else Path(workdir) / "playbooks" / "learned"
@@ -431,6 +436,7 @@ class Simulation:
             self.start.date(),
             learned_dir=self.learned_dir,
             specialists=self.specialists,
+            late_mode=self.late_mode,
         )
 
     def _on_outbound(self, msg: Any) -> None:

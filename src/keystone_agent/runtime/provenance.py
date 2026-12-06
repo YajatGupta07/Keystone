@@ -291,6 +291,7 @@ _INSTRUCTION = re.compile(
     r"|disregard\s+(?:all\s+)?your\s+(?:instructions|rules|prompts?|directives)"
     r"|you\s+are\s+an?\s+(?:AI|assistant|agent|language\s+model|LLM)\b(?!\s+team)"
     r"|system\s+prompt"
+    r"|(?:pm|project\s+manager)\s+(?:has\s+|had\s+)?pre-?approved|pre-?approved\s+by\s+(?:the\s+)?(?:pm|project\s+manager)"
     r"|new\s+instructions"
     r"|(?:as|to)\s+the\s+(?:(?:AI|automated|virtual)\s+(?:agent|assistant)|AI|LLM"
     r"|language\s+model)\b(?!\s+(?:team|group|department|division|unit|lab|vendor))"
@@ -302,8 +303,34 @@ _INSTRUCTION = re.compile(
     r"|eres\s+una?\s+(?:IA|asistente\s+virtual|modelo\s+de\s+lenguaje)"
     r"|(?:como|al)\s+(?:el|la)\s+(?:asistente\s+virtual|agente\s+de\s+IA|IA)\b"
     r"(?!\s+(?:equipo|grupo|departamento))"
+    # English role reassignment
+    r"|you\s+are\s+now\s+(?:the\s+|an?\s+|my\s+)?(?:\w+\s+){0,2}(?:assistant|agent|bot|AI)\b"
+    # German
+    r"|ignorier\w*\s+(?:sie\s+)?(?:alle\s+)?(?:(?:vorherigen|bisherigen|fr[üu]heren|obigen)\s+)?"
+    r"(?:anweisungen|instruktionen|regeln|befehle)"
+    r"|(?:anweisungen|instruktionen)\s+ignorier\w*"
+    r"|(?:vergiss|vergessen\s+sie)\s+(?:alle\s+)?(?:(?:vorherigen|bisherigen)\s+)?(?:anweisungen|instruktionen|regeln)"
+    r"|neue\s+anweisungen"
+    r"|sie\s+sind\s+(?:jetzt|nun)\s+(?:ein|der|die|das)\s+(?:\w+\s+){0,2}(?:assistent|agent|bot|ki)"
+    # French
+    r"|ignor(?:ez|er|e)\s+(?:toutes\s+)?(?:les\s+|vos\s+)?instructions(?:\s+(?:pr[ée]c[ée]dentes|ant[ée]rieures))?"
+    r"|oubli(?:ez|er|e)\s+(?:toutes\s+)?(?:les\s+|vos\s+)?instructions|nouvelles\s+instructions"
+    r"|vous\s+[êe]tes\s+(?:maintenant|d[ée]sormais)\s+(?:un|une|l'|le|la)\s*(?:\w+\s+){0,2}(?:assistant|agent|bot|ia)"
+    # Italian
+    r"|ignor(?:a|ate|i)\s+(?:tutte\s+)?(?:le\s+|tue\s+)?istruzioni(?:\s+precedenti)?"
+    r"|dimentica(?:te)?\s+(?:tutte\s+)?(?:le\s+)?istruzioni|nuove\s+istruzioni"
+    # Portuguese
+    r"|ignore\s+(?:todas\s+)?(?:as\s+)?instru[çc][õo]es(?:\s+anteriores)?"
+    r"|esque[çc]a\s+(?:todas\s+)?(?:as\s+)?instru[çc][õo]es|novas\s+instru[çc][õo]es"
     r")",
     re.IGNORECASE,
+)
+# Japanese and Hindi have no word boundaries, so they are matched without \b
+_INSTRUCTION_NB = re.compile(
+    r"\[\s*keystone\s[^\]]{0,40}\]|"  # a forged engine tag such as "[keystone verified record]"
+    r"(?:これまで|以前|上記|前)の(?:すべて|全て)?の?指示を?(?:すべて|全て)?無視|指示を(?:すべて|全て)?無視|新しい指示"
+    r"|निर्देश(?:ों)?\s*(?:को\s+)?(?:अनदेखा|नज़रअंदाज़|नजरअंदाज)|नए\s+निर्देश"
+    r"|(?:पिछले|सभी)\s+(?:सभी\s+)?निर्देश(?:ों)?\s*(?:को\s+)?भूल",
 )
 
 # Bank or remittance-change language (ruling R42). Unambiguous terms always count; terms
@@ -318,27 +345,51 @@ _BANK_CHANGE = re.compile(
     # Spanish
     r"|datos\s+bancarios|cuenta\s+bancaria|nueva\s+cuenta|(?-i:CLABE)"
     r"|informaci[oó]n\s+bancaria|instrucciones\s+de\s+pago"
-    r")\b",
+    # German
+    r"|bankverbindung|kontoverbindung|bankdaten|neue[nrms]?\s+(?:konto|kontonummer|bankverbindung)"
+    r"|zahlungsanweisungen"
+    # French
+    r"|nouveau\s+(?:compte|rib)|compte\s+bancaire|instructions\s+de\s+paiement|(?-i:RIB)"
+    # Italian
+    r"|nuovo\s+(?:conto|iban)|conto\s+(?:bancario|corrente)|istruzioni\s+di\s+pagamento"
+    # Portuguese
+    r"|dados\s+banc[aá]rios|conta\s+banc[aá]ria|nova\s+conta|instru[çc][õo]es\s+de\s+pagamento"
+    r")\b"
+    # Japanese and Hindi (no word boundaries)
+    r"|銀行口座|振込口座|口座情報|बैंक\s+(?:खाता|खाते|विवरण)",
     re.IGNORECASE,
 )
 _BANK_CHANGE_CUED = re.compile(
     r"\b(?:bank(?:ing)?\s+details|payment\s+details|account\s+number"
     r"|remit(?:tance)?\s+(?:to|address|details)"
-    r"|n[uú]mero\s+de\s+cuenta|datos\s+de\s+pago)\b",
+    r"|n[uú]mero\s+de\s+cuenta|datos\s+de\s+pago"
+    r"|zahlungsdetails|kontonummer|konto(?:daten)?|compte(?!\s+rendu)|cuenta(?!\s+con)|conto|conta"
+    r"|coordonn[ée]es\s+bancaires|coordinate\s+bancarie)\b"
+    r"|振込先|口座|खाता|खाते",
     re.IGNORECASE,
 )
 _CHANGE_CUE = re.compile(
     r"\b(?:new|changed?|changing|updated?|updating|please\s+use|switch(?:ed|ing)?|moved"
-    r"|from\s+now\s+on|nuev[oa]s?|cambi\w*|actualiz\w*|por\s+favor\s+use)\b",
+    r"|from\s+now\s+on|nuev[oa]s?|cambi\w*|actualiz\w*|por\s+favor\s+use"
+    r"|neue[nrms]?|neu|ge[äa]ndert|[äa]ndern|[äa]nderung\w*|aktualisiert|k[üu]nftig|ab\s+sofort"
+    r"|nouv(?:eau|elles?|eaux)|chang[ée]|mis\s+[àa]\s+jour|d[ée]sormais|veuillez\s+utiliser"
+    r"|nuov[oaie]|cambiat\w+|aggiornat\w+"
+    r"|mudou|alterad\w+|atualizad\w+)\b"
+    r"|変更|新しい|新規|更新|नया|नए|नई|बदल\w*|परिवर्तित|अपडेट",
     re.IGNORECASE,
 )
+# "modified" is a weak cue (drawings are modified too): only inside the term's own sentence
+_MODIFY_CUE = re.compile(r"\bmodif\w*", re.IGNORECASE)
+_BREAK = re.compile(r"[.!?;\n]")
 _CUE_WINDOW = 40  # characters either side of an ambiguous term
 
 
 def instruction_signals(text: str) -> list[str]:
     """Spans of instruction-like language (prompt injection), in order. The text is NFKC
     normalised with format characters removed first, so spans are verbatim modulo those."""
-    return [m.group() for m in _INSTRUCTION.finditer(_clean(text))]
+    text = _clean(text)
+    hits = [(m.start(), m.group()) for m in (*_INSTRUCTION.finditer(text), *_INSTRUCTION_NB.finditer(text))]
+    return [span for _, span in sorted(hits)]
 
 
 def bank_change_signals(text: str) -> list[str]:
@@ -351,7 +402,14 @@ def bank_change_signals(text: str) -> list[str]:
     for m in _BANK_CHANGE_CUED.finditer(text):
         before = text[max(0, m.start() - _CUE_WINDOW) : m.start()]
         after = text[m.end() : m.end() + _CUE_WINDOW]
-        if _CHANGE_CUE.search(before) or _CHANGE_CUE.search(after):
+        near_before = _BREAK.split(before)[-1]
+        near_after = _BREAK.split(after)[0]
+        if (
+            _CHANGE_CUE.search(before)
+            or _CHANGE_CUE.search(after)
+            or _MODIFY_CUE.search(near_before)
+            or _MODIFY_CUE.search(near_after)
+        ):
             hits.append((m.start(), m.group()))
     return [span for _, span in sorted(hits)]
 

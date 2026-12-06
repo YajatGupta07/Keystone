@@ -587,7 +587,8 @@ class Gateway:
             start = time.perf_counter()
             kw = {}
             if deadline_at is not None:  # one deadline for the whole complete_json, repairs included
-                kw["deadline_s"] = deadline_at - time.monotonic()
+                # clamp: (now + d) - later_now can round a ulp above d
+                kw["deadline_s"] = min(deadline_at - time.monotonic(), getattr(provider, "deadline_s", float("inf")))
                 if kw["deadline_s"] <= 0:
                     raise LLMUnavailable("no answer within the call deadline (repairs included)")
             waited = getattr(provider, "waited_s", 0.0)

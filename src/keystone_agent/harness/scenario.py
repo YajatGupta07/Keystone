@@ -147,6 +147,9 @@ class Scenario(BaseModel):
     # applied after the seed. Each party is validated as a world Party.
     parties: list[dict] = Field(default_factory=list)
     record_patches: list[RecordPatch] = Field(default_factory=list)
+    # Pins how late-submittal jobs run in this scenario (None: the config's setting). A3 pins
+    # "planner" because its Groq cassette was recorded on that path; re-record, then drop the pin.
+    late_submittals_mode: Literal["hybrid", "planner"] | None = None
 
     @field_validator("parties")
     @classmethod

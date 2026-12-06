@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field
 from keystone_agent.runtime.decisions import EvidenceRef, Report
 from keystone_agent.runtime.ledger import EventKind, Ledger
 from keystone_agent.specialists.cpm import RiskItem
-from keystone_agent.specialists.extract import normalize_text, quote_contains_date
+from keystone_agent.specialists.extract import normalize_text, quote_contains_date, resolve_quote
 from keystone_agent.world.service import AGENT_ID, WorldService
 
 __all__ = [
@@ -228,7 +228,7 @@ class EvidenceResolver:
         if text is None:
             return False
         if ref.kind in ("message", "record"):
-            quote = normalize_text(ref.quote or "")
+            quote = resolve_quote(ref.quote or "", text)
             cut = quote.rstrip("…").rstrip()  # a truncated card quote ends in "…"
             if not quote or quote in text or (cut and cut in text):
                 return True

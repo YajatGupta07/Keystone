@@ -1,3 +1,6 @@
+# late-submittal jobs: "hybrid" (code proposes, the model picks) or "planner" (open planner)
+late_submittals_mode = "hybrid"
+
 [llm.planner]
 kind = "openai_compat"
 base_url = "http://localhost:11434/v1"

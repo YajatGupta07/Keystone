@@ -100,9 +100,15 @@ def _flat(text: object, cap: int = 300) -> str:
     return out if len(out) <= cap else out[: cap - 1] + "…"
 
 
+def _inert(text: str) -> str:
+    """Outside text may not close or reopen our untrusted marker: look-alike brackets."""
+    return text.replace("<<<", "‹‹‹").replace(">>>", "›››")
+
+
 def _row(entity: str, rec: dict, cap: int = 300) -> str:
     body = {k: v for k, v in rec.items() if k != "history"}
     text = _flat(json.dumps(body, ensure_ascii=False, default=str), cap)
+    text = _inert(text) if entity in _UNTRUSTED_ENTITIES else text
     if entity in _UNTRUSTED_ENTITIES:
         return f"{entity} {rec.get('id')}: <<<UNTRUSTED {text} UNTRUSTED>>>"
     return f"{entity} {rec.get('id')}: {text}"
@@ -121,6 +127,8 @@ def _message_text(world: WorldService, m, withheld: Collection[str], cap: int = 
     if m.id in withheld:
         return f"{head} !! content withheld (bank-change request or frozen sender)"
     body = _flat(f"{m.subject} | {m.body}", cap)
+    if m.from_party != AGENT_ID:
+        body = _inert(body)
     if m.from_party == AGENT_ID:
         return f"{head}: {body}"
     flags = instruction_signals(m.body)

@@ -421,12 +421,13 @@ async def test_sim_inject_refuses_unknown_party_as_a_tool_error(host):
     async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         await call(c, "start_job")
+        before = await call(c, "sim_status")
         bad = await c.call_tool(
             "sim_inject", {"kind": "vendor_reply", "party_id": "V-GHOST", "body": "hi"}
         )
         assert bad.is_error
         assert "unknown party 'V-GHOST'" in bad.content[0].text
-        assert (await call(c, "sim_status"))["pending_timers"] >= 0  # still healthy
+        assert await call(c, "sim_status") == before  # the refused injection changed nothing
 
 
 @pytest.mark.anyio
@@ -848,7 +849,10 @@ REASONS = {
     "gate:policy:POL-CADENCE-1": "policy_block",
     "procure_ambiguous": "scope_refusal",
     "goal_constraint_unclear": "scope_refusal",
+    "planner_flag": None,  # the late-submittal choice step: a question
+    "late_stalled": None,  # a question: nothing left Keystone may do
     "reviewer_silent": None,  # planner escalations are questions, not refusals
+    "late_delivery": None,  # a question: the confirmed ship date misses the need-by
 }
 
 

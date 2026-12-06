@@ -19,6 +19,7 @@ from keystone_agent.specialists.procure import (
     compare_bids,
     parse_quote,
     spec_check,
+    spec_currency,
 )
 
 __all__ = [
@@ -29,6 +30,7 @@ __all__ = [
     "checked_bids",
     "goal_constraints",
     "goal_without_constraints",
+    "money_text",
     "order_action",
     "quote_item_id",
     "quotes_due",
@@ -124,6 +126,7 @@ class GoalConstraints(BaseModel):
 
     budget: float | None = None
     need_by: str | None = None
+    need_by_delivery: bool = False  # the date is when the goods are needed, not an order-by date
     quotes: dict[str, str] = Field(default_factory=dict)
 
 
@@ -139,7 +142,7 @@ _MONEY = re.compile(
     rf"(?P<cur>USD|US\$|\$)\s*(?P<n1>{_NUM})(?P<s1>[kKmM])?(?![A-Za-z\d])"
     rf"|(?P<n2>{_NUM})(?P<s2>[kKmM])?\s*USD\b"
     rf"|(?P<trig>\b(?:budget|within|under|max(?:imum)?|up to|not exceeding)\b[\s:]*(?:(?:of|is|at|budget)\b[\s:]*)*)"
-    rf"(?P<n3>{_NUM})(?P<s3>[kKmM])?(?![A-Za-z\d])",
+    rf"(?P<n3>{_NUM})(?P<s3>[kKmM])?(?![A-Za-z\d])(?!\s*(?:(?-i:A|kA|V|kV|kVA|kW|MW)|amps?|volts?|weeks?|days?)\b)",
     re.IGNORECASE,
 )
 _FOREIGN = re.compile(
@@ -159,6 +162,8 @@ _DATES = re.compile(
     rf"|(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MON.replace('mon', 'mon2')},?\s+(?P<y2>\d{{4}})(?!\d))",
     re.IGNORECASE,
 )
+_DELIVERY_WORDS = re.compile(r"\b(?:deliver\w*|arriv\w*|on[- ]?site|received?|shipped|in hand)\b", re.IGNORECASE)
+_ORDERED_BY = re.compile(r"\b(?:order(?:ed)?|placed?|purchased?)\b[^.]{0,25}$", re.IGNORECASE)
 _ISO_ANY = re.compile(r"\d{4}-\d{2}(?:-\d{2})?")
 
 
@@ -185,7 +190,12 @@ def goal_constraints(goal: str) -> GoalConstraints | GoalUnclear:
     if len(money) > 1:
         unclear.setdefault("budget", []).extend(money.values())
     dates: dict[str, str] = {}
+    delivery = bool(_DELIVERY_WORDS.search(goal))
     for m in _DATES.finditer(goal):
+        if re.match(r"need", m.group(), re.IGNORECASE):
+            delivery = True
+        if _ORDERED_BY.search(goal[max(0, m.start() - 30):m.start()]):
+            delivery = False  # "ordered/placed by" says when to order
         try:
             if m["iso"]:
                 d = date(int(m["iy"]), int(m["im"]), int(m["id"]))
@@ -206,7 +216,8 @@ def goal_constraints(goal: str) -> GoalConstraints | GoalUnclear:
         quotes["budget"] = next(iter(money.values()))
     if dates:
         quotes["need_by"] = next(iter(dates.values()))
-    return GoalConstraints(budget=next(iter(money), None), need_by=next(iter(dates), None), quotes=quotes)
+    return GoalConstraints(budget=next(iter(money), None), need_by=next(iter(dates), None),
+                           need_by_delivery=bool(dates) and delivery, quotes=quotes)
 
 
 _TRIGGERS = re.compile(
@@ -227,6 +238,20 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.lower()))
 
 
+def _with_singulars(words: set[str]) -> set[str]:
+    """The goal's words plus a plain singular of each plural ("chillers" -> "chiller", "batteries"
+    -> "battery"), so a class word matches in either number."""
+    out = set(words)
+    for w in words:
+        if w.endswith("ies") and len(w) > 4:
+            out.add(w[:-3] + "y")
+        if w.endswith("es") and len(w) > 3:
+            out.add(w[:-2])
+        if w.endswith("s") and len(w) > 3:
+            out.add(w[:-1])
+    return out
+
+
 def resolve_package(goal: str, store) -> str | None:
     """The package a goal names: a ``PKG-`` id, else the one whose equipment class (then title
     words) the goal mentions. None when it names none or several: the engine escalates."""
@@ -235,7 +260,7 @@ def resolve_package(goal: str, store) -> str | None:
         p["id"] for p in packages
         if re.search(rf"(?<![\w-]){re.escape(p['id'])}(?![\w-])", goal, re.IGNORECASE)
     ]
-    said = _words(goal)
+    said = _with_singulars(_words(goal))
     others = {p["id"] for p in packages if _words(p["equipment_class"]) <= said}
     if named:  # R75 review: a second package named by its class makes the goal ambiguous
         return named[0] if len(named) == 1 and not others - set(named) else None
@@ -259,12 +284,22 @@ def checked_bids(store, rows: list[BidRow], spec: dict) -> tuple[dict, dict]:
     return parses, {d: spec_check(q, spec) for d, q in parses.items()}
 
 
-def _money(v: float) -> str:
-    return f"${v:,.2f}"
+def money_text(v: float, currency: str = "USD") -> str:
+    """``$1,234.00`` for dollars; any other currency is written with its code, never a ``$``."""
+    return f"${v:,.2f}" if currency == "USD" else f"{v:,.2f} {currency}"
+
+
+_money = money_text
 
 
 def _doc(doc_id: str, quote: str | None = None) -> EvidenceRef:
     return EvidenceRef(kind="record", id=doc_id, quote=quote)
+
+
+def _arrival(today: date, row: BidRow) -> date:
+    """Order today + the quote's own lead time (a quote with none is no later than today)."""
+    days = row.lead_days if row.lead_days is not None else (row.lead_weeks or 0) * 7
+    return today + timedelta(days=days)
 
 
 def reconcile(
@@ -285,14 +320,38 @@ def reconcile(
                 "against its own text. Keystone excluded it; ask the vendor to re-quote?",
                 evidence=[_doc(r.doc_id)],
             ))
+    cur = spec_currency(spec)
+    for r in rows:
+        bad = [f for f in r.flags if f in ("currency_mismatch", "mixed_currency")]
+        if not bad:
+            continue
+        excluded.add(r.doc_id)
+        said = ("names more than one currency (its amounts or a Currency line disagree)" if bad[0] == "mixed_currency"
+                else f"is priced in {r.currency}, but {spec['id']} is bought in {cur}")
+        findings.append(Finding(
+            reason=f"{bad[0]}:{r.doc_id}", about=r.doc_id,
+            question=f"Quote {r.doc_id} from {r.party_id} {said}. Keystone never converts currencies, so it "
+            f"was excluded and not ranked against the {cur} bids. Ask for a quote in {cur}, or decide by hand?",
+            evidence=[_doc(c.ref.removeprefix("doc:"), c.quote) for c in r.citations],
+        ))
+    for r in rows:
+        if "stray_amount" not in r.flags:
+            continue
+        excluded.add(r.doc_id)
+        findings.append(Finding(
+            reason=f"stray_amount:{r.doc_id}", about=r.doc_id,
+            question=f"Quote {r.doc_id} from {r.party_id} states money on lines Keystone does not sum "
+            f"({'; '.join(r.stray)}); excluded. Confirm the full price with the vendor?",
+            evidence=[_doc(r.doc_id, ln) for ln in r.stray],
+        ))
     for r in rows:
         mismatch = [f for f in r.flags if f.endswith("_total_mismatch") or f == "multiple_totals"]
-        if not mismatch:
+        if not mismatch or "stray_amount" in r.flags:  # one finding per doc: the stray one already excluded it
             continue
         excluded.add(r.doc_id)
         said = (
-            f"states a total of {_money(r.stated_total)} but its line items add up to "
-            f"{_money(r.computed_total)}" if "stated_total_mismatch" in mismatch else
+            f"states a total of {_money(r.stated_total, r.currency or cur)} but its line items add up to "
+            f"{_money(r.computed_total, r.currency or cur)}" if "stated_total_mismatch" in mismatch else
             "states more than one different total" if "multiple_totals" in mismatch else
             "states a line total that is not quantity x unit price"
         )
@@ -346,7 +405,7 @@ def reconcile(
         findings.append(Finding(
             reason="disagreement:cheapest_noncompliant", about=package,
             question=f"The cheapest bid {first.doc_id} ({first.party_id}, "
-            f"{_money(first.computed_total)}) does not meet {spec['id']}: {said}.{pick}",
+            f"{_money(first.computed_total, cur)}) does not meet {spec['id']}: {said}.{pick}",
             evidence=[*(_doc(first.doc_id, c.quote) for c in bad), EvidenceRef(kind="record", id=spec["id"])],
         ))
     chosen = None
@@ -360,13 +419,21 @@ def reconcile(
                    else f"the order-by date {spec['need_by']} of {spec['id']}")
                 + "; no order was drafted. Decide how to proceed?",
             ))
+        elif spec.get("_need_by_delivery") and (arrive := _arrival(today, best)) > date.fromisoformat(str(spec["need_by"])):
+            findings.append(Finding(
+                reason="late_delivery", about=package,
+                evidence=[*facts, *([_doc(best.doc_id, best.lead_quote)] if best.lead_quote else [])],
+                question=f"The job needs {package} by {spec['need_by']}, but ordering today ({today}) with the "
+                f"quoted lead time of {best.doc_id} ({best.party_id}) delivers about {arrive}; "
+                "no order was drafted. Decide how to proceed?",
+            ))
         elif best.computed_total > spec["budget"]:
             findings.append(Finding(
                 reason="over_budget", about=package, evidence=facts,
-                question=f"The best compliant bid {best.doc_id} ({_money(best.computed_total)}) "
+                question=f"The best compliant bid {best.doc_id} ({_money(best.computed_total, cur)}) "
                 f"exceeds "
-                + (f"the job's budget ({_money(spec['budget'])}, from the goal)" if "budget" in spec.get("_from_goal", ())
-                   else f"the budget {_money(spec['budget'])} of {spec['id']}")
+                + (f"the job's budget ({_money(spec['budget'], cur)}, from the goal)" if "budget" in spec.get("_from_goal", ())
+                   else f"the budget {_money(spec['budget'], cur)} of {spec['id']}")
                 + "; no order was "
                 "drafted. Raise the budget or negotiate?",
             ))
@@ -385,7 +452,7 @@ def reconcile(
 def order_action(package: dict, spec: dict, doc: dict, parse: QuoteParse, party: dict) -> Action:
     """The Tier-2 ``issue_po`` (the PO email and its record, one effect), filled only from
     records and the parsed quote."""
-    total = _money(parse.computed_total)
+    total = _money(parse.computed_total, parse.currency)
     body = ORDER_TEMPLATE.format(
         name=party["name"], title=package["title"], package=package["id"], doc=doc["id"],
         total=total, spec=spec["id"],
@@ -402,18 +469,20 @@ def order_action(package: dict, spec: dict, doc: dict, parse: QuoteParse, party:
             EvidenceRef(kind="record", id=package["id"]),
         ],
         confidence=1.0,
-        rationale=f"{doc['id']} is the cheapest bid that meets {spec['id']} within budget and date",
+        rationale=f"{doc['id']} is the cheapest bid that meets {spec['id']} within budget and date"
+        + (f" (the job's {' and '.join(k.replace('_', '-') for k in goal_keys)} replace the spec's)"
+           if (goal_keys := spec.get("_from_goal")) else ""),
     )
 
 
-def verify_bids(docs: list[dict], rows: list[BidRow]) -> str | None:
+def verify_bids(docs: list[dict], rows: list[BidRow], currency: str = "USD") -> str | None:
     """The engine's own check of a ``compare_bids`` answer (R77a, R77 review): the rows (totals,
     flags, citations, ranks) must equal what the engine's own ``compare_bids`` over the same
     quotes gives. A problem in words, or None."""
     from keystone_agent.specialists.service import _Records
 
     package = docs[0]["package"] if docs else ""
-    local = compare_bids(_Records(doc=docs), package)
+    local = compare_bids(_Records(doc=docs), package, currency)
     if [r.model_dump() for r in rows] == [r.model_dump() for r in local]:
         return None
     return "the bid table is not what the quotes' own lines give (totals, flags or ranking differ)"

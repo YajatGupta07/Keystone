@@ -165,6 +165,7 @@ class Package(BaseModel):
     title: str
     equipment_class: str
     spec_id: str
+    currency: str | None = None  # default: the spec's, else USD
 
 
 class Spec(BaseModel):
@@ -176,7 +177,9 @@ class Spec(BaseModel):
     min_ka: int
     max_weeks: int
     need_by: date
-    budget: float
+    budget: float  # in ``currency``
+    currency: str | None = None  # None: the package's (seed load fills it), else USD; bids in another are never ranked
+    min_kw: float | None = None  # optional rated power, in kW (checked only when set)
     quotes_due: date | None = None  # R75b: when to compare with the quotes in hand (default need_by - 21 days)
 
 

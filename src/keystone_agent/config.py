@@ -48,6 +48,9 @@ class Config(BaseModel):
     llm: LLMConfig
     pricing: dict[str, Price] = Field(default_factory=dict)
     paths: PathsConfig = Field(default_factory=PathsConfig)
+    # late-submittal jobs: "hybrid" (code proposes, the model picks send/wait/flag_pm) or the
+    # open "planner"; a scenario's own ``late_submittals_mode`` overrides it
+    late_submittals_mode: Literal["hybrid", "planner"] = "hybrid"
     profile: str | None = None  # the named profile this config was loaded with, if any
     profile_from_env: bool = False  # True when it came from $KEYSTONE_PROFILE, not --profile
 

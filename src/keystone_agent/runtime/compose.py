@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from keystone_agent.runtime.jobspec import COMPOSE_STEPS, JobSpec, step_item_ids, step_tier
 from keystone_agent.runtime.procure import checked_bids
-from keystone_agent.specialists.procure import compare_bids, find_vendors
+from keystone_agent.specialists.procure import compare_bids, find_vendors, spec_currency
 from keystone_agent.world.store import WorldStore
 
 __all__ = ["item_lines", "package_lines", "plan_records", "plan_text", "read_step", "report_lines"]
@@ -59,7 +59,7 @@ def read_step(name: str, slots: dict[str, str], store: WorldStore) -> tuple[str,
     if name == "find_vendors":
         vendors = [v.vendor_id for v in find_vendors(store, pkg["equipment_class"])]
         return "vendors whose capabilities list the equipment class", {"package": pkg_id, "vendors": vendors}
-    rows = compare_bids(store, pkg_id)
+    rows = compare_bids(store, pkg_id, spec_currency(store.get("spec", pkg["spec_id"]), pkg))
     if name == "compare_bids":
         return "quotes parsed and verified, ranked by computed total", {
             "package": pkg_id, "bids": [r.model_dump(exclude={"citations"}) for r in rows]}
@@ -83,17 +83,19 @@ def package_lines(store: WorldStore, pkg_id: str, names: set[str]) -> list[dict]
             "evidence": [_rec(pkg_id), *(_rec(v) for v in vendors)], "confidence": 1.0,
         })
     if names & {"compare_bids", "spec_check"}:
-        rows = compare_bids(store, pkg_id)
         spec = store.get("spec", pkg["spec_id"])
+        rows = compare_bids(store, pkg_id, spec_currency(spec, pkg))
         parses, checks = checked_bids(store, rows, spec)
         for r in rows:
             q = parses.get(r.doc_id)
             if "compare_bids" in names:
                 lead = (f"lead time {r.lead_weeks:g} weeks" if r.lead_weeks is not None
+                        else f"lead time {r.lead_days:g} days" if r.lead_days is not None
                         else "lead time not stated")
+                cur = "" if r.currency in (None, "USD") else f" {r.currency}"
                 lines.append({
                     "text": f"Bid {r.doc_id} from {r.party_id} for {pkg_id}: rank {r.rank} by total price, total "
-                    f"{r.computed_total:,.2f}, {lead}" if r.computed_total is not None
+                    f"{r.computed_total:,.2f}{cur}, {lead}" if r.computed_total is not None
                     else f"Bid {r.doc_id} from {r.party_id} for {pkg_id} could not be verified",
                     "evidence": [_rec(r.doc_id, q.stated_total.quote if q and q.stated_total else None),
                                  *([_rec(r.doc_id, r.lead_quote)] if r.lead_quote else [])],

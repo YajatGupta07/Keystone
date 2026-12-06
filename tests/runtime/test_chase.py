@@ -162,3 +162,11 @@ def test_a_reply_naming_another_purchase_order_is_not_this_items_answer(store):
     assert "another purchase order" in ok(po(store), "2027-02-03", other, other)[1]
     gone = "Re PO-2999: acknowledged, we ship on 2027-02-03"
     assert not ok(po(store), "2027-02-03", gone, gone)[0]
+
+
+def test_chase_quote_entity_decoded_and_control_chars_reported(store):
+    body = "PO-2601 confirmamos el envío el 2027-02-03"
+    assert ok(po(store), "2027-02-03", "PO-2601 confirmamos el env&iacute;o el 2027-02-03", body) == (True, "ok")
+    good, why = ok(po(store), "2027-02-03", "PO-2601 confirmamos el env\x15o el 2027-02-03", body)
+    assert not good and "control characters" in why
+    assert ok(po(store), "2027-02-03", "PO-2601 confirmamos el envao el 2027-02-03", body)[1] == "quote is not in the email"

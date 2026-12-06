@@ -258,9 +258,12 @@ def build_state_card(
     # Drop order when over the cap: not-risk before risk, then smallest days_late, then the
     # higher id first. Kept lines stay in id order.
     at_risk = {r.submittal_id for r in risk or [] if r.at_risk is not False}  # ok is not protected
+    # protected: at-risk or unknown items, and hedged dates still to be reconfirmed
+    protected = {i for i, ln in enumerate(record_lines)
+                 if record_meta[i][0] in at_risk or " firm=no reconfirm_at=" in ln}
     drop_order = sorted(
         range(len(record_lines)),
-        key=lambda i: (record_meta[i][0] in at_risk, record_meta[i][1], -i),
+        key=lambda i: (i in protected, record_meta[i][1], -i),
     )
 
     def render(n_dropped: int, n_comms: int, compact_ok: bool = False) -> str:
@@ -294,11 +297,14 @@ def build_state_card(
     if len(card) > CARD_LIMIT:  # first, collapse the ok RISK lines
         compact = True
         card = render(n_dropped, n_comms, compact)
-    while len(card) > CARD_LIMIT and n_dropped < len(record_lines):  # then RECORDS
+    while len(card) > CARD_LIMIT and n_dropped < len(record_lines) - len(protected):  # then RECORDS
         n_dropped += 1
         card = render(n_dropped, n_comms, compact)
     while len(card) > CARD_LIMIT and n_comms > 0:  # then COMMS
         n_comms -= 1
+        card = render(n_dropped, n_comms, compact)
+    while len(card) > CARD_LIMIT and n_dropped < len(record_lines):  # protected records last
+        n_dropped += 1
         card = render(n_dropped, n_comms, compact)
     return card
 

@@ -79,7 +79,7 @@ def test_perfect_model_scores_one(tmp_path):
     assert calls == [("http://x.test/v1", "m1")]
     assert (row.model, row.cases) == ("m1", 2)
     assert row.valid_json_rate == 1.0 and row.field_accuracy == 1.0
-    assert row.p50_latency_ms >= 0 and row.unavailable == 0
+    assert 0 < row.p50_latency_ms < 5000 and row.unavailable == 0  # measured, and a fake is fast
 
 
 def test_invalid_json_and_wrong_fields_lower_the_scores(tmp_path):

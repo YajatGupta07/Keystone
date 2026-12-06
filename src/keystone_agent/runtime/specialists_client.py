@@ -24,7 +24,7 @@ __all__ = ["InProcess", "McpSpecialists", "SpecialistError", "Specialists", "sel
 # step -> (input properties, output properties) a tool must declare to serve it
 STEPS: dict[str, tuple[set[str], set[str]]] = {
     "find_vendors": ({"parties", "equipment_class"}, {"vendors"}),
-    "compare_bids": ({"package", "docs"}, {"bids"}),
+    "compare_bids": ({"package", "docs", "currency"}, {"bids"}),
     "spec_check": ({"doc", "spec"}, {"doc_id", "checks"}),
     "reconcile": ({"package", "docs", "spec", "today"}, {"chosen", "findings"}),
     "cross_check_dates": ({"vendor_ship", "carrier_pickup"}, {"ok", "reasons"}),

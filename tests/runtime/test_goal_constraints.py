@@ -240,3 +240,43 @@ def test_order_late_question_names_the_job_not_the_spec(tmp_path):
     result, *_ = run("Get the 480 V switchgear package for Project Alpha ordered by 2027-01-05 within budget.", tmp_path)
     (esc,) = [e for e in result.final_state.escalations if e.reason == "order_late"]
     assert "the job's need-by date (2027-01-05, from the goal)" in esc.question and "of SPEC-" not in esc.question
+
+
+# ---- audit 6: delivery need-by, unit-bearing numbers --------------------------------------
+
+@pytest.mark.parametrize("tail", ["up to 4000 A", "max 3000 A", "max 65 kA", "under 480 V", "within 12 weeks"])
+def test_a_rating_or_lead_time_is_not_a_budget(tail):
+    gc = goal_constraints(f"Order the switchgear package {tail} by 2027-03-15.")
+    assert isinstance(gc, GoalConstraints) and gc.budget is None
+
+
+@pytest.mark.parametrize(("goal", "delivery"), [
+    ("Buy the switchgear, needed by March 1, 2027", True),
+    ("Get the switchgear delivered by 2027-03-01", True),
+    ("Get the switchgear ordered by 2027-03-01", False),
+    ("Order the switchgear needed on site; ordered by 2027-03-01", False),
+    ("Order the switchgear by 2027-03-01", False),
+])
+def test_need_by_delivery_vs_order_by(goal, delivery):
+    gc = goal_constraints(goal)
+    assert isinstance(gc, GoalConstraints) and gc.need_by_delivery is delivery
+
+
+def test_delivery_need_by_that_the_quoted_lead_time_misses_escalates_late_delivery(tmp_path):
+    result, _, out, pos = run(
+        "Buy the switchgear package for Project Alpha, budget $160k, needed by March 1, 2027", tmp_path)
+    assert "late_delivery" in escalations(result) and out == [] and pos == []
+
+
+def test_order_by_goal_with_the_same_date_still_orders(tmp_path):
+    result, _, out, _ = run(
+        "Buy the switchgear package for Project Alpha, budget $160k, ordered by March 1, 2027", tmp_path)
+    assert "late_delivery" not in escalations(result) and [m["to_party"] for m in out] == ["V-VOLTA"]
+
+
+def test_order_rationale_names_the_goal_override(tmp_path):
+    from keystone_agent.runtime.procure import order_action  # noqa: F401
+    _, events, _, _ = run(
+        "Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within $160,000.", tmp_path)
+    intent = next(e for e in events if e.kind is EventKind.intent and e.payload["action"]["step_id"].startswith("order-"))
+    assert "job's budget" in intent.payload["action"]["rationale"]

@@ -5,7 +5,7 @@
 > [`docs/PROJECT-OVERVIEW.md`](../PROJECT-OVERVIEW.md) and [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md);
 > every ruling (R1–R46 plus review fixes) is in [`docs/handoff/build-ledger.md`](build-ledger.md).
 >
-> - Branch `rishit`. **638 tests pass** (`uv run pytest -q -W error`), ruff clean.
+> - Branch `rishit`. **638 tests pass** (historical, 2026-11-29; now 1753) (`uv run pytest -q -W error`), ruff clean.
 > - Done: Phase 0+1 (durable core) and the Phase 2 trust layer: claim checker (R39), computed
 >   confidence (R40), provenance and taint (R41), bank-change fraud guard (R42, now once per
 >   vendor across jobs and re-freezing after an unfreeze), out-of-scope refusals (R43), site
