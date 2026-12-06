@@ -297,19 +297,25 @@ def build_keystone_server(host: Host) -> MCPServer:
         )
 
     @mcp.tool()
-    async def approve(approval_id: str, digest: str | None = None) -> ApprovalResult:
+    async def approve(
+        approval_id: str, digest: str | None = None, approver: str | None = None
+    ) -> ApprovalResult:
         """Approve one awaiting Tier-2 action; it is executed at once (exactly once) and
         Keystone reacts at the next sim_advance. Pass the digest from list_approvals to
         refuse the approval if the action differs from what you reviewed. Status "stale"
         means the world changed since the approval was asked (e.g. the vendor replied):
-        nothing was sent and Keystone re-plans."""
-        return ApprovalResult(**tool_call(lambda: host.approve(approval_id, digest)))
+        nothing was sent and Keystone re-plans. approver (optional) names who is approving;
+        it is written to the ledger (default: the server's KEYSTONE_APPROVER, else
+        "unidentified")."""
+        return ApprovalResult(**tool_call(lambda: host.approve(approval_id, digest, by=approver)))
 
     @mcp.tool()
-    async def reject(approval_id: str, note: str) -> ApprovalResult:
+    async def reject(
+        approval_id: str, note: str, approver: str | None = None
+    ) -> ApprovalResult:
         """Reject one awaiting Tier-2 action with a note; it is never executed and
-        Keystone reconsiders at the next sim_advance."""
-        return ApprovalResult(**tool_call(lambda: host.reject(approval_id, note)))
+        Keystone reconsiders at the next sim_advance. approver is recorded as for approve."""
+        return ApprovalResult(**tool_call(lambda: host.reject(approval_id, note, by=approver)))
 
     @mcp.tool(annotations=READ_ONLY)
     async def list_playbooks() -> PlaybookList:

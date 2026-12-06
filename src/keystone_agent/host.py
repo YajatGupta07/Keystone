@@ -22,6 +22,7 @@ unknown scenario) raise ``ValueError`` with a clear message. ``ReplayMiss`` and
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -45,9 +46,14 @@ from keystone_agent.runtime.state import IntentRecord
 from keystone_agent.world.service import WorldService
 from keystone_agent.world.store import ENTITIES
 
-__all__ = ["Host", "build_gateways", "find_scenario"]
+__all__ = ["Host", "build_gateways", "clean_approver", "find_scenario"]
 
 Mode = Literal["live", "record", "replay"]
+
+
+def clean_approver(name: str | None) -> str:
+    """A ledger-safe approver name: trimmed, one line, at most 80 characters ('' if empty)."""
+    return " ".join((name or "").split())[:80]
 
 
 def find_scenario(repo_root: Path, ident: str) -> Scenario:
@@ -109,8 +115,9 @@ def build_gateways(
 class Host:
     def __init__(
         self, config: Config, workdir: Path, mode: Mode, repo_root: Path | None = None,
-        specialists=None, connectors=None,
+        specialists=None, connectors=None, approver: str | None = None,
     ) -> None:
+        self._approver = approver
         self.connectors = connectors  # (ConnectorConfig, adapters) or None: simulated only
         self.specialists = specialists  # R77a: None = in process; the creator closes an MCP client
         self.config = config
@@ -120,6 +127,13 @@ class Host:
         self._sim: Simulation | None = None
         self._scenario_id = ""
         self._seed: int | None = None
+
+    @property
+    def approver(self) -> str:
+        """Who is recorded as the human on approvals: ``--approver``, else KEYSTONE_APPROVER,
+        else "unidentified"."""
+        return clean_approver(self._approver) or clean_approver(
+            os.environ.get("KEYSTONE_APPROVER")) or "unidentified"
 
     # ---- scenarios -----------------------------------------------------------
 
@@ -437,26 +451,27 @@ class Host:
                 return intent
         raise ValueError(f"unknown approval id {approval_id!r}")
 
-    def approve(self, approval_id: str, digest: str | None = None, by: str = "human") -> dict:
-        """``by``: who approved, as written in the ledger (the live UI passes ``presenter``).
+    def approve(self, approval_id: str, digest: str | None = None, by: str | None = None) -> dict:
+        """``by``: who approved, as written in the ledger (default: ``self.approver``; the live
+        UI passes ``presenter``).
         ``digest`` (optional, R45): the digest shown by ``approvals``; a mismatch is
         refused and nothing is approved. The outcome is ``stale`` when the world changed
         since the approval was asked (nothing sent; Keystone re-plans)."""
         intent = self._intent(approval_id)
         if intent.status != "awaiting_approval":
             raise ValueError(f"approval {approval_id} is {intent.status}, not awaiting")
-        outcome = self.sim.approve(approval_id, by=by, digest=digest)
+        outcome = self.sim.approve(approval_id, by=clean_approver(by) or self.approver, digest=digest)
         return {
             "approval_id": approval_id,
             "status": outcome.status if outcome else "restarted",
             "key": intent.key,
         }
 
-    def reject(self, approval_id: str, note: str, by: str = "human") -> dict:
+    def reject(self, approval_id: str, note: str, by: str | None = None) -> dict:
         intent = self._intent(approval_id)
         if intent.status not in ("awaiting_approval", "failed"):
             raise ValueError(f"approval {approval_id} is {intent.status}; cannot reject")
-        msg = self.sim.reject(approval_id, note, by=by)
+        msg = self.sim.reject(approval_id, note, by=clean_approver(by) or self.approver)
         status = "cancel_pending" if msg else "rejected"
         return {"approval_id": approval_id, "status": status, "key": intent.key,
                 **({"message": msg} if msg else {})}
@@ -466,7 +481,7 @@ class Host:
         the next step and plans normally; forbidden action types stay blocked by the gate.
         Raises ``ValueError`` for a job that was never refused."""
         job = self._job(job_id)
-        self.sim.override_scope(note, by="human")
+        self.sim.override_scope(note, by=self.approver)
         return {"job_id": job, "status": "overridden"}
 
     # ---- the record ------------------------------------------------------------

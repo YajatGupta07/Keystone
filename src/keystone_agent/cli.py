@@ -540,10 +540,39 @@ def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer
     }
 
 
-def _host(config: Path | None, mode: Mode, profile: str | None = None) -> Host:
+def _host(
+    config: Path | None, mode: Mode, profile: str | None = None, approver: str | None = None
+) -> Host:
     return Host(
-        _load(config, profile, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT
+        _load(config, profile, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT,
+        approver=approver,
     )
+
+
+InsecureOpt = Annotated[
+    bool, typer.Option("--insecure-local", help="Serve --http with no bearer token (local only).")
+]
+
+
+def _serve_http(server: MCPServer, port: int, insecure_local: bool) -> None:
+    """Serve streamable HTTP on 127.0.0.1, behind the KEYSTONE_HTTP_TOKEN bearer token."""
+    import anyio
+    import uvicorn
+
+    from keystone_agent.httpauth import BearerAuth
+
+    token = os.environ.get("KEYSTONE_HTTP_TOKEN", "")
+    if not token and not insecure_local:
+        typer.echo(
+            "refusing to serve HTTP without a token: set KEYSTONE_HTTP_TOKEN (clients send "
+            "'Authorization: Bearer <token>'), or pass --insecure-local", err=True)
+        raise typer.Exit(2)
+    asgi = server.streamable_http_app(host="127.0.0.1")
+    if token:
+        asgi.add_middleware(BearerAuth, token=token)
+    uv = uvicorn.Server(uvicorn.Config(
+        asgi, host="127.0.0.1", port=port, log_level=server.settings.log_level.lower()))
+    anyio.run(uv.serve)
 
 
 @app.command()
@@ -553,13 +582,18 @@ def serve(
     mode: ModeOpt = "live",
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
+    approver: Annotated[
+        str | None, typer.Option(envvar="KEYSTONE_APPROVER", help="Who is recorded as approving.")
+    ] = None,
+    insecure_local: InsecureOpt = False,
 ) -> None:
-    """Serve the "keystone" MCP server (stdio by default). See the module docs for Claude Desktop."""
-    host = _host(config, mode, profile)
+    """Serve the "keystone" MCP server (stdio by default). See the module docs for Claude Desktop.
+    --http needs KEYSTONE_HTTP_TOKEN (bearer token) unless --insecure-local."""
+    host = _host(config, mode, profile, approver)
     server = build_servers(host)["keystone"]
     try:
         if http:
-            server.run("streamable-http", host="127.0.0.1", port=port)
+            _serve_http(server, port, insecure_local)
         else:
             server.run("stdio")
     finally:
@@ -575,8 +609,10 @@ def serve_world(
     http: Annotated[bool, typer.Option(help="Serve streamable HTTP instead of stdio.")] = False,
     port: Annotated[int, typer.Option(help="Port for --http (bound to 127.0.0.1).")] = 8766,
     config: ConfigOpt = None,
+    insecure_local: InsecureOpt = False,
 ) -> None:
-    """Serve the "alpha-world" MCP server: the simulated project's read tools."""
+    """Serve the "alpha-world" MCP server: the simulated project's read tools.
+    --http needs KEYSTONE_HTTP_TOKEN (bearer token) unless --insecure-local."""
     # no model is called here, so skip the live key check (mode "replay" in _load)
     host = Host(_load(config, None, "replay"), REPO_ROOT / "runs" / "serve", "live", repo_root=REPO_ROOT)
     try:
@@ -586,7 +622,7 @@ def serve_world(
     server = build_servers(host, allow_writes=world_writes)["alpha-world"]
     try:
         if http:
-            server.run("streamable-http", host="127.0.0.1", port=port)
+            _serve_http(server, port, insecure_local)
         else:
             server.run("stdio")
     finally:

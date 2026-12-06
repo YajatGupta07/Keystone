@@ -13,3 +13,9 @@ def _isolated_key_files(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(ks_setup, "DOTENV_DIR", home)
     monkeypatch.setattr(config, "DEFAULT_DIR", keys)
     monkeypatch.setattr(auth, "DEFAULT_DIR", keys)
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_operator_env(monkeypatch):
+    monkeypatch.delenv("KEYSTONE_APPROVER", raising=False)
+    monkeypatch.delenv("KEYSTONE_HTTP_TOKEN", raising=False)

@@ -377,7 +377,7 @@ async def test_override_scope_tool_lets_a_refused_job_plan(host):
     trail = host.trail(job_id)
     overrides = [e for e in trail if e["kind"] == "engine_note" and "scope_override" in e["payload"]]
     assert [o["payload"]["scope_override"] for o in overrides] == [
-        {"by": "human", "note": "AP approved"}
+        {"by": "unidentified", "note": "AP approved"}
     ]
 
 
