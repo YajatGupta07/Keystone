@@ -369,6 +369,12 @@ BAD_QUOTE_IN_COMMENT = [
     "mx.google.com; dkim=fail (unclosed header.d=example.test",
     'mx.google.com; dkim=fail "unclosed; dkim=pass header.d=example.test',
     "mx.google.com; dkim=pass header.d=example.test (",
+    # a backslash in a comment is never a quoted-pair: \" \) \( must not hide or close anything
+    (r'mx.google.com; spf=pass (domain of \"x) ; dmarc=pass header.from=example.test ; (y\"@evil.test)'
+     " smtp.mailfrom=x@evil.test; dmarc=fail header.from=example.test"),
+    (r"mx.google.com; spf=pass (a\) ; dmarc=pass header.from=example.test ; ) smtp.mailfrom=a@evil.test;"
+     " dmarc=fail header.from=example.test"),
+    r"mx.google.com; spf=pass (a\( b) ; dmarc=pass header.from=example.test",
 ]
 
 

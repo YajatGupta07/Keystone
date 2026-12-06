@@ -50,19 +50,20 @@ def _plain_part(part: dict) -> str:
 
 def _strip_comments_and_quotes(value: str) -> str | None:
     """Drop RFC 5322 comments (nested) and quoted strings, so text a sender controls (a comment,
-    a quoted local part) can never look like a result. Ambiguous input (a quote inside a comment,
-    or a comment or quote left open) returns None: fail closed."""
+    a quoted local part) can never look like a result. Ambiguous input (a quote or backslash inside
+    a comment, or a comment or quote left open) returns None: fail closed."""
     out, depth, quoted, i = [], 0, False, 0
     while i < len(value):
         c = value[i]
-        if c == "\\" and (depth or quoted):
+        # atext excludes ( ) ; " \, so with " and \ banned, comment text can't close it or add a segment
+        if depth and c in '"\\':
+            return None
+        if c == "\\" and quoted:
             i += 2
             continue
         if quoted:
             quoted = c != '"'
         elif depth:
-            if c == '"':
-                return None  # a quoted ')' would close the comment early and expose injected text
             depth += (c == "(") - (c == ")")
         elif c == '"':
             quoted = True
