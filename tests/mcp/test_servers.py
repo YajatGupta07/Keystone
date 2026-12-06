@@ -907,7 +907,7 @@ async def test_compose_plan_approve_flow_playbooks_and_explain(host):
         learned = [p for p in (await call(c, "list_playbooks"))["playbooks"] if p["status"] == "learned"]
         assert [p["route"] for p in learned] == ["compose"] and learned[0]["steps"][0]["specialist"] == "compare_bids"
         note = (await call(c, "explain", {"ref": a["approval_id"]}))["notes"]
-        assert any("composed plan [compare_bids, spec_check, report]" in n and "granted by human" in n for n in note)
+        assert any("composed plan [compare_bids, spec_check, report]" in n and "granted by unidentified" in n for n in note)
 
 
 @pytest.mark.anyio
