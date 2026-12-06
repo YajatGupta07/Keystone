@@ -488,7 +488,9 @@ class Engine:
         learned_dir: Path | None = None,
         specialists: Specialists | None = None,
         late_mode: str = "hybrid",
+        approval_window_days: int = 2,
     ) -> None:
+        self.approval_window_days = approval_window_days  # business days a Tier-2 approval may wait
         self.late_mode = late_mode  # "hybrid": code proposes, the model picks (late.py); "planner": the open planner
         self.ledger = ledger
         self.world = world
@@ -574,6 +576,7 @@ class Engine:
         )
         self._append(ctx, EventKind.wake, {"reason": reason})
         try:
+            self._approval_overdue(ctx)
             self._run(ctx)
         except ToolUnavailable:
             self._mark_wake_error(ctx, "tool_unavailable")
@@ -721,6 +724,9 @@ class Engine:
             if stale_before is None or w.until > stale_before
         ]
         candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
+        candidates += [  # an unanswered approval turns overdue: wake to escalate it
+            due for _, due in self._approval_deadlines(events, state) if not wakes or due > wakes[-1]
+        ]
         candidates += [d for d in self._quote_deadlines(job_id) if not wakes or d > wakes[-1]]  # R75b
         scope = self._item_scope(job_id)  # R68/R69: an item job's holders are its open items
         holders = (  # R60: one scan of the store for both checks
@@ -5430,6 +5436,64 @@ class Engine:
         self._append(ctx, EventKind.escalation, payload)
         ctx.raised.add((esc.about, esc.reason))
         ctx.escalations += 1
+
+    def _approval_deadlines(self, events: list, state: JobState) -> list[tuple[str, datetime]]:
+        """(approval_id, when it turns overdue) for each approval still awaiting a decision: the
+        request time plus ``approval_window_days`` business days."""
+        waiting = {i.approval_id for i in state.intents.values() if i.status == "awaiting_approval"}
+        asked = {
+            e.payload["approval_id"]: e.sim_time
+            for e in events if e.kind is EventKind.approval_requested
+        }
+        return [
+            (aid, add_business_days(at, self.approval_window_days))
+            for aid, at in asked.items() if aid in waiting
+        ]
+
+    def _delegate_for(self, job_id: str) -> tuple[str, str] | None:
+        """(requester id, delegate id) for the job: the party who requested it over a channel,
+        else the owner. None when that party has no delegate on file (a real, known party)."""
+        parties = {p["id"]: p for p in self.world.records_query("party")}
+        req = next((r for r in self.world.records_query("job_request") if r.get("job_id") == job_id), None)
+        who = parties.get(req["from_party"]) if req else next(  # the owner who has a delegate on file
+            (p for p in parties.values() if p["role"] == "owner" and p.get("delegate")), None)
+        delegate = who.get("delegate") if who else None
+        if who is None or delegate not in parties or delegate == who["id"]:
+            return None
+        return who["id"], delegate
+
+    def _approval_overdue(self, ctx: _Wake) -> None:
+        """Tier-2 approvals pending past the window are escalated once (``approval_overdue``, one
+        escalation for the batch newly overdue) and, if the requester has a delegate on file,
+        routed to the delegate (a ledger note). Nothing is approved: the original approvals
+        stay valid, the first decision wins, and each action digest is unchanged."""
+        events = self._events(ctx)
+        state = self.state(ctx.job_id)
+        done = {  # approvals an earlier wake already escalated
+            a for e in events if e.kind is EventKind.engine_note
+            for a in (e.payload.get("approval_overdue") or {}).get("approvals", [])
+        }
+        late = [aid for aid, due in self._approval_deadlines(events, state)
+                if due <= ctx.now and aid not in done]
+        if not late:
+            return
+        route = self._delegate_for(ctx.job_id)
+        note = {"approvals": late, **({"from": route[0], "to": route[1]} if route else {})}
+        self._append(ctx, EventKind.engine_note, {"approval_overdue": note})
+        to = f"; routed to the delegate {route[1]}" if route else ""
+        self._escalate(
+            ctx,
+            Escalation(
+                about=late[0],
+                question=f"Approval(s) {', '.join(late)} have waited more than "
+                f"{self.approval_window_days} business days for a decision{to}. They stay "
+                "pending and are never auto-approved; please decide them or name an approver",
+                options=["approve", "reject", "name another approver"],
+                confidence=deterministic("approval_overdue").value,
+                reason="approval_overdue",
+            ),
+            score=deterministic("approval_overdue"),
+        )
 
     def _note_confidence(
         self,

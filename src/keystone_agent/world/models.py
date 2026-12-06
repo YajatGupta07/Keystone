@@ -28,6 +28,9 @@ class Party(BaseModel):
     remit_status: Literal["active", "frozen"] = "active"
     # R72b: equipment classes a vendor can quote (set by the procurement overlay)
     capabilities: list[str] = Field(default_factory=list)
+    # Backup approver: the id of the party who may decide this party's pending approvals when
+    # they are overdue (e.g. on leave). Never approves by itself.
+    delegate: str | None = None
 
 
 class Equipment(BaseModel):

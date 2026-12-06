@@ -97,6 +97,7 @@ class Checkpoint(BaseModel):
         "meeting_exists",
         "team_post_count",
         "record_history_has",
+        "approval_routed",
     ]
     data: dict = Field(default_factory=dict)
 

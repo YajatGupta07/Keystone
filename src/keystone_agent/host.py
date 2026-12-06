@@ -414,8 +414,15 @@ class Host:
             for e in self.sim.ledger.events(job)
             if e.kind is EventKind.plan_approval_requested
         }
+        routed = {  # approval_overdue: the delegate the request was routed to
+            aid: n["to"]
+            for e in self.sim.ledger.events(job) if e.kind is EventKind.engine_note
+            if (n := e.payload.get("approval_overdue")) and "to" in n
+            for aid in n["approvals"]
+        }
         return [
-            {**self._approval_view(i), **({"plan": plans[i.key]} if i.key in plans else {})}
+            {**self._approval_view(i), **({"plan": plans[i.key]} if i.key in plans else {}),
+             **({"routed_to": routed[i.approval_id]} if i.approval_id in routed else {})}
             for i in state.intents.values()
             if i.status == "awaiting_approval" and i.approval_id
         ]
