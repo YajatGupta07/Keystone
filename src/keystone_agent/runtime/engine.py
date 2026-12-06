@@ -514,7 +514,8 @@ class Engine:
                 INTAKE_JOB, EventKind.job_created, {"goal": "acknowledge channel job requests"},
                 self.clock.now(),
             )
-        ctx = _Wake(job_id=INTAKE_JOB, now=self.clock.now(), seen_messages=set(), raised=set())
+        raised = {(e.about, e.reason) for e in self.state(INTAKE_JOB).escalations}  # once, not per poll
+        ctx = _Wake(job_id=INTAKE_JOB, now=self.clock.now(), seen_messages=set(), raised=raised)
         self._submit(ctx, action)
         record = self.state(INTAKE_JOB).intents.get(self._key(INTAKE_JOB, action))
         return record.status if record is not None else "blocked"
@@ -608,6 +609,17 @@ class Engine:
         job_id, record = self._find_approval(approval_id)
         if record.status not in ("awaiting_approval", "failed"):
             raise ValueError(f"{approval_id} is {record.status}; only awaiting or failed")
+        if record.status == "failed":
+            # the send may have gone out with its answer lost: ask the real service first, and
+            # treat a failing lookup as "unknown", never as "not delivered"
+            try:
+                found = self.outbox._external_lookup(record.action, record.key)
+            except Exception:  # noqa: BLE001 - any lookup failure means unknown
+                found = True
+            if found:
+                raise ValueError(
+                    f"{approval_id} may already have been delivered; it will be reconciled"
+                )
         self.ledger.append(
             job_id,
             EventKind.approval_denied,

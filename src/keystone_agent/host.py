@@ -311,7 +311,18 @@ class Host:
             "done": bool(state and state.status == "done"),
             "restarts": sim.restarts,
             "stopped": sim.last_stop,
+            "unobserved_messages": self._unobserved_messages(),
         }
+
+    def _unobserved_messages(self) -> list[str]:
+        """Ids of real (connector) inbound messages no job has observed, e.g. one that arrived
+        after its job was done. Live runs only. Ids, never content."""
+        sim = self.sim
+        if not sim.live:
+            return []
+        seen = {e.payload.get("message_id") for e in sim.ledger.events()
+                if e.kind is EventKind.observation}
+        return sorted(sim.world.connector_message_ids() - seen)
 
     def job(self, job_id: str | None = None) -> dict:
         state = self.sim.engine.state(self._job(job_id))

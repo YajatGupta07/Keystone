@@ -509,3 +509,54 @@ def test_build_router_wires_enabled_channels_with_lazy_credentials(monkeypatch, 
         router.adapters["slack"]._token()
     with pytest.raises(ValueError, match="slack_team_channel"):
         build_router(ConnectorConfig(enabled={"slack"}), "r")
+
+
+def _chase_engine(rig):
+    plan = {"steps": [{"id": "chase", "description": "Chase", "status": "doing"},
+                      {"id": "wait", "description": "Wait", "status": "todo"},
+                      {"id": "report", "description": "Report", "status": "todo"}]}
+    decision = {"actions": [{
+        "type": "send_email", "step_id": "c1", "target": {"party_id": "V-VOLTA"},
+        "args": {"subject": "S", "body": "B", "about": ["S-262300-01"]},
+        "evidence": [{"kind": "record", "id": "S-262300-01"}],
+        "confidence": 0.9, "rationale": "late"}], "waits": []}
+    plan_prompt = load_prompt("plan")
+
+    def responder(messages):
+        return json.dumps(plan if messages[0]["content"] == plan_prompt else decision)
+
+    gw = Gateway(FakeProvider(responder), "live", None, {})
+    ex = Gateway(FakeProvider(lambda m: "{}"), "live", None, {})
+    return Engine(rig.ledger, rig.world, gw, ex, rig.clock, rig.outbox, Gate(), T0.date())
+
+
+def _failed_send(tmp_path, response_lost: bool):
+    rig = Rig(tmp_path)
+    ad = rig.adapters["gmail"]
+    real = ad.deliver
+
+    def deliver(kind, payload, key):
+        if response_lost:
+            real(kind, payload, key)  # the mail went out, the answer never came back
+        raise ToolUnavailable("timeout")
+
+    ad.deliver = deliver
+    engine = _chase_engine(rig)
+    job = engine.start_job("Chase the late submittal")
+    aid = engine.wake(job, "start").awaiting[0]
+    assert engine.approve(aid).status == "failed"
+    return rig, engine, aid
+
+
+def test_reject_of_a_failed_send_that_may_have_been_delivered_is_refused(tmp_path):
+    rig, engine, aid = _failed_send(tmp_path, response_lost=True)
+    with pytest.raises(ValueError, match="reconciled"):
+        engine.reject(aid, "no")
+    rig.adapters["gmail"].fail_lookup = ToolUnavailable("down")  # unknown is not "not delivered"
+    with pytest.raises(ValueError, match="reconciled"):
+        engine.reject(aid, "no")
+
+
+def test_reject_of_a_failed_send_the_service_never_saw_is_allowed(tmp_path):
+    _rig, engine, aid = _failed_send(tmp_path, response_lost=False)
+    engine.reject(aid, "no")

@@ -345,6 +345,11 @@ class WorldService:
                     return DocResult(doc_id=doc_id, duplicate=True)
                 raise ValueError(f"doc {doc_id!r} already exists with a different key")
         else:
+            same = [d for d in self._store.query("doc", source_message=message_id)
+                    if d["kind"] == kind]
+            if same:  # another filing path (cascade or general agent) already filed this message
+                self._record_effect(idempotency_key, "doc_file", {"doc_id": same[0]["id"]})
+                return DocResult(doc_id=same[0]["id"], duplicate=True)
             n = len(self._store.query("doc")) + 1
             while self._store.get("doc", f"DOC-{n:04d}") is not None:
                 n += 1

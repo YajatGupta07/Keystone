@@ -706,3 +706,18 @@ def test_channel_errors_recover_per_channel(tmp_path):
         assert s.channel_errors() == {"slack": "auth_error"}  # only gmail recovered
     finally:
         s.close()
+
+
+def test_failing_ack_adds_one_escalation_not_one_per_poll(tmp_path):
+    from keystone_agent.connectors.base import ConnectorAuthError
+
+    s, adapters = csim(tmp_path)
+    try:
+        adapters["slack"].fail_next = ConnectorAuthError("slack invalid_auth", "slack")
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        for _ in range(5):
+            s.poll_now()
+        escs = [e for e in s.ledger.events("INTAKE") if e.kind.value == "escalation"]
+        assert len(escs) == 1
+    finally:
+        s.close()

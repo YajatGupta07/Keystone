@@ -136,3 +136,27 @@ def test_h2_yaml_loads_with_known_checkpoint_kinds():
     assert sc.id == "H2-fat-hybrid" and sc.approvals.mode == "manual" and sc.rsvps
     src = Path(checkpoints.__file__).read_text(encoding="utf-8")
     assert all(f'"{cp.kind}"' in src for cp in sc.checkpoints)
+
+
+def test_status_lists_real_messages_no_job_observed(tmp_path):
+    adapters = {c: FakeAdapter(c) for c in ("gmail", "slack", "calendar")}
+    host = host_for(tmp_path, connectors=(CFG, adapters))
+    try:
+        host.load_scenario("H2-fat-hybrid", live_channels=True)
+        assert host.status()["unobserved_messages"] == []
+        adapters["slack"].inbound = [InboundItem(
+            channel="slack", external_id="CJOBS0001:1700000000.000100", kind="message",
+            sender="U0000000099", thread_ref="1700000000.000100", subject="",
+            body="keystone: watch the FAT of SWGR-2A and tell me if it slips")]
+        host.advance(hours=1)
+        settle(host, 48)
+        adapters["gmail"].inbound = [mail("ana@volta.example.test", "SWGR-2A FAT", PASS, "1")]
+        settle(host, 24 * 10)
+        assert host.status()["job_state"] == "done"
+        assert host.status()["unobserved_messages"] == []  # J-1 saw every message
+        adapters["gmail"].inbound = [mail("ana@volta.example.test", "late", "hello", "2")]
+        settle(host, 24)  # J-1 is done and never wakes: the gap
+        (gap,) = host.status()["unobserved_messages"]
+        assert host.sim.store.get("message", gap)["subject"] == "late"
+    finally:
+        host.close()
