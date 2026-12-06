@@ -5,6 +5,7 @@ import getpass
 import importlib
 import json
 import os
+import re
 import shutil
 import sys
 from collections.abc import MutableMapping
@@ -12,13 +13,17 @@ from pathlib import Path
 
 import typer
 
+from keystone_agent.config import PROFILES
 from keystone_agent.connectors import auth
 from keystone_agent.connectors.config import DEFAULT_DIR, FILE_NAME
 from keystone_agent.harness.simulation import REPO_ROOT
 from keystone_agent.llm.gateway import read_keys
 
 KEYS_DIR = DEFAULT_DIR
-DOTENV_DIR: Path | None = None  # None = the current directory (the repo root via start.sh)
+DOTENV_DIR: Path | None = None  # None = the repo root, never the current directory
+# only these names are taken from the files: a stray .env must not set PATH or proxies
+ALLOWED = frozenset({"GROQ_API_KEY", "GROQ_API_KEYS", "GEMINI_API_KEY", "GEMINI_API_KEYS",
+                     "KEYSTONE_PROFILE", "SLACK_BOT_TOKEN", "KEYSTONE_SETUP_DONE"})
 KEYS_NAME = "keys.env"
 CASSETTE = REPO_ROOT / "cassettes" / "A3" / "calls.jsonl"
 DONE = "KEYSTONE_SETUP_DONE"
@@ -27,17 +32,22 @@ _DEPS = ("typer", "mcp", "httpx", "pydantic", "yaml", "google.auth", "google_aut
 
 
 def parse_env(text: str) -> dict[str, str]:
-    """``KEY=VALUE`` lines: blanks and ``#`` comments skipped, optional ``export`` and quotes."""
+    """``KEY=VALUE`` lines: blanks and ``#`` comments skipped, optional ``export`` and quotes,
+    `` #`` ends an unquoted value, a line with an unbalanced quote is skipped."""
     out: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        key = key.removeprefix("export ").strip()
+        key = re.sub(r"^export\s+", "", key.strip()).strip()
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        if value[:1] in ("'", '"'):
+            if len(value) < 2 or value[-1] != value[0] or value[0] in value[1:-1]:
+                continue
             value = value[1:-1]
+        else:
+            value = re.split(r"\s#", value, maxsplit=1)[0].strip()
         if key:
             out[key] = value
     return out
@@ -45,8 +55,11 @@ def parse_env(text: str) -> dict[str, str]:
 
 def _read(path: Path) -> dict[str, str]:
     try:
-        return parse_env(path.read_text(encoding="utf-8"))
-    except OSError:
+        return parse_env(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError):
+        typer.echo(f"warning: cannot read {path} (not UTF-8 text?); skipped", err=True)
         return {}
 
 
@@ -57,9 +70,10 @@ def keys_file() -> Path:
 def load_env(env: MutableMapping[str, str] | None = None) -> None:
     """Fill unset variables from ./.env then keys.env: real environment > .env > keys.env."""
     env = os.environ if env is None else env
-    for path in ((DOTENV_DIR or Path.cwd()) / ".env", keys_file()):
+    for path in ((DOTENV_DIR or REPO_ROOT) / ".env", keys_file()):
         for key, value in _read(path).items():
-            env.setdefault(key, value)
+            if key in ALLOWED:
+                env.setdefault(key, value)
 
 
 def _save(values: dict[str, str]) -> None:
@@ -68,8 +82,12 @@ def _save(values: dict[str, str]) -> None:
     os.chmod(keys_file().parent, 0o700)
 
 
+def _tty() -> bool:
+    return sys.stdin.isatty()
+
+
 def _ask(prompt: str, secret: bool) -> str:
-    if secret and sys.stdin.isatty():
+    if secret and _tty():
         return getpass.getpass(prompt).strip()  # never echoed
     typer.echo(prompt, nl=False)
     return sys.stdin.readline().strip()
@@ -92,6 +110,19 @@ def _key_step(label: str, var: str, saved: dict[str, str], hint: str) -> str | N
     return raw
 
 
+def _satisfiable(name: str, groq: str | None, gem: str | None) -> bool:
+    """Is every key variable the named profile (and its fallbacks) uses available?"""
+    if name not in PROFILES:
+        return False
+    have = {"GROQ_API_KEY": groq, "GEMINI_API_KEY": gem}
+    needs = set()
+    for role in PROFILES[name].values():
+        for cfg in (role, role.get("fallback") or {}):
+            if cfg.get("api_key_env"):
+                needs.add(cfg["api_key_env"])
+    return all(have.get(n) for n in needs)
+
+
 def run_setup() -> None:
     saved = _read(keys_file())
     groq = _key_step("Groq key(s)", GROQ, saved, "free at console.groq.com; comma-separate several")
@@ -102,6 +133,9 @@ def run_setup() -> None:
     if gem:
         values[GEMINI] = gem
     profile = "+".join(n for n, v in (("groq", groq), ("gemini", gem)) if v)
+    old = saved.get(PROFILE)
+    if old and groq == saved.get(GROQ) and gem == saved.get(GEMINI) and _satisfiable(old, groq, gem):
+        profile = old  # e.g. a hand-set "mix"
     if profile:
         values[PROFILE] = profile
     values[DONE] = "1"

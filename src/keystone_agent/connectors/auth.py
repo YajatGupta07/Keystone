@@ -31,7 +31,10 @@ def _write_secret(path: Path, text: str) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            os.fchmod(f.fileno(), 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(f.fileno(), 0o600)
+            else:  # Windows: no fchmod; mkstemp's file is empty so chmod before writing is safe
+                os.chmod(tmp, 0o600)
             f.write(text)
             f.flush()
             os.fsync(f.fileno())  # data on disk before the rename makes it visible

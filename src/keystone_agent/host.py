@@ -27,7 +27,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
-from keystone_agent.config import PROFILES, Config, ProviderConfig
+from keystone_agent.config import PROFILES, Config, LLMConfig, ProviderConfig
 from keystone_agent.connectors import build_adapters
 from keystone_agent.connectors.config import CHANNELS
 from keystone_agent.connectors.config import load_config as load_connector_config
@@ -73,6 +73,14 @@ def build_gateways(
     scripted A3 responder (test-only).
     """
     cassette = None
+    if mode == "replay" and config.profile_from_env:
+        probe = config.cassette_path(scenario_id)
+        if not (probe if probe.is_absolute() else Path(repo_root) / probe).is_file():
+            # an env-chosen profile (saved by setup) with no recording: replay the default
+            # (groq) cassette as if no profile was set; an explicit --profile never does this
+            config = config.model_copy(update={
+                "llm": LLMConfig.model_validate(PROFILES["groq"]), "profile": "groq",
+                "profile_from_env": False})
     if mode != "live":
         path = config.cassette_path(scenario_id)
         cassette = Cassette(path if path.is_absolute() else Path(repo_root) / path)

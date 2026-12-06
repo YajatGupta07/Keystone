@@ -13,7 +13,7 @@ fi
 uv sync --quiet
 
 KEYS="$HOME/.config/keystone/keys.env"
-if [ ! -f "$KEYS" ]; then
+if ! grep -qx "KEYSTONE_SETUP_DONE=1" "$KEYS" 2>/dev/null; then
   uv run keystone setup
 else
   echo "Setup already done ($KEYS). Re-run it any time: uv run keystone setup"
@@ -22,10 +22,9 @@ fi
 uv run keystone doctor
 uv run keystone demo
 
-cat <<'NEXT'
-
-Next:
-  uv run keystone job "Chase every late submittal" --profile groq   # a job, real model
-  uv run keystone story A3                                      # open a finished run as a story
-  uv run keystone serve                                         # the MCP server for Claude Desktop
-NEXT
+PROFILE="$(sed -n 's/^KEYSTONE_PROFILE=//p' "$KEYS" 2>/dev/null | head -n 1)"
+echo
+echo "Next:"
+echo "  uv run keystone job \"Chase every late submittal\"${PROFILE:+ --profile $PROFILE}   # a job, real model"
+echo "  uv run keystone story A3     # open a finished run as a story"
+echo "  uv run keystone serve        # the MCP server for Claude Desktop"
