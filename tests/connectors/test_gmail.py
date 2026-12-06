@@ -355,3 +355,35 @@ def test_gmail_non_string_page_token_is_unavailable():
     a = adapter(lambda r: httpx.Response(200, json={"messages": [], "nextPageToken": 5}))
     with pytest.raises(ToolUnavailable):
         a.fetch_new({"after": 0})
+
+
+BAD_QUOTE_IN_COMMENT = [
+    ('mx.google.com; spf=pass (google.com: domain of "x) ; dmarc=pass header.from=example.test ; (y"'
+     "@evil.test designates 1.2.3.4 as permitted sender) "
+     'smtp.mailfrom="x) ; dmarc=pass header.from=example.test ; (y"@evil.test; '
+     "dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=example.test"),
+    ('mx.google.com; spf=neutral (google.com: 1.2.3.4 is neither permitted nor denied by best guess '
+     'record for domain of "a);dkim=pass header.d=example.test;(b"@evil.test) '
+     'smtp.mailfrom="a);dkim=pass header.d=example.test;(b"@evil.test; '
+     "dkim=fail header.i=@example.test"),
+    "mx.google.com; dkim=fail (unclosed header.d=example.test",
+    'mx.google.com; dkim=fail "unclosed; dkim=pass header.d=example.test',
+    "mx.google.com; dkim=pass header.d=example.test (",
+]
+
+
+@pytest.mark.parametrize("value", BAD_QUOTE_IN_COMMENT)
+def test_gmail_auth_gate_fails_closed_on_ambiguous_quoting(value):
+    assert not _authenticated(ar(value), "boss@example.test")
+
+
+def test_gmail_auth_gate_ignores_segment_with_duplicate_property():
+    v = "mx.google.com; dkim=pass header.d=evil.test header.d=example.test"
+    assert not _authenticated(ar(v), "vendor@example.test")
+    assert _authenticated(ar(v + "; dmarc=pass header.from=example.test"), "vendor@example.test")
+
+
+def test_gmail_sender_without_at_is_malformed():
+    m = full("a", "nobody", "hi", 1)
+    items, cur = inbox([m]).fetch_new({"after": 0})
+    assert items == [] and cur["skipped_malformed"] == 1

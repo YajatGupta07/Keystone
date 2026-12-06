@@ -48,9 +48,10 @@ def _plain_part(part: dict) -> str:
     return ""
 
 
-def _strip_comments_and_quotes(value: str) -> str:
+def _strip_comments_and_quotes(value: str) -> str | None:
     """Drop RFC 5322 comments (nested) and quoted strings, so text a sender controls (a comment,
-    a quoted local part) can never look like a result."""
+    a quoted local part) can never look like a result. Ambiguous input (a quote inside a comment,
+    or a comment or quote left open) returns None: fail closed."""
     out, depth, quoted, i = [], 0, False, 0
     while i < len(value):
         c = value[i]
@@ -60,6 +61,8 @@ def _strip_comments_and_quotes(value: str) -> str:
         if quoted:
             quoted = c != '"'
         elif depth:
+            if c == '"':
+                return None  # a quoted ')' would close the comment early and expose injected text
             depth += (c == "(") - (c == ")")
         elif c == '"':
             quoted = True
@@ -68,7 +71,7 @@ def _strip_comments_and_quotes(value: str) -> str:
         else:
             out.append(c)
         i += 1
-    return "".join(out)
+    return None if depth or quoted else "".join(out)
 
 
 def _aligned(signer: str, domain: str) -> bool:
@@ -83,7 +86,10 @@ def _authenticated(headers: list[dict], sender: str) -> bool:
     values = [h["value"] for h in headers if h["name"].lower() == "authentication-results"]
     if not values:
         return False
-    first, *segments = _strip_comments_and_quotes(values[0]).split(";")
+    stripped = _strip_comments_and_quotes(values[0])
+    if stripped is None:
+        return False
+    first, *segments = stripped.split(";")
     if not first.split() or first.split()[0].lower() != "mx.google.com":
         return False
     domain = sender.rpartition("@")[2].lower()
@@ -91,7 +97,10 @@ def _authenticated(headers: list[dict], sender: str) -> bool:
         tokens = seg.split()
         if not tokens:
             continue
-        props = {k.lower(): v for k, _, v in (t.partition("=") for t in tokens[1:]) if v}
+        pairs = [(k.lower(), v) for k, _, v in (t.partition("=") for t in tokens[1:]) if v]
+        props = dict(pairs)
+        if len(props) != len(pairs):
+            continue  # a duplicated property key is ambiguous: ignore the segment
         head = tokens[0].lower()
         if head == "dmarc=pass" and props.get("header.from", "").lower() == domain:
             return True
@@ -206,7 +215,7 @@ class GmailAdapter:
                 at = int(m["internalDate"]) // 1000
                 body = _clean_body(_plain_part(m["payload"]))
                 mid = m["id"]
-                if not isinstance(mid, str) or not sender:
+                if not isinstance(mid, str) or "@" not in sender:
                     raise ValueError("no id or sender")
                 ok = sender != self._me and _authenticated(headers, sender)
             except (KeyError, TypeError, ValueError, AttributeError, binascii.Error):
