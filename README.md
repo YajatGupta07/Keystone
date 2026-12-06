@@ -230,7 +230,7 @@ It prints `1936 passed`.
 ## Status
 
 **2026-12-06: the durable core, the trust layer, the conductor, playbooks and the general agent
-(R78) are done, with 1936 automated tests** (`uv run pytest -q -W error`). Seen jobs run on exact
+(R78) are done, with 2388 automated tests** (3 POSIX-only checks skip on Windows) (`uv run pytest -q -W error`). Seen jobs run on exact
 playbooks and pipelines; any other job goes to the
 [general agent](#the-general-agent-jobs-nothing-else-fits), which looks things up with read-only
 tools and acts through the same gate. The trust layer adds a report claim checker, computed
