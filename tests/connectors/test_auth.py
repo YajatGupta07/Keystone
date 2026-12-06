@@ -244,3 +244,20 @@ def test_unreadable_slack_token_file_is_an_auth_error(home, mode):
     adapter = build_adapters(ConnectorConfig(enabled={"slack"}, slack_team_channel="C0000000001"))["slack"]
     with pytest.raises(ConnectorAuthError):
         adapter._token()
+
+
+def test_unreadable_slack_token_is_its_own_state_in_every_status(home):
+    home.mkdir()
+    (home / "slack_token").write_bytes(b"xoxb-\xff\xfe")
+    (home / "connectors.toml").write_text('enabled = ["slack"]\nslack_team_channel = "C0000000000"\n')
+    assert auth.slack_state() == "unreadable"
+    r = runner.invoke(cli.app, ["connectors", "status"])
+    assert "slack credential: unreadable" in r.output
+    assert str(home) not in r.output and "xoxb" not in r.output
+    from keystone_agent.config import Config
+    from keystone_agent.connectors.config import load_config
+    from keystone_agent.host import Host
+    host = Host(Config.model_construct(), home, "replay", connectors=(load_config(), {}))
+    assert host.connectors_status()["channels"]["slack"] == "unreadable"
+    (home / "slack_token").unlink()
+    assert auth.slack_state() == "missing"

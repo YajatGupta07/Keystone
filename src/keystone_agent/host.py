@@ -281,11 +281,13 @@ class Host:
             return {"configured": False, "channels": {}, "mapped_parties": [], "warnings": [],
                     "live_run": live}
         google = auth.google_status() in ("valid", "expired, will refresh")
-        creds = {"gmail": google, "calendar": google, "slack": auth.slack_present()}
+        slack = auth.slack_state()
+        creds = {"gmail": google, "calendar": google, "slack": slack == "present"}
         errors = self._sim.channel_errors() if live else {}
         channels = {
             c: "disabled" if c not in cfg.enabled
-            else "auth_error" if not creds[c] else errors.get(c, "ok")
+            else ("unreadable" if c == "slack" and slack == "unreadable" else "auth_error")
+            if not creds[c] else errors.get(c, "ok")
             for c in CHANNELS
         }
         warnings = [  # ids only: a mapped party none of whose channels is on stays simulated
@@ -452,8 +454,10 @@ class Host:
         intent = self._intent(approval_id)
         if intent.status not in ("awaiting_approval", "failed"):
             raise ValueError(f"approval {approval_id} is {intent.status}; cannot reject")
-        self.sim.reject(approval_id, note, by=by)
-        return {"approval_id": approval_id, "status": "rejected", "key": intent.key}
+        msg = self.sim.reject(approval_id, note, by=by)
+        status = "cancel_pending" if msg else "rejected"
+        return {"approval_id": approval_id, "status": status, "key": intent.key,
+                **({"message": msg} if msg else {})}
 
     def override_scope(self, job_id: str | None, note: str) -> dict:
         """A human lifts the scope refusal of a refused job (R43 review): the job wakes at

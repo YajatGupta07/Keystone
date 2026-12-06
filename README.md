@@ -17,7 +17,7 @@ Everything runs inside **Project Alpha**, a synthetic data-center project world.
 vendor, person and address in it is fictional (`@example.test`).
 
 > **Status (2026-12-02): the durable core, the trust layer, the conductor, playbooks and the
-> general agent (R78) are done, with 1928 automated tests.** Seen jobs run on exact playbooks
+> general agent (R78) are done, with 1935 automated tests.** Seen jobs run on exact playbooks
 > and pipelines; any other job goes to the [general agent](#the-general-agent-jobs-nothing-else-fits),
 > which looks things up with read-only tools and acts through the same gate. The trust
 > layer adds a report claim checker, computed confidence, provenance and taint checks on
@@ -51,7 +51,7 @@ install with `uv run keystone doctor` (key counts only, no network). Precedence 
 environment, then `./.env`, then `keys.env`.
 
 ```bash
-uv run pytest -q -W error        # 1928 passed
+uv run pytest -q -W error        # 1935 passed
 uv run keystone --help
 ```
 

@@ -301,6 +301,8 @@ def test_kill_after_outage_write_resumes_with_the_rule_and_no_uid_reuse(tmp_path
     try:
         r.step_until(r.clock.now())
         assert len([x for x in r.faults.snapshot() if x["uid"]]) == 1
+        written = [e for e in r.store.events() if e.kind == "sim_event" and "inject" in e.payload]
+        assert len(written) == 1  # the replayed timer did not log the outage twice
         for tool in ("records_get", "records_query", "schedule_get", "contacts_get"):
             r.inject({"kind": "tool_outage", "tool": tool, "hours": 1})
             r.step_until(r.clock.now())

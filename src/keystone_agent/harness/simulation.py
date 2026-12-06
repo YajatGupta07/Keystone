@@ -564,11 +564,13 @@ class Simulation:
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
         return outcome[0] if outcome else None
 
-    def reject(self, approval_id: str, note: str, by: str = "human") -> None:
-        """Deny an awaiting (or failed) Tier-2 action; the job wakes at the next step."""
+    def reject(self, approval_id: str, note: str, by: str = "human") -> str | None:
+        """Deny an awaiting (or failed) Tier-2 action; the job wakes at the next step. A message
+        comes back when the cancel could only be recorded (the delivery check is down)."""
         self._require_job()
-        self._engine.reject(approval_id, note, by=by)
+        msg = self._engine.reject(approval_id, note, by=by)
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
+        return msg
 
     def override_scope(self, note: str, by: str = "human") -> None:
         """A human lifts the scope refusal (R43 review); the job wakes at the next step."""
@@ -629,7 +631,9 @@ class Simulation:
                 FaultRule(tool=ev.tool, start=now, end=now + timedelta(hours=ev.hours),
                           count=10**9, uid=uid)
             )
-            self._store.append("sim_event", record, now, cause="inject")
+            if uid is None or not any(e.kind == "sim_event" and e.payload.get("outage_uid") == uid
+                       for e in self._store.events()):  # a replay after a kill logs it once
+                self._store.append("sim_event", record, now, cause="inject")
             return None
         if isinstance(ev, KillRestart):
             self._store.append("sim_event", record, now, cause="inject")  # before the restart

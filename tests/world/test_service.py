@@ -341,6 +341,14 @@ def test_doc_file_unpinned_refiling_of_the_same_message_and_kind_is_one_doc(stor
     assert len(store.query("doc")) == 1
 
 
+def test_doc_file_pinned_id_not_held_yet_still_dedupes_on_message_and_kind(store, svc):
+    _inbound(store)
+    first = svc.doc_file("M-0007", "quote", "PKG-1", "d1")
+    again = svc.doc_file("M-0007", "quote", "PKG-1", "d2", doc_id="DOC-Q-NEW")
+    assert again.doc_id == first.doc_id and again.duplicate is True
+    assert store.get("doc", "DOC-Q-NEW") is None and len(store.query("doc")) == 1
+
+
 def test_doc_file_rejects_unknown_message(svc):
     with pytest.raises(KeyError):
         svc.doc_file("M-9999", "ack", None, "d1")

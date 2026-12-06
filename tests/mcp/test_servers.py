@@ -1128,3 +1128,10 @@ async def test_connectors_status_warns_about_party_without_enabled_channel(host,
     async with Client(build_keystone_server(host)) as c:
         status = await call(c, "connectors_status")
     assert status["warnings"] == ["V-VOLTA has no enabled channel and stays simulated"]
+
+
+@pytest.mark.anyio
+async def test_sim_status_exposes_unobserved_messages(host):
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        assert (await call(c, "sim_status"))["unobserved_messages"] == []

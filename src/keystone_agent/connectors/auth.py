@@ -91,12 +91,12 @@ def google_status(token_path: Path | None = None) -> str:
     return "expired, will refresh" if creds.refresh_token else "expired, re-run connect"
 
 
-def slack_present() -> bool:
-    """Is a usable Slack token available? An unreadable token file counts as missing."""
+def slack_state() -> str:
+    """``present``, ``missing`` or ``unreadable`` (a token file that cannot be read)."""
     try:
-        return bool(slack_token())
+        return "present" if slack_token() else "missing"
     except ConnectorAuthError:
-        return False
+        return "unreadable"
 
 
 def slack_save(token: str, path: Path | None = None) -> None:

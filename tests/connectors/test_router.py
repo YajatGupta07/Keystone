@@ -548,13 +548,52 @@ def _failed_send(tmp_path, response_lost: bool):
     return rig, engine, aid
 
 
-def test_reject_of_a_failed_send_that_may_have_been_delivered_is_refused(tmp_path):
+def _wake_later(rig, engine, job):
+    from datetime import timedelta
+
+    rig.clock.advance_to(rig.clock.now() + timedelta(hours=2))
+    engine.wake(job, "timer")
+
+
+def _status(engine, aid):
+    job = next(iter({e.job_id for e in engine.ledger.events()}))
+    return next(i.status for i in engine.state(job).intents.values() if i.approval_id == aid)
+
+
+def test_reject_of_a_failed_send_the_service_holds_is_refused(tmp_path):
+    _rig, engine, aid = _failed_send(tmp_path, response_lost=True)
+    with pytest.raises(ValueError, match="already delivered"):
+        engine.reject(aid, "no")
+
+
+def test_cancel_while_the_check_is_down_is_never_resent_and_closes_as_rejected(tmp_path):
+    rig, engine, aid = _failed_send(tmp_path, response_lost=False)
+    ad = rig.adapters["gmail"]
+    ad.fail_lookup = ToolUnavailable("down")
+    msg = engine.reject(aid, "cancel this")
+    assert "will not be resent" in msg and "closed once the check succeeds" in msg
+    job = next(iter({e.job_id for e in engine.ledger.events()}))
+    ad.deliver = lambda kind, payload, key: pytest.fail("a cancelled send was redelivered")
+    _wake_later(rig, engine, job)  # lookup still down: left alone, retried next wake
+    assert _status(engine, aid) == "failed"
+    ad.fail_lookup = None
+    _wake_later(rig, engine, job)
+    assert _status(engine, aid) == "rejected" and not ad.delivered
+    assert any(e.payload.get("by") == "human" for e in engine.ledger.events(job)
+               if e.kind is EventKind.approval_denied)
+
+
+def test_cancel_that_came_too_late_is_confirmed_once(tmp_path):
     rig, engine, aid = _failed_send(tmp_path, response_lost=True)
-    with pytest.raises(ValueError, match="reconciled"):
-        engine.reject(aid, "no")
-    rig.adapters["gmail"].fail_lookup = ToolUnavailable("down")  # unknown is not "not delivered"
-    with pytest.raises(ValueError, match="reconciled"):
-        engine.reject(aid, "no")
+    ad = rig.adapters["gmail"]
+    ad.fail_lookup = ToolUnavailable("down")
+    assert "will not be resent" in engine.reject(aid, "cancel this")
+    ad.fail_lookup = None
+    job = next(iter({e.job_id for e in engine.ledger.events()}))
+    _wake_later(rig, engine, job)
+    assert _status(engine, aid) == "confirmed" and len(ad.delivered) == 1
+    notes = [e.payload for e in engine.ledger.events(job) if e.kind is EventKind.engine_note]
+    assert sum("cancel_too_late" in n for n in notes) == 1
 
 
 def test_reject_of_a_failed_send_the_service_never_saw_is_allowed(tmp_path):

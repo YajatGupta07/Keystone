@@ -336,20 +336,19 @@ class WorldService:
         msg = self._store.get("message", message_id)
         if msg is None:
             raise KeyError(f"message {message_id!r} does not exist")
-        if doc_id is not None:
-            held = self._store.get("doc", doc_id)
-            if held is not None:
-                if held["source_message"] == message_id and held["kind"] == kind:
-                    # the same filing under a new key: idempotent, never a second doc
-                    self._record_effect(idempotency_key, "doc_file", {"doc_id": doc_id})
-                    return DocResult(doc_id=doc_id, duplicate=True)
-                raise ValueError(f"doc {doc_id!r} already exists with a different key")
-        else:
-            same = [d for d in self._store.query("doc", source_message=message_id)
-                    if d["kind"] == kind]
-            if same:  # another filing path (cascade or general agent) already filed this message
-                self._record_effect(idempotency_key, "doc_file", {"doc_id": same[0]["id"]})
-                return DocResult(doc_id=same[0]["id"], duplicate=True)
+        held = self._store.get("doc", doc_id) if doc_id is not None else None
+        if held is not None:
+            if held["source_message"] == message_id and held["kind"] == kind:
+                # the same filing under a new key: idempotent, never a second doc
+                self._record_effect(idempotency_key, "doc_file", {"doc_id": doc_id})
+                return DocResult(doc_id=doc_id, duplicate=True)
+            raise ValueError(f"doc {doc_id!r} already exists with a different key")
+        same = [d for d in self._store.query("doc", source_message=message_id)
+                if d["kind"] == kind]
+        if same:  # another filing path (cascade or general agent) already filed this message
+            self._record_effect(idempotency_key, "doc_file", {"doc_id": same[0]["id"]})
+            return DocResult(doc_id=same[0]["id"], duplicate=True)
+        if doc_id is None:
             n = len(self._store.query("doc")) + 1
             while self._store.get("doc", f"DOC-{n:04d}") is not None:
                 n += 1
@@ -485,7 +484,7 @@ class WorldService:
     def _reply_to(self, channel: str, thread_id: str | None, to_party: str) -> dict:
         """Threading fields for a reply in a world thread whose newest inbound message came in
         over ``channel`` from ``to_party`` (the poller records ``external {thread, message_id}``).
-        Another party's message id is never threaded onto a reply to this one."""
+        A Gmail message id of another party is never threaded onto a reply to this one."""
         if thread_id is None:
             return {}
         ref: dict = {}
@@ -493,8 +492,9 @@ class WorldService:
             if e.kind == "message_delivered" and e.cause == "connector":
                 x = e.payload.get("external") or {}
                 m = e.payload["message"]
+                # Gmail only: a Message-ID is one person's mail; a Slack thread is shared
                 if (m["thread_id"] == thread_id and x.get("channel") == channel
-                        and m["from_party"] == to_party):
+                        and (channel != "gmail" or m["from_party"] == to_party)):
                     ref = x
         if channel == "gmail" and ref.get("thread") and ref.get("message_id"):
             return {"gmail_thread_id": ref["thread"], "gmail_reply_to": ref["message_id"]}

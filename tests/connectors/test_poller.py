@@ -308,3 +308,21 @@ def test_reply_does_not_thread_onto_another_partys_mail(tmp_path):
     payload = rig.adapters["gmail"].delivered[-1]["payload"]
     assert payload["to"] == "pm@example.test"
     assert "gmail_thread_id" not in payload and "gmail_reply_to" not in payload
+
+
+def test_slack_thread_is_shared_across_parties(tmp_path, monkeypatch):
+    import sys
+
+    cfg = ConnectorConfig(
+        enabled={"slack"}, slack_team_channel=TEAM, slack_jobs_channel=JOBS,
+        parties={"P-PM": PartyMap(slack_user="U0000000001"),
+                 "ARCH": PartyMap(slack_user="U0000000002")},
+    )
+    monkeypatch.setattr(sys.modules[__name__], "CONFIG", cfg)
+    rig = Rig(tmp_path)
+    posted = rig.world.team_post("P-PM", "slip?", [], None, "k1")
+    out = rig.store.get("message", posted.message_id)
+    rig.adapters["slack"].inbound = [slack("1700000005.000200", "ok", thread="slack-1")]
+    rig.poller.poll()
+    rig.world.team_post("ARCH", "FYI", [], out["thread_id"], "k2")  # another party, same thread
+    assert rig.adapters["slack"].delivered[-1]["payload"]["slack_thread_ts"] == "slack-1"

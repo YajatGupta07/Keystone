@@ -72,3 +72,23 @@ def test_tracked_connector_files_are_synthetic():
             if not addr.endswith("@example.test"):
                 bad.append(f"{rel}: {addr}")
     assert not bad, "non-synthetic address in tracked connector file: " + ", ".join(bad)
+
+
+def test_live_smoke_redacts_addresses_and_tokens_from_failures(capsys):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("live_smoke", ROOT / "scripts" / "live_smoke.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def boom():
+        raise RuntimeError(
+            "to ana@example.test or ana%40example.test with xoxb-1-2-x xapp-1-A-x ya29.a0Zz "
+            "GOCSPX-abc 1//0gRefresh ok"
+        )
+
+    mod.step("demo", boom)
+    out = capsys.readouterr().out
+    assert out.count("[redacted]") == 7
+    for leak in ("example.test", "xoxb", "xapp", "ya29", "GOCSPX", "1//0g"):
+        assert leak not in out

@@ -34,6 +34,7 @@ class SimStatus(BaseModel):
     done: bool
     restarts: int
     stopped: str | None = None  # why the latest sim_advance stopped
+    unobserved_messages: list[str] = []  # real messages no job has observed (live runs)
     # set when the model provider was unavailable: the action itself took effect, only the
     # model call failed; Keystone retries in an hour of sim time (call sim_advance later)
     provider_unavailable: str | None = None
@@ -55,7 +56,7 @@ class ScenarioLoaded(BaseModel):
 
 class ConnectorsStatus(BaseModel):
     configured: bool
-    channels: dict[str, str]  # gmail / calendar / slack: ok, auth_error, unreachable or disabled
+    channels: dict[str, str]  # gmail / calendar / slack: ok, auth_error, unreadable (token file), unreachable or disabled
     mapped_parties: list[str]  # party ids only, never addresses or Slack ids
     warnings: list[str] = Field(default_factory=list)  # ids only
     live_run: bool
@@ -130,6 +131,7 @@ class ApprovalResult(BaseModel):
     approval_id: str
     status: str
     key: str
+    message: str | None = None  # e.g. why a cancel is pending
 
 
 class ScopeOverride(BaseModel):

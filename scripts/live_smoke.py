@@ -23,6 +23,12 @@ from keystone_agent.connectors.base import external_key
 from keystone_agent.connectors.config import load_config
 
 failed = False
+# addresses (also URL-encoded), Slack bot/app tokens, Google access/client-secret/refresh tokens
+_SECRET = re.compile(r"\S+@\S+|\S+%40\S+|xox[a-z]-\S+|xapp-\S+|ya29\.\S+|GOCSPX-\S+|1//\S+")
+
+
+def redact(text: str) -> str:
+    return _SECRET.sub("[redacted]", text)
 
 
 def step(name: str, fn):
@@ -32,7 +38,7 @@ def step(name: str, fn):
         return fn()
     except Exception as e:  # noqa: BLE001 - a smoke test reports every failure and carries on
         failed = True
-        text = re.sub(r"\S+@\S+|xox[a-z]-\S+|ya29\.\S+", "[redacted]", str(e))[:100]
+        text = redact(str(e))[:100]
         print(f"  FAIL {name}: {type(e).__name__}: {text}")
         return None
 
@@ -124,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     if cfg.enabled & {"gmail", "calendar"}:
         print(f"google credential: {auth.google_status()}")
     if "slack" in cfg.enabled:
-        print(f"slack credential: {'present' if auth.slack_token() else 'missing'}")
+        print(f"slack credential: {auth.slack_state()}")
     for ch in sorted(cfg.enabled):
         print(f"{args.party} mapped for {ch}: {'yes' if needs[ch] else 'NO'}")
     if args.dry_run:

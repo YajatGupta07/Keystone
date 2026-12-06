@@ -605,21 +605,29 @@ class Engine:
                 )
         return outcome
 
-    def reject(self, approval_id: str, note: str, by: str = "human") -> None:
+    def reject(self, approval_id: str, note: str, by: str = "human") -> str | None:
+        """Deny an awaiting or failed intent. A failed one may have gone out with its answer
+        lost, so the real service is asked first: found -> refused (it is reconciled); the
+        check failing -> the cancel is only recorded (``engine_note {cancel_requested}``), the
+        intent is never resent and ``_settle_cancels`` closes it once the check works. Returns
+        that message in the last case, else None."""
         job_id, record = self._find_approval(approval_id)
         if record.status not in ("awaiting_approval", "failed"):
             raise ValueError(f"{approval_id} is {record.status}; only awaiting or failed")
         if record.status == "failed":
-            # the send may have gone out with its answer lost: ask the real service first, and
-            # treat a failing lookup as "unknown", never as "not delivered"
             try:
                 found = self.outbox._external_lookup(record.action, record.key)
             except Exception:  # noqa: BLE001 - any lookup failure means unknown
-                found = True
-            if found:
-                raise ValueError(
-                    f"{approval_id} may already have been delivered; it will be reconciled"
+                self.ledger.append(
+                    job_id, EventKind.engine_note,
+                    {"cancel_requested": record.key, "approval_id": approval_id, "note": note,
+                     "by": by},
+                    self.clock.now(),
                 )
+                return ("cannot check the service now; it will not be resent, and it is closed "
+                        "once the check succeeds")
+            if found:
+                raise ValueError(f"{approval_id} was already delivered; it will be reconciled")
         self.ledger.append(
             job_id,
             EventKind.approval_denied,
@@ -4803,6 +4811,45 @@ class Engine:
         jobs = sorted({e.job_id for e in self.ledger.events()} - {job_id, INTAKE_JOB})
         return [r for j in jobs for r in self.state(j).intents.values()]
 
+    def _settle_cancels(self, ctx: _Wake) -> set[str]:
+        """Resolve human cancels filed while the delivery check was down (``reject``). Returns
+        the keys still pending, which must never be retried. A cancel that lost the race
+        (reconcile confirmed the send) is noted once; one whose check now says "never
+        delivered" is closed as rejected by the human who asked."""
+        events = self.ledger.events(ctx.job_id)
+        late = {e.payload["cancel_too_late"] for e in events
+                if e.kind is EventKind.engine_note and "cancel_too_late" in e.payload}
+        pending: set[str] = set()
+        for ev in events:
+            p = ev.payload
+            if ev.kind is not EventKind.engine_note or "cancel_requested" not in p:
+                continue
+            key = p["cancel_requested"]
+            record = self.state(ctx.job_id).intents.get(key)
+            if record is None or record.status == "rejected" or key in pending:
+                continue
+            if record.status in ("executed", "confirmed"):
+                if key not in late:
+                    late.add(key)
+                    self._append(ctx, EventKind.engine_note, {"cancel_too_late": key})
+                continue
+            if record.status != "failed":
+                continue
+            pending.add(key)
+            try:
+                found = self.outbox._external_lookup(record.action, key)
+            except Exception:  # noqa: BLE001, S112 - still unknown: left alone, retried next wake
+                continue
+            if found:
+                self.outbox.reconcile(ctx.job_id, ctx.now)  # confirms it; noted next wake
+            else:
+                self._append(ctx, EventKind.approval_denied, {
+                    "approval_id": p["approval_id"], "note": p.get("note", ""),
+                    "by": p.get("by", "human"),
+                })
+                pending.discard(key)
+        return pending
+
     def _retry_outage_failures(self, ctx: _Wake) -> None:
         """Re-run intents whose last failure was a tool outage (after reconcile, so safe).
 
@@ -4814,6 +4861,7 @@ class Engine:
         its conflict and staleness checks, for applies). An approved one (R99, e.g. the FAT
         witness meeting) is not re-derived by anyone, so it is retried here.
         """
+        cancelled = self._settle_cancels(ctx)
         last_error: dict[str, str] = {}
         last_channel: dict[str, str | None] = {}
         for ev in self.ledger.events(ctx.job_id):
@@ -4821,7 +4869,7 @@ class Engine:
                 last_error[ev.payload["key"]] = ev.payload["error"]
                 last_channel[ev.payload["key"]] = ev.payload.get("channel")
         for record in self.state(ctx.job_id).intents.values():
-            if self._rederived(record):
+            if self._rederived(record) or record.key in cancelled:
                 continue
             if record.status == "failed" and last_error.get(record.key) == "connector_auth":
                 # also when the gate now refuses the resubmit (a reconcile-time auth failure)
