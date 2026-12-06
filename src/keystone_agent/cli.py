@@ -73,8 +73,21 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,  # tracebacks must never print API keys
 )
 
+def _show_version(value: bool) -> None:
+    if value:
+        from importlib.metadata import version
+
+        typer.echo(f"keystone {version('keystone-agent')}")
+        raise typer.Exit()
+
+
 @app.callback()
-def _utf8_streams() -> None:
+def _utf8_streams(
+    version: Annotated[
+        bool, typer.Option("--version", callback=_show_version, is_eager=True,
+                           help="Show the version and exit.")
+    ] = False,
+) -> None:
     """Goals and quotes hold non-ASCII text; a redirected stdout on Windows (cp1252) would crash."""
     ks_setup.load_env()
     setup_logging()

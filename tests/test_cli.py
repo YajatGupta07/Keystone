@@ -584,3 +584,10 @@ def test_export_jsonl_and_csv_carry_the_approver_and_change_nothing(tmp_path):
 def test_export_missing_run_is_a_clear_error(tmp_path):
     r = runner.invoke(app, ["export", str(tmp_path), "--out", str(tmp_path / "x.jsonl")])
     assert r.exit_code == 2
+
+
+def test_version_flag_reports_the_installed_version():
+    from importlib.metadata import version
+
+    r = runner.invoke(app, ["--version"])
+    assert r.exit_code == 0 and r.output.strip() == f"keystone {version('keystone-agent')}"
