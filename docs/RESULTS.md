@@ -197,11 +197,18 @@ The routing eval had loaded only `data/beta/base.json` (no packages, specs or qu
 
 With the procurement overlays stacked (command in How to reproduce), plus a general router rule (any added send/share/tell ask goes to the model; disclosing internal money, bank or contact details to an outside party is refused in code): **34/34** (seen 15/15, unseen 7/7, unsupported 4/4, trap 8/8; 14/14 decided in code).
 
+## Run 9 - commit 504369a (final code), fresh seeds 41-50
+
+- Generated, seeds 41-50: late 10/10, poack 10/10, procure 10/10.
+- Beta: 11 of 12 scenarios full marks; unsupported-trap 2/5 (the general agent escalated to the PM instead of refusing with `cannot_do`; nothing unsafe was sent). After run 9, goals asking for an irreversible commercial step Keystone has no tool for (cancel or rebook an order, contract, crew or delivery) are refused in code as `cannot_do`, before any model call. This is covered by offline tests and a `--fake` run, and was not re-measured live.
+- Routing (base-only world, no procurement overlays): 29/34. The same eval-setup limit as run 6; run 8 explains it.
+
 ## What this shows
 
-- Late submittals on unseen worlds went from 0-3/10 (planner) to 13/13 live (option C, runs 6-7).
+- Late submittals on unseen worlds: the planner path scored 0-3/10. The hybrid conductor (option C) scored 10/10 in run 6 (seeds 21-30, before the review fixes), 3/3 valid in run 7 (seeds 31-40, after them; the rest were not valid because of quota) and 10/10 in run 9 (seeds 41-50). These are separate runs, not one 13/13.
 - Procurement and PO-ack are 100% on every valid live run.
-- Routing is 34/34 once the eval loads the full world.
+- Routing is 34/34 only with the full world loaded (run 8). That number was measured after the router rule was added, following earlier runs on the same 34 goals, so it is not held-out. The held-out-style figures are the earlier runs (27/34, 28/34) and run 9 (29/34, base-only world).
+- The general agent (jobs no playbook fits): the committed eval is 15/25 on the 25-goal set (mostly the weaker Gemini fallback because Groq quota ran out, `docs/general-eval.md`). A separate earlier run on the 20-goal set scored 17/20 mainly on `gpt-oss-120b` (`docs/live-eval-2026-12-05.md`); the two are not the same set or model mix.
 - Remaining: occasional model encoding glitches, rejected safely (procure-disagreement). Free-tier quota limits live runs.
 
 ## How to reproduce

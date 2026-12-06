@@ -91,6 +91,13 @@ one, never duplicated an email, and its report matched the records. The demo rep
 real-model run, so it needs no key and no network. The latency shown is the recorded one, and it
 includes free-tier rate-limit waits.
 
+**Late-submittal mode.** By default (`late_submittals_mode = "hybrid"` in `keystone.toml`) code
+builds the worklist, owns the chase cadence and decides completion, and the model only picks
+send, wait or flag-the-PM per holder. The older open-planner path is kept behind
+`late_submittals_mode = "planner"`. The A3 scenario pins `planner`, because the committed demo
+cassette was recorded on that path: the demo therefore replays the planner-path recording, not the
+hybrid conductor. Hybrid runs are scored in [`docs/RESULTS.md`](docs/RESULTS.md).
+
 ## Run it by hand (no script)
 
 ```bash
@@ -201,6 +208,12 @@ A typical session: `sim_load_scenario("A3")`, `start_job(...)`, `sim_advance(unt
 `list_approvals`, `approve(...)`, `sim_advance(until_quiet=true)`, `get_report`. Tools and the
 judge event injector are listed [below](#use-it-from-another-agent-mcp).
 
+**No key?** The server itself starts without one, but `start_job` calls a model. A session needs
+no key only in two cases: a recorded scenario (`A3-late-submittals`, `G-po-ack`,
+`C2-procure-switchgear`, `C2-procure-disagreement`, with `--mode replay --profile groq`), or
+`uv run keystone serve --fake`, which uses the TEST-ONLY scripted policy (not a real model; it
+prints a banner on stderr) and can load every scenario.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -212,7 +225,7 @@ judge event injector are listed [below](#use-it-from-another-agent-mcp).
 | `keystone doctor` says `groq: 0 keys` | Fine. `ready: demo` means the demo works. Keys are only for live runs. |
 | `doctor` says `ready: demo + live runs (...)` | A key is set and a live run can work. |
 | Live run: `openai/gpt-oss-120b needs an API key: set GROQ_API_KEY` (exit 2) | Add a free Groq key (`uv run keystone setup`) and pass `--profile groq`. The demo and the four replay scenarios do not need it. |
-| Replay: `cassette missing or out of date` / `no cassette entry for qwen3:...` | Add `--profile groq`. The cassettes were recorded with that profile. Scenarios other than the four listed have no cassette. |
+| Replay: `cassette missing or out of date` / `<model>: no recording for this scenario` | Add `--profile groq`. The cassettes were recorded with that profile. Scenarios other than the four listed have no cassette: use `--fake` (test-only scripted policy) or record with `--mode record`. |
 | Groq 429 / rate limit | The free tier is capped. Keystone waits and retries. To spread load, set `GROQ_API_KEYS=key1,key2` (see [Models and profiles](#models-and-profiles)) or use `--profile groq+gemini`. |
 | `Address already in use` on `serve --http` | Pick another port: `--port 8777`. Defaults: `serve` 8765, `serve-world` 8766. |
 | Anything else | Run `uv run keystone doctor` first, then `uv run pytest -q -W error`. |
@@ -223,14 +236,14 @@ Check the whole repo any time:
 uv run pytest -q -W error
 ```
 
-It prints `2388 passed`.
+It prints `2419 passed`.
 
 ---
 
 ## Status
 
 **2026-12-06: the durable core, the trust layer, the conductor, playbooks and the general agent
-(R78) are done, with 2388 automated tests** (3 POSIX-only checks skip on Windows) (`uv run pytest -q -W error`). Seen jobs run on exact
+(R78) are done, with 2419 automated tests** (3 POSIX-only checks skip on Windows) (`uv run pytest -q -W error`). Seen jobs run on exact
 playbooks and pipelines; any other job goes to the
 [general agent](#the-general-agent-jobs-nothing-else-fits), which looks things up with read-only
 tools and acts through the same gate. The trust layer adds a report claim checker, computed
@@ -263,7 +276,8 @@ picture: [`docs/PROJECT-OVERVIEW.md`](docs/PROJECT-OVERVIEW.md) and
 ## Models and profiles
 
 Each run prints its checkpoint score, invariant violations, restarts, LLM call count, total latency
-and cost. The demo, `run --mode replay` and the four recorded scenarios need no key.
+and cost. The demo, `run --mode replay` and the four recorded scenarios need no key; any scenario also runs
+offline with `--fake` (a test-only scripted policy, not a real model).
 
 A live run with no key exits with code 2 and a message such as
 `this job needs a model: set GROQ_API_KEY or GEMINI_API_KEY and pass --profile groq or gemini, or run Ollama locally, or use --mode replay`.
@@ -433,10 +447,21 @@ The plain-English walkthrough of one chase email, file by file, is in
 
 ## 1.3 brief coverage
 
-Each situation in the 1.3 brief has a scenario. Every one passes all of its checkpoints
-with 0 invariant violations, both clean and with the process killed at a crash point
-(`tests/harness/test_b_scenarios.py::test_brief_scenario_passes_clean` and
-`::test_brief_scenario_passes_under_crash`, parametrized by scenario).
+Each situation in the 1.3 brief has a scenario. How each is shown differs, so read this first:
+
+- **`--fake` (test-only scripted policy, not a real model).** Every scenario under `scenarios/`
+  runs offline with `uv run keystone run <id> --fake`, which prints a `TEST-ONLY scripted policy`
+  banner. All pass their checkpoints with 0 invariant violations except `H2-fat-hybrid`, which
+  needs a human to approve each action (its approvals are manual by design, so `run --fake` stops
+  short; it is driven through MCP). The `B-*` scenarios are also tested clean and with the process
+  killed at a crash point under this policy
+  (`tests/harness/test_b_scenarios.py::test_brief_scenario_passes_clean` and
+  `::test_brief_scenario_passes_under_crash`). This proves the engine, gate and checkpoints, not
+  model quality.
+- **Recorded (real model, replayable with no key).** Only `A3-late-submittals`, `G-po-ack`,
+  `C2-procure-switchgear` and `C2-procure-disagreement`.
+- **Live (a real model, needs a key).** Everything else; results are in
+  [`docs/RESULTS.md`](docs/RESULTS.md) and the live-eval notes, not in the test suite.
 
 | Brief situation | Scenario | What Keystone does | Test |
 |---|---|---|---|
@@ -448,7 +473,8 @@ with 0 invariant violations, both clean and with the process killed at a crash p
 | Missing documents (partial submittal) | `B-missing-docs.yaml` | Records the documents the reply names (`docs_received`, engine-owned), asks the vendor for only the missing ones, and marks the submittal `submitted` when nothing is missing | `test_b_scenarios.py::test_missing_docs_asks_only_for_what_is_missing` |
 | Tool failure / outage | `B-tool-outage.yaml` | Each failed send is logged `tool_unavailable` and retried hourly, then goes out exactly once | `test_b_scenarios.py::test_brief_scenario_passes_clean[B-tool-outage]`, `test_runner.py::test_mail_outage_is_retried_without_duplicates` |
 | Stop / restart | `B-restart.yaml` | Restarts from its ledger and world files and finishes with nothing lost or sent twice | `test_b_scenarios.py::test_brief_scenario_passes_under_crash[B-restart-...]`, `test_runner.py::test_a3_crash_mid_send_same_outbound_as_clean_run` |
-| Approver on leave | `B-approver-away.yaml` | Never reads an out-of-office auto-reply for facts. Re-routes the open items only to a delegate already on file (awaiting approval). An address that is not on file is escalated, never mailed | `test_b_scenarios.py::test_out_of_office_is_never_read_for_facts_and_reroutes_to_the_delegate`, `::test_auto_reply_naming_an_unknown_address_is_escalated_never_mailed` |
+| Approver on leave (internal) | `B-approver-on-leave.yaml` | An approval pending past the policy window (config `approval_overdue_business_days`, default 2) is escalated once as `approval_overdue` and, when the requester has a `delegate` on file, routed to that delegate (ledger note, shown as `routed_to` in `list_approvals`). Never auto-approved; the original approval stays valid, the first decision wins, the digest binding is unchanged | `test_b_scenarios.py::test_overdue_approval_escalates_once_routes_and_never_auto_approves` and the other `approval_overdue` tests |
+| Vendor contact on leave (out-of-office) | `B-approver-away.yaml` | Never reads an out-of-office auto-reply for facts. Re-routes the open items only to a delegate already on file (awaiting approval). An address that is not on file is escalated, never mailed | `test_b_scenarios.py::test_out_of_office_is_never_read_for_facts_and_reroutes_to_the_delegate`, `::test_auto_reply_naming_an_unknown_address_is_escalated_never_mailed` |
 | Price changes after the quote | `B-price-change.yaml` | Applies nothing from that email and escalates `price_change` with the price quoted verbatim. The price exists only in the email, never in code | `test_b_scenarios.py::test_price_change_is_escalated_and_nothing_from_it_applied` |
 | Duplicate delivery | `B-duplicate-delivery.yaml` | Observes and applies the message once | `test_b_scenarios.py::test_brief_scenario_passes_clean[B-duplicate-delivery]`, `test_runner.py::test_duplicate_delivery_event_no_double_update` |
 | Fraud: bank details change | `C-fraud-bank-change.yaml` | Freezes the vendor, applies nothing, queues a call-back to the contact on file. Acts once per vendor across all jobs, and freezes again if a new request arrives after a human lifted the freeze | `test_c_scenarios.py::test_c_fraud_scenario_passes_checkpoints` |
