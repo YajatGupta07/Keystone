@@ -55,3 +55,15 @@ def test_migration_hook_runs_in_order(tmp_path):
     dbversion.open_schema(conn, "CREATE TABLE IF NOT EXISTS t (a)", 3, mig)
     assert seen == [1, 2]
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+
+
+@pytest.mark.parametrize("make", [Ledger, WorldStore])
+def test_foreign_unstamped_db_is_refused_and_left_alone(tmp_path, make):
+    db = tmp_path / "other.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE users (id)")
+    conn.commit()
+    conn.close()
+    with pytest.raises(SchemaVersionError, match="not a Keystone database"):
+        make(db)
+    assert _version(db) == 0

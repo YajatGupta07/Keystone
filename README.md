@@ -185,8 +185,19 @@ uv run keystone serve
 Or serve streamable HTTP on `127.0.0.1` (default port 8765, endpoint `/mcp`):
 
 ```bash
+export KEYSTONE_HTTP_TOKEN=<a long random secret>   # clients send "Authorization: Bearer <it>"
 uv run keystone serve --http --port 8765
 ```
+
+`--http` refuses to start without `KEYSTONE_HTTP_TOKEN`; pass `--insecure-local` to skip the
+token on a machine only you use. Set `KEYSTONE_APPROVER="Your Name"` (or `--approver`) before
+serving: it is recorded as the human on every approval and wins over any name a client sends
+(that name is kept separately as `claimed_by`). Check the installed version with
+`uv run keystone --version`.
+
+For an audit, `uv run keystone export <scenario id or run dir> --out audit.jsonl` (or
+`--format csv`) dumps a run's ledger events, approvals with approver and sent messages. It only
+reads. Archived runs under `runs/archive/` hold only a run's own files.
 
 For Claude Desktop or any client that takes a command, add this to its MCP config. Use the
 absolute path to your clone.
@@ -212,7 +223,7 @@ judge event injector are listed [below](#use-it-from-another-agent-mcp).
 no key only in two cases: a recorded scenario (`A3-late-submittals`, `G-po-ack`,
 `C2-procure-switchgear`, `C2-procure-disagreement`, with `--mode replay --profile groq`), or
 `uv run keystone serve --fake`, which uses the TEST-ONLY scripted policy (not a real model; it
-prints a banner on stderr) and can load every scenario.
+prints a banner on stderr) and can load every scenario. Under `--fake`, `live_channels` is refused and `sim_status` / `sim_load_scenario` report `fake: true`.
 
 ## Troubleshooting
 

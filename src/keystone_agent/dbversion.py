@@ -28,6 +28,17 @@ def open_schema(
             f"this database has schema version {found}, newer than the {current} this Keystone "
             "supports; upgrade Keystone"
         )
+    if found == 0:  # unstamped: ours from before versioning, or someone else's database
+        names = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        have = {r[0] for r in conn.execute(names)}
+        mine = sqlite3.connect(":memory:")
+        try:
+            mine.executescript(schema)
+            ours = {r[0] for r in mine.execute(names)}
+        finally:
+            mine.close()
+        if have and not have & ours:
+            raise SchemaVersionError("not a Keystone database: it has tables but none of ours")
     for version in range(max(found, 1), current):  # the migration hook
         (migrations or {})[version](conn)
     conn.executescript(schema)

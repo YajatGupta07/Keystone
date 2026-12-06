@@ -273,19 +273,26 @@ def test_unreadable_slack_token_is_its_own_state_in_every_status(home):
 
 
 class _Done:
-    def __init__(self, rc):
+    def __init__(self, rc, stdout=""):
         self.returncode = rc
+        self.stdout = stdout
 
 
 def test_windows_acl_runs_icacls_without_a_shell(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(auth, "sys", types.SimpleNamespace(platform="win32"))
     monkeypatch.setenv("USERNAME", "ana")
-    monkeypatch.setattr(auth.subprocess, "run",
-                        lambda cmd, **kw: calls.append((cmd, kw)) or _Done(0))
+    monkeypatch.setenv("USERDOMAIN", "CORP")
+    sid = '"CORP\\ana","S-1-5-21-1-2-3-1001"'
+    monkeypatch.setattr(auth.subprocess, "run", lambda cmd, **kw: calls.append((cmd, kw)) or (
+        _Done(0, sid) if cmd[0] == "whoami" else _Done(0)))
     assert auth._write_secret(tmp_path / "t.json", "secret") is True
     cmd, kw = calls[-1]
-    assert cmd[0] == "icacls" and cmd[2:] == ["/inheritance:r", "/grant:r", "ana:F"]
+    assert cmd[0] == "icacls" and cmd[2:] == ["/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1001:F"]
+    calls.clear()  # no SID available: DOMAIN\USER
+    monkeypatch.setattr(auth.subprocess, "run", lambda cmd, **kw: calls.append((cmd, kw)) or _Done(0))
+    assert auth._write_secret(tmp_path / "u.json", "secret") is True
+    assert calls[-1][0][-1] == "CORP\\ana:F"
     assert not kw.get("shell") and (tmp_path / "t.json").read_text() == "secret"
 
 

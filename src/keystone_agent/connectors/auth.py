@@ -2,6 +2,7 @@
 a user-only ACL on Windows."""
 from __future__ import annotations
 
+import csv
 import json
 import os
 import subprocess
@@ -16,6 +17,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 
 from keystone_agent.connectors.base import ConnectorAuthError
 from keystone_agent.connectors.config import DEFAULT_DIR
+from keystone_agent.logs import log
 
 GOOGLE_SCOPES = [
     "https://www.googleapis.com/auth/gmail.send",
@@ -26,10 +28,30 @@ GOOGLE_TOKEN = "google_token.json"
 SLACK_TOKEN = "slack_token"
 
 
+def _current_principal() -> str:
+    """The icacls principal for the current user: its SID (``*S-1-5-...``, immune to name
+    clashes) from ``whoami``, else DOMAIN\\USER, else the bare USERNAME with a warning."""
+    try:
+        out = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True,
+                             text=True, check=False, timeout=30).stdout or ""
+        sid = (next(csv.reader([out.strip()]), None) or [""])[-1]
+        if sid.startswith("S-1-"):
+            return f"*{sid}"
+    except (OSError, subprocess.SubprocessError, csv.Error):
+        pass
+    name = os.environ.get("USERNAME", "")
+    domain = os.environ.get("USERDOMAIN", "")
+    if name and domain:
+        return f"{domain}\\{name}"
+    if name:
+        log.warning("could not look up the user SID or domain; granting %s by bare name", name)
+    return name
+
+
 def _user_only_acl(path: Path, directory: bool = False) -> bool:
     """Windows: drop inherited rights and grant only the current user (``icacls``, no shell).
     True on success; False when icacls is missing or fails (callers say so honestly)."""
-    user = os.environ.get("USERNAME", "")
+    user = _current_principal()
     if not user:
         return False
     grant = f"{user}:(OI)(CI)F" if directory else f"{user}:F"

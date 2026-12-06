@@ -18,7 +18,8 @@ log = logging.getLogger("keystone")
 log.addHandler(logging.NullHandler())  # a library until the CLI calls setup_logging
 _run_id = "-"
 _SECRET = re.compile(
-    r"(?i)(?:bearer|basic)\s+\S+|\b(?:gsk_|AIza|sk-|xox[a-z]-|ya29\.)[A-Za-z0-9_.\-]{6,}"
+    r"(?i)\b(?:api[_-]?key|key|token|authorization)\s*[=:]\s*(?:(?:bearer|basic)\s+)?[^\s&,;\"']+|"
+    r"(?:bearer|basic)\s+\S+|\b(?:gsk_|AIza|sk-|xox[a-z]-|ya29\.)[A-Za-z0-9_.\-]{6,}"
 )
 
 
@@ -32,6 +33,10 @@ class _Scrub(logging.Filter):
         record.run_id = _run_id
         record.msg = _SECRET.sub("[redacted]", record.getMessage())
         record.args = None
+        if record.exc_info and not record.exc_text:  # a traceback can quote a key too
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = _SECRET.sub("[redacted]", record.exc_text)
         return True
 
 

@@ -50,3 +50,18 @@ def test_unwritable_home_disables_logging_quietly(tmp_path, monkeypatch):
     blocker.write_text("x")
     monkeypatch.setenv("KEYSTONE_HOME", str(blocker))
     assert logs.setup_logging() is None
+
+
+def test_tracebacks_and_key_value_secrets_are_scrubbed(tmp_path, monkeypatch):
+    monkeypatch.setenv("KEYSTONE_HOME", str(tmp_path))
+    logs.setup_logging()
+    try:
+        raise RuntimeError("GET /x?api_key=hunter2zz failed, Authorization: Bearer abc123")
+    except RuntimeError:
+        logs.log.exception("boom token=s3cr3tval key=plainkey9")
+    for h in logs.log.handlers:
+        h.flush()
+    text = (tmp_path / "logs" / "keystone.log").read_text(encoding="utf-8")
+    for secret in ("hunter2zz", "abc123", "s3cr3tval", "plainkey9"):
+        assert secret not in text
+    assert "RuntimeError" in text
