@@ -13,14 +13,19 @@ def call(
     client: httpx.Client, token: Callable[[], str], channel: str, method: str, url: str,
     expect: tuple[int, ...] = (), **kw,
 ) -> tuple[int, dict]:
-    """Returns (status, JSON object). A status in ``expect`` is returned with ``{}``, unparsed."""
+    """Returns (status, JSON object). A status in ``expect`` is returned with its body if that is
+    a JSON object, else ``{}``."""
     headers = {"Authorization": f"Bearer {token()}"}  # per call so refresh works
     try:
         r = client.request(method, url, headers=headers, **kw)
         if r.status_code in (401, 403):
             raise ConnectorAuthError(f"{channel} {r.status_code}", channel=channel)
         if r.status_code in expect:
-            return r.status_code, {}
+            try:
+                body = r.json()
+            except ValueError:
+                body = {}
+            return r.status_code, body if isinstance(body, dict) else {}
         if not r.is_success:
             raise ToolUnavailable(f"{channel} HTTP {r.status_code}")
         data = r.json()

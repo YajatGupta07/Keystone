@@ -37,13 +37,15 @@ def test_calendar_insert_uses_key_as_id():
         "start": {"dateTime": "2026-12-08T10:00:00Z", "timeZone": "UTC"},
         "end": {"dateTime": "2026-12-08T10:30:00Z", "timeZone": "UTC"},
         "attendees": [{"email": "vendor@example.test"}],
+        "guestsCanInviteOthers": False, "guestsCanModify": False,
     }
 
 
 def test_calendar_offset_times_converted_to_utc():
     seen = []
     p = {**PAYLOAD, "start": "2026-12-08T15:30:00+05:30"}
-    adapter(lambda r: (seen.append(r), httpx.Response(200, json={}))[1]).deliver("meeting", p, EXT)
+    adapter(lambda r: (seen.append(r), httpx.Response(200, json={"id": EXT}))[1]).deliver(
+        "meeting", p, EXT)
     assert json.loads(seen[0].content)["start"]["dateTime"] == "2026-12-08T10:00:00Z"
 
 
@@ -54,9 +56,39 @@ def test_calendar_id_is_quoted():
     assert "/calendars/a%40b%2Fc/events/" in str(seen[0].url)
 
 
+DUP = {"error": {"errors": [{"reason": "duplicate"}]}}
+
+
 def test_calendar_409_counts_as_delivered():
-    assert adapter(lambda r: httpx.Response(409, json={"error": {}})).deliver(
-        "meeting", PAYLOAD, EXT) == EXT
+    assert adapter(lambda r: httpx.Response(409, json=DUP)).deliver("meeting", PAYLOAD, EXT) == EXT
+
+
+@pytest.mark.parametrize("resp", [
+    httpx.Response(409, json={"error": {"errors": [{"reason": "other"}]}}),
+    httpx.Response(409, json={"error": {}}), httpx.Response(409, content=b"x"),
+    httpx.Response(409, json=[1]),
+])
+def test_calendar_other_409_is_unavailable(resp):
+    with pytest.raises(ToolUnavailable):
+        adapter(lambda r: resp).deliver("meeting", PAYLOAD, EXT)
+
+
+def test_calendar_insert_with_other_id_is_unavailable():
+    with pytest.raises(ToolUnavailable):
+        adapter(lambda r: httpx.Response(200, json={"id": "zzz"})).deliver("meeting", PAYLOAD, EXT)
+
+
+def test_calendar_lookup_and_fetch_send_no_updates_and_get_409_is_unavailable():
+    seen = []
+    a = adapter(lambda r: (seen.append(r), httpx.Response(200, json=event()))[1])
+    a.lookup("meeting", PAYLOAD, EXT)
+    a.fetch_new({"meetings": [EXT]})
+    assert all("sendUpdates" not in r.url.params for r in seen) and len(seen) == 2
+    b = adapter(lambda r: httpx.Response(409))
+    with pytest.raises(ToolUnavailable):
+        b.lookup("meeting", PAYLOAD, EXT)
+    with pytest.raises(ToolUnavailable):
+        b.fetch_new({"meetings": [EXT]})
 
 
 @pytest.mark.parametrize("key", ["XY", "AB12" * 16, "ab12", "g" * 64])
@@ -131,16 +163,37 @@ def test_calendar_deleted_meeting_dropped_and_others_continue():
     assert cur["meetings"] == [other] and EXT not in cur["seen"] and len(items) == 1
 
 
-def test_calendar_malformed_event_skipped():
-    other = "cd34" * 16
+def test_calendar_malformed_attendee_skipped_others_processed():
+    ev = event({"nope": 1}, att("v@example.test", "bogus"), att("", "accepted"),
+               att("ok@example.test", "tentative"))
+    items, cur = adapter(lambda r: httpx.Response(200, json=ev)).fetch_new({"meetings": [EXT]})
+    assert [i.sender for i in items] == ["ok@example.test"]
+    assert cur["skipped_malformed"] == 3 and cur["meetings"] == [EXT]
+    _, cur = adapter(lambda r: httpx.Response(200, json=ev)).fetch_new(cur)
+    assert cur["skipped_malformed"] == 6
 
-    def h(req):
-        if req.url.path.endswith(EXT):
-            return httpx.Response(200, json={"attendees": [{"nope": 1}]})
-        return httpx.Response(200, json=event(att("v@example.test", "tentative")))
 
-    items, cur = adapter(h).fetch_new({"meetings": [EXT, other]})
-    assert [i.response for i in items] == ["tentative"] and cur["meetings"] == [EXT, other]
+def test_calendar_non_list_attendees_skipped():
+    items, cur = adapter(lambda r: httpx.Response(200, json={"attendees": "x"})).fetch_new(
+        {"meetings": [EXT]})
+    assert items == [] and cur["skipped_malformed"] == 1 and cur["meetings"] == [EXT]
+
+
+def test_calendar_bad_meeting_id_dropped_and_counted():
+    items, cur = adapter(lambda r: httpx.Response(200, json=event(att("v@example.test", "accepted")))
+                         ).fetch_new({"meetings": ["BAD", EXT]})
+    assert len(items) == 1 and cur["meetings"] == [EXT] and cur["skipped_malformed"] == 1
+
+
+def test_calendar_rsvp_flip_back_gets_distinct_ids():
+    state = {}
+    a = adapter(lambda r: httpx.Response(200, json=state["ev"]))
+    cur, ids = {"meetings": [EXT]}, []
+    for n, resp in enumerate(["declined", "accepted", "declined"]):
+        state["ev"] = {**event(att("v@example.test", resp)), "updated": f"2026-12-08T10:0{n}:00Z"}
+        items, cur = a.fetch_new(cur)
+        ids += [i.external_id for i in items]
+    assert len(ids) == 3 and len(set(ids)) == 3
 
 
 @pytest.mark.parametrize("code", [401, 403])
