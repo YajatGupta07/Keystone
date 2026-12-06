@@ -204,3 +204,74 @@ def test_host_resume_rejects_a_path_as_scenario_id(tmp_path):
     host = Host(None, tmp_path, "live")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="unknown scenario"):
         host.resume("../x")
+
+
+def _first_timer(s: Simulation, kind: str):
+    return next(t for t in s.clock.timers() if t.payload["kind"] == kind)
+
+
+def test_replayed_npc_reply_handler_delivers_once(tmp_path):
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True)
+    try:
+        s.start_job()
+        for _ in range(50):
+            if any(t.payload["kind"] == "npc_reply" for t in s.clock.timers()):
+                break
+            s.step_until(s.clock.next_at())
+        timer = _first_timer(s, "npc_reply")
+        s.clock.advance_to(max(s.clock.now(), timer.at))
+        s._handle(timer)
+        n = len(s.store.query("message", from_party=timer.payload["party_id"]))
+        s._handle(timer)  # the dead process handled it too; the restored timer fires again
+        assert len(s.store.query("message", from_party=timer.payload["party_id"])) == n
+    finally:
+        s.close()
+
+
+def test_replayed_kill_restart_handler_restarts_once(tmp_path):
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True)
+    try:
+        s.start_job()
+        s.inject({"kind": "kill_restart"})
+        timer = _first_timer(s, "inject")
+        count = lambda: sum(e.kind is EventKind.restart for e in s.ledger.events())
+        before = count()
+        s._handle(timer)
+        s._handle(timer)
+        assert count() == before + 1
+    finally:
+        s.close()
+
+
+def test_replayed_tool_outage_adds_one_fault_rule(tmp_path):
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True)
+    try:
+        s.start_job()
+        s.inject({"kind": "tool_outage", "tool": "mail_send", "hours": 1})
+        timer = _first_timer(s, "inject")
+        n = len(s.faults.snapshot())
+        s._handle(timer)
+        s._handle(timer)
+        assert len(s.faults.snapshot()) == n + 1
+    finally:
+        s.close()
+
+
+def test_cli_resume_reports_a_model_outage_cleanly(tmp_path, monkeypatch):
+    from keystone_agent import cli
+    from keystone_agent.llm.gateway import FakeProvider, Gateway, LLMUnavailable
+
+    s = Simulation(load_scenario(A3), tmp_path, gw(), gw(), auto_approve=True)
+    s.start_job()
+    s.close()
+
+    def down(messages):
+        raise LLMUnavailable("model is down")
+
+    dead = Gateway(FakeProvider(down), mode="live", cassette=None, pricing={})
+    monkeypatch.setattr(cli, "build_gateways", lambda *a, **k: (dead, dead))
+    res = CliRunner().invoke(app, ["resume", "A3-late-submittals", "--workdir", str(tmp_path),
+                                   "--mode", "replay", "--profile", "groq"])
+    assert res.exit_code != 0
+    assert isinstance(res.exception, SystemExit), repr(res.exception)  # no traceback
+    assert "model" in res.output

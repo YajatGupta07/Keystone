@@ -112,8 +112,12 @@ class _TrackingClock(VirtualClock):
     def __init__(self, start: datetime) -> None:
         super().__init__(start)
         self.pending: Counter[str] = Counter()
+        self.next_uid = 1  # deterministic: the same run gives the same uids
 
     def schedule(self, at: datetime, payload: dict) -> int:
+        if "uid" not in payload:  # names the timer across a resume (a replayed handler checks it)
+            payload["uid"] = f"u{self.next_uid}"
+            self.next_uid += 1
         self.pending[payload.get("kind", "")] += 1
         return super().schedule(at, payload)
 
@@ -188,6 +192,7 @@ class Simulation:
         self.last_stop: str | None = None  # ``stopped`` of the latest step_until
         self._approvals_scheduled: set[str] = set()
         self._wake_times: set[datetime] = set()
+        self._done_uids: set[str] = set()  # timers whose effect is already in the world (resume)
         self._unhandled: list[Timer] = []  # popped, handler not finished (see ``_save_state``)
 
         # The process: rebuilt from disk on every restart.
@@ -303,6 +308,11 @@ class Simulation:
         for at, payload in pending:
             self._clock.schedule(at, payload)
         self.faults.restore(fault_rules)
+        self._done_uids = {
+            e.payload["timer_uid"] for e in self._store.events() if e.payload.get("timer_uid")
+        }
+        seen = [p["uid"] for _, p in pending if "uid" in p] + list(self._done_uids)
+        self._clock.next_uid = 1 + max((int(u[1:]) for u in seen if u[1:].isdigit()), default=0)
         self._job_id, self._restarts = job_id, restarts
         assert self.npc is not None
         self.npc._scheduled |= npc_done
@@ -445,7 +455,8 @@ class Simulation:
                 )
             else:
                 self._clock.schedule(
-                    add_business_days(now, 1), {**p, "tries": p["tries"] + 1}
+                    add_business_days(now, 1),
+                    {**{k: v for k, v in p.items() if k != "uid"}, "tries": p["tries"] + 1}
                 )
             return None
         m = max(found, key=lambda x: int(re.sub(r"\D", "", x["id"]) or 0))
@@ -600,26 +611,31 @@ class Simulation:
                 f"{ev.kind} would fabricate an email from {pid}, a real party in this live run"
             )
 
-    def _fire_injection(self, data: dict) -> str | None:
+    def _fire_injection(self, data: dict, uid: str | None = None) -> str | None:
         """Apply a fired ``inject`` timer; return the wake reason it calls for, if any."""
         ev = parse_event(data)
         now = self._clock.now()
-        record = {"inject": ev.model_dump(mode="json", exclude_none=True)}
+        record = {"inject": ev.model_dump(mode="json", exclude_none=True), "timer_uid": uid}
         if isinstance(ev, ToolOutage):
+            if any(r["uid"] == uid for r in self.faults.snapshot() if uid):
+                return None  # the rule came back with the saved faults
             self.faults.add(
-                FaultRule(tool=ev.tool, start=now, end=now + timedelta(hours=ev.hours), count=10**9)
+                FaultRule(tool=ev.tool, start=now, end=now + timedelta(hours=ev.hours),
+                          count=10**9, uid=uid)
             )
             self._store.append("sim_event", record, now, cause="inject")
             return None
         if isinstance(ev, KillRestart):
-            self._store.append("sim_event", record, now, cause="inject")
+            self._store.append("sim_event", record, now, cause="inject")  # before the restart
             self.restart()
             return None
         if isinstance(ev, Duplicate):
             message = self._store.get("message", ev.message_id)
             if message is None:  # validated at inject time; the world never deletes mail
                 raise ValueError(f"duplicate of unknown message {ev.message_id!r}")
-            self._store.append("message_delivered", {"message": message}, now, cause="inject")
+            self._store.append(
+                "message_delivered", {"message": message, "timer_uid": uid}, now, cause="inject"
+            )
             return "inbound"
         sender, subject, body, language = render_message(ev, self._store)
         # reply on Keystone's latest thread to that party, as a real reply would
@@ -648,7 +664,8 @@ class Simulation:
             language=language,
         )
         self._store.append(
-            "message_delivered", {"message": msg.model_dump(mode="json")}, now, cause="inject"
+            "message_delivered",
+            {"message": msg.model_dump(mode="json"), "timer_uid": uid}, now, cause="inject",
         )
         return "inbound"
 
@@ -887,6 +904,9 @@ class Simulation:
         p = timer.payload
         now = self._clock.now()
         kind = p["kind"]
+        if p.get("uid") in self._done_uids:
+            return None  # a restored timer whose handler the dead process had already finished
+        self._done_uids.add(p.get("uid", ""))
         if kind == "npc_reply":
             assert self.npc is not None
             self.npc.fire(p)
@@ -918,7 +938,8 @@ class Simulation:
             if message["from_party"] in self._mapped:
                 return None  # a real party's message is never replayed by the simulation
             self._store.append(
-                "message_delivered", {"message": message}, now, cause="duplicate_delivery"
+                "message_delivered", {"message": message, "timer_uid": p.get("uid")}, now,
+                cause="duplicate_delivery",
             )
             return "inbound"
         if kind == "world_patch":
@@ -931,8 +952,11 @@ class Simulation:
             )
             return "world_change"
         if kind == "crash_point":
+            self._store.append(  # before the restart: a replay of this timer must skip it
+                "sim_event", {"type": "timer_handled", "timer_uid": p.get("uid")}, now, cause="scenario"
+            )
             self.restart()
             return None
         if kind == "inject":  # sim_inject puts "event"; a scenario's inject event "data"
-            return self._fire_injection(p["event"] if "event" in p else p["data"])
+            return self._fire_injection(p["event"] if "event" in p else p["data"], p.get("uid"))
         raise ValueError(f"unknown timer kind {kind!r}")

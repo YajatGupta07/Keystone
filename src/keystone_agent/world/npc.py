@@ -72,6 +72,8 @@ class NpcEngine:
             language=reply.language,
         )
         self._service.store.append(
-            "message_delivered", {"message": msg.model_dump(mode="json")}, sim_time=now, cause="npc"
+            "message_delivered",
+            {"message": msg.model_dump(mode="json"), "timer_uid": payload.get("uid")},
+            sim_time=now, cause="npc",
         )
         return msg

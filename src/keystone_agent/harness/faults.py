@@ -30,6 +30,7 @@ class FaultRule:
     start: datetime
     end: datetime | None
     count: int
+    uid: str | None = None  # the inject timer that added it (replay guard)
 
 
 class FaultInjector:
@@ -44,14 +45,15 @@ class FaultInjector:
         """The rules as they stand (counts used up included), for saving the run."""
         return [
             {"tool": r.tool, "start": r.start.isoformat(), "count": r.count,
-             "end": r.end.isoformat() if r.end else None}
+             "end": r.end.isoformat() if r.end else None, "uid": r.uid}
             for r in self._rules
         ]
 
     def restore(self, rules: list[dict]) -> None:
         self._rules[:] = [
             FaultRule(r["tool"], datetime.fromisoformat(r["start"]),
-                      datetime.fromisoformat(r["end"]) if r["end"] else None, int(r["count"]))
+                      datetime.fromisoformat(r["end"]) if r["end"] else None, int(r["count"]),
+                      r.get("uid"))
             for r in rules
         ]
 

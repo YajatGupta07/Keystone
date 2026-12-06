@@ -477,17 +477,17 @@ def resume(
         ccfg = load_connector_config()  # a live run resumes on the same real channels
         if ccfg is not None:
             connectors = (ccfg, build_adapters(ccfg))
-    try:
+    sim = None
+    try:  # the restart wake inside resume() calls the model, so it is covered too
         sim = Simulation.resume(
             run_dir, planner, extractor, scenario=scenario, repo_root=REPO_ROOT,
             connectors=connectors,
         )
+        sim.step_until()
+        result = grade(sim)
     except ValueError as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(2) from None
-    try:
-        sim.step_until()
-        result = grade(sim)
     except ReplayMiss as e:
         typer.echo(f"cassette missing or out of date for {scenario.id}: {e}", err=True)
         raise typer.Exit(2) from None
@@ -499,7 +499,8 @@ def resume(
         typer.echo(f"the cassette is damaged: {e}", err=True)
         raise typer.Exit(2) from None
     finally:
-        sim.close()
+        if sim is not None:
+            sim.close()
     for line in _summary(scenario.id, mode, result):
         typer.echo(line)
     raise typer.Exit(0 if not result.checkpoints.failed and result.invariants.ok else 1)
