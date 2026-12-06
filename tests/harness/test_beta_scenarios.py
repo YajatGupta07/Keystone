@@ -180,7 +180,7 @@ def test_checkpoints_fail_when_the_fault_is_removed(name, tmp_path):
 @pytest.mark.parametrize(("name", "crash"), [
     ("BETA-G-po-ack", "after_execute:send_email#3"),
     ("BETA-H-fat-cascade", "after_execute:send_email#1"),
-    ("BETA-C2-procure-ups", "after_execute:send_email#1"),
+    ("BETA-C2-procure-ups", "after_execute:issue_po#1"),
     ("BETA-C2-procure-rfq", "after_execute:send_email#2"),
 ])
 def test_crash_sends_the_same_mail(name, crash, tmp_path):

@@ -145,7 +145,14 @@ from keystone_agent.runtime.decisions import (
     ReportLine,
 )
 from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
-from keystone_agent.runtime.gate import ENGINE_STEPS, TIER_BY_ACTION, Gate, Tier, idempotency_key
+from keystone_agent.runtime.gate import (
+    ENGINE_STEPS,
+    PLANNER_ACTIONS,
+    Gate,
+    Tier,
+    idempotency_key,
+    tier_of,
+)
 from keystone_agent.runtime.general import (
     MAX_CALLS_PER_ROUND,
     MAX_TOOL_ROUNDS,
@@ -243,7 +250,7 @@ from keystone_agent.specialists.procure import (
     stray_amounts,
 )
 from keystone_agent.specialists.service import TOOLS, cross_check_dates
-from keystone_agent.world.models import Doc, Message, Po, Submittal, TrackedItem
+from keystone_agent.world.models import Doc, Message, Submittal, TrackedItem
 from keystone_agent.world.service import AGENT_ID, UnknownParty, WorldService
 
 __all__ = ["Engine", "WakeResult"]
@@ -714,6 +721,7 @@ class Engine:
         #    wake for every hedged date this job applied (R48)
         self._apply_facts(ctx)
         self._cascade_fat(ctx)  # R70: a FAT result in any job's mail starts its cascade
+        self._observe_meetings(ctx)
         self._chase_reopened(ctx)
         self._schedule_reconfirms(ctx)
 
@@ -794,7 +802,7 @@ class Engine:
                 esc = esc.model_copy(update={"reason": claim[0]})
             self._escalate(ctx, esc, model_reason=was if esc.reason != was else None)
         for action in decision.actions:
-            self._submit_proposed(ctx, action)
+            self._submit_proposed(ctx, action, planner=True)
         self._follow_up_guard(ctx)
 
         # 8. the claim-checked report, only when truly done (R52: and only when every late
@@ -1193,11 +1201,22 @@ class Engine:
                 ["read it by hand", "ask again"],
                 [EvidenceRef(kind="message", id=mid), EvidenceRef(kind="record", id=item["id"])])
             return False
-        msg = self.world.mail_read(mid)  # the verbatim body; idempotent, a crash repeats harmlessly
-        doc = Doc(id=a["value"], kind="quote", party_id=vendor, package=pkg, text=msg.body,
-                  received=msg.sent_at.date(), source_message=mid).model_dump(mode="json")
-        self.world.records_create("doc", a["value"], doc)
-        applied_doc[item["id"]] = a["value"]
+        self.world.mail_read(mid)  # marks it read; idempotent, a crash repeats harmlessly
+        filing = Action(
+            type="file_document", step_id=f"docs-quote-{item['id']}", target={"message_id": mid},
+            args={"kind": "quote", "package": pkg, "about": [pkg], "doc_id": a["value"]},
+            evidence=[EvidenceRef(kind="message", id=mid)], confidence=1.0,
+            rationale="a vendor's reply read as a quote is filed verbatim",
+        )
+        if not self._submit(ctx, filing):
+            return False
+        # read the pinned doc itself, not the effect record (a crash can leave a confirmed intent
+        # with none) and not by this key (a doc filed earlier under another key keeps that key;
+        # doc_file returns it for the same message and kind) (R99)
+        filed = self.world.store.get("doc", a["value"])
+        if filed is None or filed["source_message"] != mid:  # not filed: failure escalated, or retry
+            return False
+        applied_doc[item["id"]] = filed["id"]
         return True
 
     def _apply_item_answers(self, ctx: _Wake, matched: list[str]) -> None:
@@ -1289,7 +1308,7 @@ class Engine:
                         args={
                             "patch": {
                                 "status": "confirmed",
-                                "answer": a["value"],
+                                "answer": applied_doc.get(item["id"], a["value"]) if a.get("quote_reply") else a["value"],  # a filed quote: the effect's doc id
                                 "answer_quote": a["quote"],
                             }
                         },
@@ -1482,6 +1501,7 @@ class Engine:
         new_facts = self._observe_inbound(ctx)
         self._apply_facts(ctx)  # the fraud, away and price guards read every observation
         self._cascade_fat(ctx)
+        self._observe_meetings(ctx)
         self._chase_reopened(ctx)
         withheld = self._withheld(job)
         risk_cache: list = []
@@ -1631,6 +1651,7 @@ class Engine:
         self._observe_inbound(ctx)
         self._apply_facts(ctx)
         self._cascade_fat(ctx)
+        self._observe_meetings(ctx)
         self._chase_reopened(ctx)
         self._apply_item_answers(ctx, matched)
         cid, parent = f"CAS-{plan.seq}", plan.seq
@@ -1935,6 +1956,7 @@ class Engine:
         self._observe_inbound(ctx)
         self._apply_facts(ctx)
         self._cascade_fat(ctx)
+        self._observe_meetings(ctx)  # R99: the FAT cascade may have booked a witness meeting
         self._chase_reopened(ctx)
         self._apply_item_answers(ctx, self._procure_items(job))
         try:
@@ -2130,7 +2152,8 @@ class Engine:
         return rec, seq
 
     def _order(self, ctx: _Wake, cid: str, pkg_id: str, doc_id: str, rec_seq: int) -> None:
-        """Submit the Tier-2 PO email; once it is sent, write the PO and its ack item."""
+        """Submit the Tier-2 ``issue_po`` (the PO email and record, one effect); once it settles,
+        create the PO's ack item from the PO id in the effect result."""
         store, job = self.world.store, ctx.job_id
         pkg = store.get("package", pkg_id)
         spec = self._procure_spec(job, pkg_id)
@@ -2139,7 +2162,7 @@ class Engine:
         parse = parse_quote(doc)
         action = self._rekey_stale(job, order_action(pkg, spec, doc, parse, party))
         order_seq = self._conduct_step(
-            ctx, cid, "place_order", "", "Tier 2: templated PO email, needs a human's approval",
+            ctx, cid, "place_order", "", "Tier 2: templated purchase order, needs a human's approval",
             {"step_id": action.step_id, "vendor": party["id"], "doc_id": doc_id,
              "total": parse.computed_total}, rec_seq,
         )
@@ -2147,13 +2170,17 @@ class Engine:
         record = self.state(job).intents.get(self._key(job, action))
         if record is None or record.status not in _SETTLED:
             return
-        po = next((p for p in store.query("po") if p["equipment_id"] == pkg_id), None)
+        # the executor wrote the PO under the intent's key; read it by key, not the effect
+        # record, which a crash between the PO and ``effect_recorded`` leaves unwritten (R99)
+        po = next(iter(store.query("po", idempotency_key=record.key)), None)
         if po is None:
-            n = max((int(m[1]) for p in store.query("po") if (m := re.fullmatch(r"PO-(\d+)", p["id"]))),
-                    default=0) + 1
-            po = Po(id=f"PO-{n}", vendor_id=party["id"], equipment_id=pkg_id,
-                    issued=ctx.now.date()).model_dump(mode="json")
-            self.world.records_create("po", po["id"], po)
+            self._escalate(ctx, Escalation(
+                about=pkg_id, options=["issue the PO by hand", "cancel"], confidence=1.0,
+                question=f"The order for {pkg_id} is recorded as done but its purchase order is "
+                "missing from the world, so no acknowledgement is tracked. Check by hand?",
+                evidence=[EvidenceRef(kind="record", id=doc_id)], reason=f"po_missing:{pkg_id}",
+            ), score=deterministic("po_missing"))
+            return
         iid = f"IT-{po['id']}"
         item = TrackedItem(
             id=iid, kind="po_ack", ref=po["id"], holder=party["id"],
@@ -2398,6 +2425,7 @@ class Engine:
         self._apply_facts(ctx)
         self._apply_item_answers(ctx, ids)
         self._cascade_fat(ctx)
+        self._observe_meetings(ctx)  # the witness meeting this cascade booked (R99)
         self._silence_items(ctx, ids)
         self._settle_items(ctx, ids)
         self._chase_items(ctx, ids)
@@ -2449,6 +2477,32 @@ class Engine:
                 "date": None, "quote": None, "ok": False, "reason": "model_saw_no_result",
             }
         return out
+
+    def _observe_meetings(self, ctx: _Wake) -> None:
+        """A declined RSVP escalates once per (meeting, party), with the meeting as evidence.
+        Only this job's meetings (the key of one of its intents). Accepted and tentative
+        answers never escalate."""
+        mine = set(self.state(ctx.job_id).intents)  # this job's intent keys
+        for m in sorted(self.world.store.query("meeting"), key=lambda r: r["id"]):
+            if m.get("idempotency_key") not in mine:
+                continue
+            for party, response in sorted(m["rsvps"].items()):
+                if response != "declined":
+                    continue
+                score = deterministic("meeting_declined")
+                self._escalate(
+                    ctx,
+                    Escalation(
+                        about=m["id"],
+                        question=f"{party} declined the meeting {m['title']!r} ({m['id']}). "
+                        "Reschedule, or proceed without them?",
+                        options=["reschedule", "proceed without them"],
+                        evidence=[EvidenceRef(kind="record", id=m["id"])],
+                        confidence=score.value,
+                        reason=f"meeting_declined:{m['id']}:{party}",
+                    ),
+                    score=score,
+                )
 
     def _cascade_fat(self, ctx: _Wake) -> None:
         """Run one cascade per verified FAT observation, in ledger order, once each. A cascade
@@ -4292,13 +4346,17 @@ class Engine:
         body = f"{body}\n\nRegarding submittal(s): {', '.join(missing)}"
         return action.model_copy(update={"args": {**action.args, "body": body}})
 
-    def _submit_proposed(self, ctx: _Wake, action: Action) -> None:
+    def _submit_proposed(self, ctx: _Wake, action: Action, *, planner: bool = False) -> None:
         """Submit a planner-proposed action. The planner may only write a submittal's notes;
         statuses and dates are engine-owned, set only from verified facts. Engine step ids
         (apply-, freeze-, callback-) are reserved, so the planner can never pre-empt or
-        replace an engine action's recorded content."""
+        replace an engine action's recorded content. ``planner``: a playbook-planner decision, which
+        may only use the types its card offers (the general agent has more, spec 5.5)."""
         if action.type in FORBIDDEN_ACTIONS:  # R43, ahead of every other check
             self._block(ctx, action, "out_of_scope_action")
+            return
+        if planner and action.type not in PLANNER_ACTIONS:
+            self._block(ctx, action, "not_offered")
             return
         if action.step_id.startswith(_ENGINE_STEPS):
             self._block(ctx, action, "engine_owned_field")
@@ -4345,7 +4403,7 @@ class Engine:
             return
         score = score_action(action, resolver)
         self._note_confidence(ctx, action.step_id, key, score, action.confidence)
-        if below_threshold(score, TIER_BY_ACTION.get(action.type, Tier.EXTERNAL)):
+        if below_threshold(score, tier_of(action, self.world.store)):
             self._escalate(
                 ctx,
                 Escalation(
@@ -4382,6 +4440,7 @@ class Engine:
                 latest = ev
         if latest is None or latest.seq < self._last_finished_wake_end(events):
             return
+        planner = not latest.payload.get("general")  # a general decision keeps its wider types
         intents = self.state(ctx.job_id).intents
         # when each intent went stale (its approval_stale effect_failed)
         stale_seq = {
@@ -4393,7 +4452,7 @@ class Engine:
             action = Action.model_validate(raw)
             existing = intents.get(self._key(ctx.job_id, action))
             if existing is None:
-                self._submit_proposed(ctx, action)
+                self._submit_proposed(ctx, action, planner=planner)
             elif (
                 existing.status == "stale" and stale_seq.get(existing.key, latest.seq) < latest.seq
             ):
@@ -4403,27 +4462,34 @@ class Engine:
                 # made before the reply) is never resurrected under a new key.
                 rekeyed = self._rekey_stale(ctx.job_id, action)
                 if self._key(ctx.job_id, rekeyed) not in intents:
-                    self._submit_proposed(ctx, action)
+                    self._submit_proposed(ctx, action, planner=planner)
 
     def _resubmit_open_intents(self, ctx: _Wake) -> None:
         """Finish intents a dead process left half-done (ruling R24b), whichever decision or
         approval produced them: a "recorded" intent never reached the outbox's next step (a
         Tier-2 one never got its approval request) and an "approved" one never executed.
         Reconcile has run, so any whose effect already exists is confirmed and skipped here;
-        the outbox continues the RECORDED action without a new intent event. Engine
-        ``apply-`` and ``freeze-`` updates are left to ``_apply_facts``, which re-derives
-        them first.
+        the outbox continues the RECORDED action without a new intent event. Unapproved
+        engine ``apply-`` and ``freeze-`` updates are left to ``_apply_facts``, which
+        re-derives them first; an approved one (R99) is resumed here.
         """
         closed = self._closed(ctx.job_id, self._events(ctx))
         for record in self.state(ctx.job_id).intents.values():
             if record.status not in ("recorded", "approved") or record.key in closed:
                 continue
-            if record.action.step_id.startswith(_REDERIVED_STEPS):
+            if self._rederived(record):
                 continue
             if not self._submit(ctx, record.action):
                 # review B6: the gate now refuses it (escalated once by _block); close it
                 # out so it is settled and never resubmitted or a reason to wake
                 self._close_out(ctx, record, "blocked_on_resubmit")
+
+    @staticmethod
+    def _rederived(record: IntentRecord) -> bool:
+        """True for an unapproved ``apply-``/``freeze-`` intent: ``_apply_facts`` and the
+        cascade re-derive those. An approved one (Tier 2, e.g. the FAT witness meeting) is
+        not re-derived by anyone, so the resume and outage-retry paths must finish it."""
+        return record.action.step_id.startswith(_REDERIVED_STEPS) and record.approval_id is None
 
     @staticmethod
     def _key(job_id: str, action: Action) -> str:
@@ -4621,16 +4687,19 @@ class Engine:
         """Re-run intents whose last failure was a tool outage (after reconcile, so safe).
 
         A failed Tier-2 intent was already approved (only approved work executes), so
-        the outbox re-executes the recorded action without a second approval. Engine
-        ``apply-`` and ``freeze-`` updates are skipped here: ``_apply_facts`` re-derives
-        them (after its conflict and staleness checks, for applies).
+        the outbox re-executes the recorded action without a second approval. The exception
+        is a failed intent that was Tier 1 and is now Tier 2 (never approved): it is
+        re-gated (an approval is requested), not re-executed. Unapproved engine ``apply-``
+        and ``freeze-`` updates are skipped here: ``_apply_facts`` re-derives them (after
+        its conflict and staleness checks, for applies). An approved one (R99, e.g. the FAT
+        witness meeting) is not re-derived by anyone, so it is retried here.
         """
         last_error: dict[str, str] = {}
         for ev in self.ledger.events(ctx.job_id):
             if ev.kind is EventKind.effect_failed:
                 last_error[ev.payload["key"]] = ev.payload["error"]
         for record in self.state(ctx.job_id).intents.values():
-            if record.action.step_id.startswith(_REDERIVED_STEPS):
+            if self._rederived(record):
                 continue
             if (
                 record.status == "failed"

@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from keystone_agent.runtime.claims import EvidenceResolver, cited_content_sha256
 from keystone_agent.runtime.decisions import Action, Escalation, EvidenceRef
-from keystone_agent.runtime.gate import idempotency_key
+from keystone_agent.runtime.gate import ENGINE_STEPS, idempotency_key
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.policy import PolicyRecord, RuleVerdict
 from keystone_agent.runtime.state import (
@@ -55,7 +55,6 @@ __all__ = [
 ]
 
 TEXT_LIMIT = 300  # characters of resolved evidence text shown per ref
-ENGINE_STEPS = ("apply-", "freeze-", "callback-", "docs-", "reroute-")  # engine.py's list
 _HEX = re.compile(r"[0-9a-f]+")
 _REKEYED = re.compile(r"^(?P<base>.+)~r\d+$")
 _LIFECYCLE_KINDS = frozenset(
@@ -702,6 +701,16 @@ class Explainer:
                     if rec.approval_id == ref:
                         return self._explain_intent(ref, "approval", job, rec.key)
             raise ValueError(f"unknown approval id {ref!r}")
+        if ref.startswith(("M-", "MTG-")):  # a message or meeting the agent made: explain its intent
+            for job in jobs:
+                for e in self.ledger.events(job):
+                    r = e.payload.get("result") if e.kind is EventKind.effect_executed else None
+                    if isinstance(r, dict) and ref in (r.get("message_id"), r.get("meeting_id")):
+                        out = self._explain_intent(ref, "intent", job, e.payload["key"])
+                        if ref.startswith("MTG-"):
+                            out.notes.append(self._meeting_note(ref))
+                        return out
+            raise ValueError(f"unknown ref {ref!r}: no action of the agent produced it")
         lowered = ref.lower()
         if len(lowered) >= 8 and _HEX.fullmatch(lowered):
             matches = sorted(
@@ -714,8 +723,14 @@ class Explainer:
             raise ValueError(f"unknown intent key {ref!r}")
         raise ValueError(
             f"unknown ref {ref!r}: pass D-<decision seq>, E-<escalation seq>, an AP- approval "
-            "id, or an intent key (or a unique prefix of at least 8 characters)"
+            "id, an MTG- meeting id, an M- message id the agent sent, or an intent key (or a unique prefix of at least 8 characters)"
         )
+
+    def _meeting_note(self, ref: str) -> str:
+        m = self.world.records_get("meeting", ref)
+        rsvps = ", ".join(f"{p}: {r}" for p, r in (m.get("rsvps") or {}).items()) or "none yet"
+        return (f"meeting {ref} '{m.get('title')}' {m.get('start')} to {m.get('end')}, "
+                f"attendees {', '.join(m.get('attendees') or [])}, status {m.get('status')}, RSVPs {rsvps}")
 
     def _event(self, jobs: list[str], seq: int, kind: EventKind, ref: str) -> LedgerEvent:
         for job in jobs:

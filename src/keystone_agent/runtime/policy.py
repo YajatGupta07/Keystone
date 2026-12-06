@@ -203,6 +203,8 @@ def _priors(
         for m in store.query("message"):
             if m["from_party"] != AGENT_ID or m["to_party"] != party:
                 continue
+            if m.get("channel", "email") != "email":
+                continue  # a team post is no send_email
             if m.get("idempotency_key"):
                 sent_keys.add(m["idempotency_key"])
             if m.get("idempotency_key") == key:
@@ -347,8 +349,14 @@ def check_policy_history(world: WorldStore) -> list[str]:
     before the rule's ``activated_at`` (a human confirmed it mid-run) is never judged by it,
     though it still counts toward later sends' windows, as it does in the gate."""
     known = _known_ids(world)
+    po_keys = {p["idempotency_key"] for p in world.query("po") if p.get("idempotency_key")}
     sent = sorted(
-        (m for m in world.query("message") if m["from_party"] == AGENT_ID),
+        (
+            m for m in world.query("message")
+            # R99: an ``issue_po`` mail is not a ``send_email`` (the gate never limits it)
+            if m["from_party"] == AGENT_ID and m.get("channel", "email") == "email"
+            and m.get("idempotency_key") not in po_keys
+        ),
         key=lambda m: (m["sent_at"], m["id"]),
     )
     out: list[str] = []

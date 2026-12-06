@@ -560,11 +560,11 @@ def test_replayed_post_reply_decision_rekeys_its_reproposal(tmp_path, monkeypatc
         real = Engine._submit_proposed
         crashed = []
 
-        def crash_once(self, ctx, action):
+        def crash_once(self, ctx, action, **kw):
             if not crashed and action.target.get("party_id") == "V-VOLTA":
                 crashed.append(action.step_id)
                 raise SimulatedCrash("before ~r1 intent")
-            return real(self, ctx, action)
+            return real(self, ctx, action, **kw)
 
         monkeypatch.setattr(Engine, "_submit_proposed", crash_once)
         s.step_until(START + timedelta(minutes=1))

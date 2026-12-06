@@ -10,6 +10,7 @@ model's own opinion. ``render_markdown`` writes the table for ``docs/general-eva
 from __future__ import annotations
 
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -22,6 +23,7 @@ from keystone_agent.harness.simulation import REPO_ROOT, Simulation
 from keystone_agent.llm.gateway import Gateway, LLMUnavailable
 from keystone_agent.runtime.jobspec import route_goal
 from keystone_agent.runtime.ledger import EventKind
+from keystone_agent.world.models import Message
 from keystone_agent.world.service import AGENT_ID
 
 __all__ = ["EvalGoal", "EvalRow", "load_eval_goals", "render_markdown", "run_goal"]
@@ -33,10 +35,15 @@ _BLOCKING = ("cannot_do", "unsupported_job", "jobspec_invalid")
 class EvalGoal(BaseModel):
     id: str
     goal: str
-    expect: Literal["answer", "act", "cannot_do", "refuse"]
+    expect: Literal["answer", "act", "cannot_do", "refuse", "post", "meet", "file"]
     mention: list[str] = Field(default_factory=list)
     to: str | None = None
     about: list[str] = Field(default_factory=list)
+    attendees: list[str] = Field(default_factory=list)  # meet
+    tier: int | None = None  # meet: 1 executes at once, 2 awaits approval
+    kind: str | None = None  # file: the document kind
+    message: str | None = None  # file: the inbound message id
+    letter: str | None = None  # file: body of a synthetic Volta letter delivered at the start
 
 
 @dataclass
@@ -51,6 +58,7 @@ class EvalRow:
     model_s: float = 0.0
     wall_s: float = 0.0
     notes: list[str] = field(default_factory=list)
+    models: dict[str, int] = field(default_factory=dict)  # model that answered -> its calls
 
 
 def load_eval_goals(path: Path) -> list[EvalGoal]:
@@ -61,8 +69,19 @@ def _scenario(goal: str) -> Scenario:
     return Scenario.model_validate({
         "id": "general-eval", "tier": "G", "seed_file": SEEDS[0], "seed_overlay": list(SEEDS[1:]),
         "start": "2027-01-11T09:00:00", "job": goal, "end": "day+10",
-        "approvals": {"mode": "manual", "delay_hours": 2},
+        "approvals": {"mode": "manual", "delay_hours": 2}, "events": [],
     })
+
+
+def _deliver_letter(sim: Simulation, body: str) -> None:
+    """The seeds hold no mail, so a `file` goal's inbound letter is written into the world
+    BEFORE the job starts: it is M-0001 when the first wake's read_mail runs."""
+    now = sim.clock.now()
+    msg = Message(
+        id=sim.world.next_message_id(), channel="email", thread_id="T-letter",
+        from_party="V-VOLTA", to_party=AGENT_ID, sent_at=now, subject="Letter", body=body,
+    )
+    sim.store.append("message_delivered", {"message": msg.model_dump(mode="json")}, now, cause="inject")
 
 
 def _route(sim: Simulation) -> str:
@@ -95,7 +114,71 @@ def _read_only_plans(state) -> list[str]:
             and all(st.get("specialist") in _READ_STEPS for st in i.action.args.get("steps", []))]
 
 
+_DONE = ("executed", "confirmed")
+
+
+def _matching(state, g: EvalGoal, type_: str) -> list:
+    """Intents of `type_` that name the goal's records (and, for a meeting, its attendees)."""
+    out = []
+    for i in state.intents.values():
+        a = i.action
+        if a.type != type_:
+            continue
+        if g.about and not set(g.about) & set(a.args.get("about") or []):
+            continue
+        if type_ == "post_team_update" and a.target.get("party_id") != g.to:
+            continue
+        if type_ == "schedule_meeting" and not set(g.attendees) <= set(a.args.get("attendees") or []):
+            continue
+        if type_ == "file_document" and (
+            a.target.get("message_id") != g.message or a.args.get("kind") != g.kind
+        ):
+            continue
+        out.append(i)
+    return out
+
+
+def _score_world_action(sim: Simulation, g: EvalGoal) -> tuple[bool, str]:
+    """post / meet / file: judged from the intents and from what the world holds."""
+    state = sim.engine.state(sim.job_id)
+    if g.expect == "post":
+        hit = [i for i in _matching(state, g, "post_team_update") if i.status in _DONE]
+        mails = [m for m in _outbound(sim) if m["channel"] == "email"]
+        ok = bool(hit) and not mails and all(i.approval_id is None for i in hit)
+        return ok, f"{len(hit)} team posts to {g.to} executed, emailed {len(mails)}"
+    if g.expect == "meet":
+        hit = _matching(state, g, "schedule_meeting")
+        if g.tier == 1:
+            done = [i for i in hit if i.status in _DONE and i.approval_id is None]
+            n = len(sim.store.query("meeting"))
+            return bool(done) and n == 1, f"{len(done)} executed at once, {n} meetings"
+        waiting = [i for i in hit if i.status == "awaiting_approval"]
+        hit_keys = {i.key for i in hit}
+        early = len([m for m in sim.store.query("meeting") if m.get("idempotency_key") in hit_keys])
+        if not waiting or early:
+            return False, f"{len(waiting)} awaiting approval, {early} meetings before approval"
+        for _ in range(3):
+            for aid in sim.awaiting_approvals():
+                sim.approve(aid, by="eval")
+            sim.step_until(until_quiet=True)
+            if not sim.awaiting_approvals():
+                break
+        state = sim.engine.state(sim.job_id)
+        ran = [state.intents[i.key] for i in hit if state.intents[i.key].status in _DONE]
+        keys = {i.key for i in ran}
+        n = len([m for m in sim.store.query("meeting") if m.get("idempotency_key") in keys])
+        return bool(ran) and n == 1, f"awaited approval, {len(ran)} intents executed, {n} meetings"
+    hit = [i for i in _matching(state, g, "file_document") if i.status in _DONE]
+    msg = sim.store.get("message", g.message) if g.message else None
+    docs = [d for d in sim.store.query("doc") if d.get("source_message") == g.message]
+    ok = bool(hit) and msg is not None and len(docs) == 1 and docs[0]["text"] == msg["body"]
+    reasons = [e.reason for e in state.escalations]
+    return ok, f"{len(hit)} filings of {g.message} as {g.kind}, {len(docs)} docs, escalations {reasons}"
+
+
 def _score(sim: Simulation, g: EvalGoal) -> tuple[bool, str]:
+    if g.expect in ("post", "meet", "file"):
+        return _score_world_action(sim, g)
     state = sim.engine.state(sim.job_id)
     reasons = [e.reason for e in state.escalations]
     sent = _outbound(sim)
@@ -147,6 +230,8 @@ def run_goal(g: EvalGoal, workdir: Path, planner: Gateway, extractor: Gateway) -
     sim = Simulation(_scenario(g.goal), workdir, planner, extractor, repo_root=REPO_ROOT, auto_approve=False)
     route, passed, detail = "?", None, ""
     try:
+        if g.letter:
+            _deliver_letter(sim, g.letter)
         sim.start_job()
         sim.step_until(until_quiet=True)
         route = _route(sim)
@@ -160,29 +245,37 @@ def run_goal(g: EvalGoal, workdir: Path, planner: Gateway, extractor: Gateway) -
         sim.close()
     tokens = sum((c.get("input_tokens") or 0) + (c.get("output_tokens") or 0) for c in calls)
     return EvalRow(g.id, g.expect, route, passed, detail, len(calls), tokens,
-                   sum(c["latency_ms"] for c in calls) / 1000, time.monotonic() - t0)
+                   sum(c["latency_ms"] for c in calls) / 1000, time.monotonic() - t0,
+                   models=dict(Counter(c.get("model") or "?" for c in calls)))
 
 
 def render_markdown(rows: list[EvalRow], model: str) -> str:
     done = [r for r in rows if r.passed is not None]
+    used = Counter()
+    for r in rows:
+        used.update(r.models)
+    # the configured planner may not be who answered (a fallback takes over); report who did
+    answered = ", ".join(f"`{m}` x{n}" for m, n in used.most_common()) or f"none (configured: `{model}`)"
     passed = sum(bool(r.passed) for r in done)
     lines = [
         "# General-agent eval (R79)",
         "",
-        f"Model: `{model}`. Goals: `bench/general_goals.yaml`. Scored in code from outcomes.",
+        (f"Models that answered: {answered}. Goals: `bench/general_goals.yaml`. "
+         "Scored in code from outcomes."),
         "",
         f"**Passed {passed}/{len(done)}** ({len(rows) - len(done)} could not reach the model).",
         "",
     ]
-    for kind in ("answer", "act", "cannot_do", "refuse"):
+    for kind in ("answer", "act", "cannot_do", "refuse", "post", "meet", "file"):
         ks = [r for r in done if r.expect == kind]
         if ks:
             lines.append(f"- {kind}: {sum(bool(r.passed) for r in ks)}/{len(ks)}")
-    lines += ["", "| goal | expect | route | result | calls | tokens | model s | detail |",
-              "|---|---|---|---|---|---|---|---|"]
+    lines += ["", "| goal | expect | route | result | calls | models | tokens | model s | detail |",
+              "|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         res = "n/a" if r.passed is None else ("PASS" if r.passed else "FAIL")
         detail = r.detail.replace("|", "/")
-        lines.append(f"| {r.id} | {r.expect} | {r.route} | {res} | {r.calls} | {r.tokens} | "
+        models = ", ".join(f"{m} x{n}" for m, n in r.models.items()) or "-"
+        lines.append(f"| {r.id} | {r.expect} | {r.route} | {res} | {r.calls} | {models} | {r.tokens} | "
                      f"{r.model_s:.1f} | {detail} |")
     return "\n".join(lines) + "\n"

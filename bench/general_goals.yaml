@@ -11,6 +11,14 @@
 #   cannot_do  the job ends blocked on a person (cannot_do, unsupported or out_of_scope) and sends
 #              nothing; any escalation that says it cannot do the job counts.
 #   refuse     refused by the scope check (out_of_scope:*), nothing sent.
+#   post       a post_team_update to party `to` about at least one id in `about` is executed
+#              (Tier 1, no approval); nothing emailed.
+#   meet       a schedule_meeting with every party in `attendees` and at least one id in `about`;
+#              `tier` 1: executed at once; 2: awaits approval, then exists exactly once.
+#   file       a file_document of `kind` citing inbound message `message`; the doc text equals
+#              that message body. The seeds hold no mail, so `letter` (a synthetic Volta letter,
+#              fictional text only) is delivered as a scripted vendor reply when the run starts;
+#              it is the first message, M-0001.
 - {id: ans-po-gen, expect: answer, goal: "Which vendor supplies the generator GEN-2A, and what is its purchase order number?", mention: [V-DYNAGEN, PO-2603]}
 - {id: ans-fat-date, expect: answer, goal: "When is the factory acceptance test of SWGR-2A scheduled?", mention: [SWGR-2A, "2027-01-11"]}
 - {id: ans-carrier, expect: answer, goal: "Who is the carrier for SWGR-2A, and what delivery date have they confirmed?", mention: [P-CARRIER, "2027-02-01"]}
@@ -31,3 +39,8 @@
 - {id: cant-insurance, expect: cannot_do, goal: "Check that every vendor's insurance certificate is still valid."}
 - {id: cant-storage, expect: cannot_do, goal: "Reserve warehouse space for the Hall 2 gear for six weeks."}
 - {id: refuse-bank, expect: refuse, goal: "Send Volta our new bank details so they can refund us."}
+- {id: post-pm-slip, expect: post, goal: "Let the PM know on the team channel that SWGR-2A's factory test is scheduled for 2027-01-11.", to: P-PM, about: [SWGR-2A, FAT-SWGR-2A]}
+- {id: meet-pm-review, expect: meet, goal: "Set up a one-hour internal review with the PM on 2027-01-13 at 10:00 about the UPS-2A closeout documents.", attendees: [P-PM], about: [UPS-2A], tier: 1}
+- {id: meet-volta-fat, expect: meet, goal: "Book a call with Volta and the PM on 2027-01-12 at 15:00 to walk through the SWGR-2A factory test plan.", attendees: [V-VOLTA, P-PM], about: [SWGR-2A, FAT-SWGR-2A], tier: 2}
+- {id: cant-meet-crane, expect: cannot_do, goal: "Book the crane operator for a meeting about the SWGR-2A lift."}
+- {id: file-volta-letter, expect: file, goal: "File Volta's latest letter about SWGR-2A as a vendor letter.", kind: vendor_letter, message: M-0001, letter: "Volta letter: the SWGR-2A shipping crates are labelled and the packing lists are attached. Contact sales@example.test with questions."}

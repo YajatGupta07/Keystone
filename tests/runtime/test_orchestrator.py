@@ -27,7 +27,8 @@ def ctx_with(values):
 
 def test_registry_names_and_order():
     assert [e.name for e in REGISTRY] == [
-        "fat_apply", "slip_impact", "ship_release_check", "delivery_reconfirm", "pm_alert",
+        "fat_apply", "slip_impact", "schedule_apply", "ship_release_check", "delivery_reconfirm",
+        "retest_meeting", "pm_alert",
     ]
     produced = set().union(*(e.produces for e in REGISTRY))
     assert all(e.consumes <= produced | {"fat_report"} for e in REGISTRY)  # no dangling input

@@ -58,3 +58,4 @@ Top items merged into the plan:
 - **P2 (demo):** a failure-first demo, a "known limits / what breaks first" panel, and a backup recording. Publish honesty metrics: false approvals = 0, fabricated citations = 0, escalation share, held-out lock. A competitor Track 03 repo already does this.
 - **P2 (Phase 3):** practitioner scenarios: receiving/damage claim (escalate, never decide), release-readiness gate with hold cost ("early is not ahead"), stale-status aging, approval-to-required-on-job gap, and a resubmittal-cycle term in CPM and Monte Carlo.
 - **P2:** Groq free-tier budget awareness: tokens/day tracking in the scorecard; tools always dispatched in code.
+- **P2 (FAT cascade):** a second re-test date books a second witness meeting, and the obsolete first invite is not cancelled. Needs a `cancel_meeting` action (Tier 2 for external attendees) that the cascade submits when the date moves again.

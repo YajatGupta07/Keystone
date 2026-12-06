@@ -55,7 +55,10 @@ __all__ = [
     "outbound_times",
 ]
 
-RECORD_ENTITIES = ("submittal", "party", "equipment", "item", "po", "policy", "message", "doc", "spec", "package")
+RECORD_ENTITIES = (
+    "submittal", "party", "equipment", "item", "po", "policy", "message", "doc", "spec",
+    "package", "meeting", "activity",  # a model may cite a schedule activity as a record
+)
 DROPPED_REF_CONFIDENCE_CAP = 0.8
 _ISO_DATE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 

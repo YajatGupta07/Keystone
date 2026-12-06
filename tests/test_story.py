@@ -282,3 +282,46 @@ def test_rfq_cards_say_what_happened_in_plain_words(tmp_path):
     assert "Asked 2 vendors who had not quoted to send a quote" in html
     assert "Request for quotation: PKG-SWGR-480" in html
     assert "sent a quote" in html and "Quote received and read by code" in html
+
+
+def test_po_order_renders_as_the_email_card(tmp_path):
+    run("C2-procure-disagreement", tmp_path)
+    html = page(tmp_path, "C2-procure-disagreement")
+    assert 'class="card email' in html and "Purchase order for PKG-SWGR-480" in html
+
+
+def test_story_renders_team_post_and_meeting():
+    parties = {"P-PM": {"id": "P-PM", "name": "Pat", "org": "Owner"}}
+    post = {"action": {"type": "post_team_update", "step_id": "s1", "target": {"party_id": "P-PM"},
+                       "args": {"text": "Test moved to Monday.", "about": ["SWGR-2A"]}, "evidence": []},
+            "key": "K-T"}
+    meet = {"action": {"type": "schedule_meeting", "step_id": "s2", "target": {},
+                       "args": {"title": "Factory test plan", "start": "2027-01-12T15:00:00",
+                                "end": "2027-01-12T16:00:00", "attendees": ["P-PM", "V-X"],
+                                "about": [], "agenda": "walk it"}, "evidence": []}, "key": "K-M"}
+    html = render_story("X", {
+        "events": [ev(1, "intent", post), ev(2, "effect_executed", {"key": "K-T", "result": {"message_id": "M-9"}}),
+                   ev(3, "intent", meet),
+                   ev(4, "effect_executed", {"key": "K-M", "result": {"meeting_id": "MTG-0001"}})],
+        "messages": {"M-9": {"id": "M-9", "channel": "team", "to_party": "P-PM", "subject": "Team update",
+                             "body": "Test moved to Monday."}},
+        "parties": {**PARTIES, **parties},
+        "meetings": {"MTG-0001": {"id": "MTG-0001", "title": "Factory test plan",
+                                  "start": "2027-01-12T15:00:00", "end": "2027-01-12T16:00:00",
+                                  "attendees": ["P-PM", "V-X"], "status": "invited",
+                                  "rsvps": {"P-PM": "accepted", "V-X": "needsAction"}}}})
+    assert "card team" in html and "Test moved to Monday." in html and "Posted to the team" in html
+    assert "card email" not in html
+    assert "card meeting" in html and "Factory test plan" in html
+    assert "Xylo Co." in html and "accepted" in html and "12 Jan" in html
+
+
+def test_team_post_not_counted_as_email_sent():
+    post = {"action": {"type": "post_team_update", "step_id": "s1", "target": {"party_id": "V-X"},
+                       "args": {"text": "hi", "about": []}, "evidence": []}, "key": "K-T"}
+    html = plain(ev(1, "intent", post), ev(2, "effect_executed", {"key": "K-T", "result": {"message_id": "M-9"}}))
+    assert "team posts" in html and "emails sent" in html
+    from keystone_agent.story import build_story
+    stats = build_story({"events": [ev(1, "intent", post), ev(2, "effect_executed", {"key": "K-T", "result": {"message_id": "M-9"}})],
+                         "messages": {}, "parties": {}})["stats"]
+    assert (stats["sent"], stats["team"]) == (0, 1)

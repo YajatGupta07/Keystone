@@ -13,7 +13,7 @@ from keystone_agent.world.service import AGENT_ID
 from keystone_agent.world.store import WorldStore
 
 SCENARIOS = Path(__file__).resolve().parents[2] / "scenarios"
-CRASH = "after_execute:send_email#2"  # the order is email 1; the carrier's request is email 2
+CRASH = "after_execute:send_email#1"  # the order is an issue_po; the carrier request is email 1
 
 
 def gw() -> Gateway:

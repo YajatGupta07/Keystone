@@ -153,7 +153,7 @@ def test_unclear_job_is_not_woken_again(tmp_path):
 def test_crash_after_the_plan_keeps_the_parsed_values(tmp_path):
     goal = "Get the 480 V switchgear package for Project Alpha ordered by 2027-03-15 within $160,000."
     _, _, cout, _ = run(goal, tmp_path / "clean")
-    crashed, events, out, _ = run(goal, tmp_path / "crash", crash_at="after_execute:send_email#1")
+    crashed, events, out, _ = run(goal, tmp_path / "crash", crash_at="after_execute:issue_po#1")
     assert crashed.restarts == 1 and crashed.invariants.violations == []
     plans = [e for e in events if e.kind is EventKind.plan_proposed]
     assert len(plans) == 1 and plans[0].payload["goal_constraints"]["budget"] == 160000

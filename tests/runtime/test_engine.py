@@ -3852,3 +3852,83 @@ def test_a13_a_planner_done_is_unchanged(tmp_path):
     job = env.engine.start_job(GOAL)
     env.engine.wake(job, "start")
     assert env.engine.state(job).status == "done" and not _engine_done(env, job)
+
+
+# ---- meeting RSVPs (spec 5.6) ----
+
+
+def _meeting_env(tmp_path, response):
+    env = Env(tmp_path, planner(wait_only))
+    env.world.meeting_create(
+        "Review S-262300-01", datetime(2027, 1, 20, 10), datetime(2027, 1, 20, 11),
+        ["P-PM", "V-VOLTA"], ["S-262300-01"], "", "km1",
+    )
+    env.world.records_update(
+        "meeting", "MTG-0001", {"rsvps": {"P-PM": "needsAction", "V-VOLTA": response}}, "rv1", [],
+    )
+    job = env.engine.start_job(GOAL)
+    _own(env, job, "km1")
+    return env, job
+
+
+def _own(env, job, key):
+    """Give the job an intent whose key is the meeting's idempotency key."""
+    action = {
+        "type": "schedule_meeting", "step_id": "m", "target": {},
+        "args": {"title": "x", "start": "2027-01-20T10:00:00", "attendees": ["P-PM"], "about": []},
+        "evidence": [{"kind": "record", "id": "S-262300-01"}], "confidence": 0.9, "rationale": "r",
+    }
+    env.ledger.append(job, EventKind.intent, {"key": key, "action": action, "tier": 1}, T0)
+
+
+def _declines(env, job):
+    return [
+        e for e in env.events(job, EventKind.escalation)
+        if e.payload["escalation"]["reason"].startswith("meeting_declined")
+    ]
+
+
+def test_declined_rsvp_escalates_once(tmp_path):
+    env, job = _meeting_env(tmp_path, "declined")
+    env.engine.wake(job, "start")
+    env.engine.wake(job, "timer")
+    (ev,) = _declines(env, job)
+    esc = ev.payload["escalation"]
+    assert esc["reason"] == "meeting_declined:MTG-0001:V-VOLTA" and esc["about"] == "MTG-0001"
+    assert [(r["kind"], r["id"]) for r in esc["evidence"]] == [("record", "MTG-0001")]
+
+
+def test_accepted_rsvp_no_escalation(tmp_path):
+    for response in ("accepted", "tentative"):
+        (tmp_path / response).mkdir()
+        env, job = _meeting_env(tmp_path / response, response)
+        env.engine.wake(job, "start")
+        assert _declines(env, job) == []
+
+
+def test_decline_escalates_only_in_the_job_that_owns_the_meeting(tmp_path):
+    env, job_a = _meeting_env(tmp_path, "declined")
+    job_b = env.engine.start_job(GOAL)
+    env.engine.wake(job_b, "start")
+    env.engine.wake(job_a, "start")
+    assert len(_declines(env, job_a)) == 1 and _declines(env, job_b) == []
+
+
+def test_planner_new_type_rejected_not_offered(tmp_path):
+    # Task 8: the playbook planner card never offers the general agent's new types, so a
+    # decision that names one is blocked in code, not obeyed
+    def post(card):
+        return {"actions": [{
+            "type": "post_team_update", "step_id": "tell-pm", "target": {"party_id": "P-PM"},
+            "args": {"text": "hello", "about": ["S-262300-01"]},
+            "evidence": [{"kind": "record", "id": "S-262300-01"}],
+            "confidence": 0.9, "rationale": "r"}]}
+
+    env = Env(tmp_path, planner(post))
+    job = env.engine.start_job(GOAL)
+
+    result = env.engine.wake(job, "start")
+
+    assert result.executed == []
+    assert [e.reason for e in env.engine.state(job).escalations] == ["gate:not_offered"]
+    assert [m for m in env.store.query("message") if m["channel"] == "team"] == []

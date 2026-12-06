@@ -250,10 +250,21 @@ class Host:
             "rationale": action.rationale,
             "digest": intent.digest,  # R45: what the approval is bound to
         }
-        if action.type == "send_email":
+        if action.type in ("send_email", "issue_po"):
             view["subject"] = action.args.get("subject")
             view["body"] = action.args.get("body")
             view["about"] = list(action.args.get("about", []))
+        if action.type == "issue_po":  # the PO body stays visible; these are the summary fields
+            view["party_id"] = action.target.get("party_id")
+            view["package"] = action.target.get("package")
+            view["total"] = action.args.get("total")
+        elif action.type == "schedule_meeting":
+            a = action.args
+            view.update(title=a.get("title"), start=a.get("start"), end=a.get("end"),
+                        attendees=list(a.get("attendees", [])), about=list(a.get("about", [])),
+                        agenda=a.get("agenda"))
+        elif action.type != "send_email":
+            view["args"] = dict(action.args)
         return view
 
     def approvals(self, job_id: str | None = None) -> list[dict]:

@@ -84,6 +84,9 @@ def load_run(run_dir: Path) -> dict:
         parties = {
             i: json.loads(d) for i, d in wld.execute("select id, data from entities where entity='party'")
         }
+        meetings = {
+            i: json.loads(d) for i, d in wld.execute("select id, data from entities where entity='meeting'")
+        }
         policies = {
             i: json.loads(d).get("text", "")
             for i, d in wld.execute("select id, data from entities where entity='policy'")
@@ -93,7 +96,8 @@ def load_run(run_dir: Path) -> dict:
     finally:
         led.close()
         wld.close()
-    return {"events": events, "messages": messages, "parties": parties, "policies": policies}
+    return {"events": events, "messages": messages, "parties": parties, "policies": policies,
+            "meetings": meetings}
 
 
 # ---------------------------------------------------------------- small html helpers
@@ -330,12 +334,13 @@ def build_story(data: dict, include_report: bool = True) -> dict:
     an outbox card keeps its slot while it grows) and ``models``."""
     events, msgs, parties = data["events"], data["messages"], data["parties"]
     policies = data.get("policies") or {}
+    meetings = data.get("meetings") or {}
     docs: dict[str, str] = {}  # quote id -> vendor id, learned from the bid comparison
     steps: list[tuple[str, str]] = []  # (day, html)
     outbox: dict[str, dict] = {}  # intent key -> mutable card state
     approvals: dict[str, str] = {}  # approval_id -> key
     asked_at: dict[str, str] = {}  # approval_id -> sim_time it was requested
-    stats = {"sent": 0, "replies": 0, "esc": 0, "auto": 0, "human": 0, "restarts": 0, "llm": 0}
+    stats = {"sent": 0, "team": 0, "replies": 0, "esc": 0, "auto": 0, "human": 0, "restarts": 0, "llm": 0}
     models: dict[str, None] = {}
     goal, first, last = "", None, None
 
@@ -438,7 +443,10 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                         s["log"].append(("t", "retried"))
                     s["log"].append(("t", f"sent {mid}"))
                     s["msg"] = mid
-                    stats["sent"] += 1
+                    stats["team" if s["action"].get("type") == "post_team_update" else "sent"] += 1
+                elif r.get("meeting_id"):
+                    s["meeting"] = r["meeting_id"]
+                    s["log"].append(("t", f"scheduled {r['meeting_id']}"))
                 elif r.get("applied"):
                     s["log"].append(("t", "applied"))
             elif k == "effect_confirmed":
@@ -580,7 +588,7 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 html = _card("record" + bad, seq, title,
                              f"{ch}{_chips(a.get('evidence'), parties)}{pol}{status}{dup}"
                              + rec.replace("already sent", "already applied").replace("NOT resent", "NOT repeated"))
-            elif a and a.get("type") in (None, "send_email") and ("body" in args or s.get("msg")):
+            elif a and a.get("type") in (None, "send_email", "issue_po") and ("body" in args or s.get("msg")):
                 m = msgs.get(s.get("msg"), {})
                 to = (a.get("target") or {}).get("party_id") or m.get("to_party")
                 subject = args.get("subject") or m.get("subject")
@@ -594,6 +602,28 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                     f"<blockquote>{e(args.get('body') or m.get('body'))}</blockquote>"
                     f"<span class='badge tier'>{e(tier)}</span>{dup}{rec}"
                     f"{_chips(a.get('evidence'), parties)}{pol}{status}")
+            elif a.get("type") == "post_team_update":
+                m = msgs.get(s.get("msg"), {})
+                to = (a.get("target") or {}).get("party_id") or m.get("to_party")
+                text = args.get("text") or m.get("body")
+                title = (f"Posted to the team ({_who(parties, to)})" if s.get("msg") else
+                         f"Wants to post to the team ({_who(parties, to)})")
+                html = _card("team" + bad, seq, title,
+                             f"<blockquote>{e(text)}</blockquote>{dup}{rec}"
+                             f"{_chips(a.get('evidence'), parties)}{pol}{status}")
+            elif a.get("type") == "schedule_meeting":
+                m = meetings.get(s.get("meeting"), {})
+                who = args.get("attendees") or m.get("attendees") or []
+                rsvps = m.get("rsvps") or {}
+                times = f"{_when(args.get('start') or m.get('start'))} to {_when(args.get('end') or m.get('end'))}"
+                chips = "".join(f"<span class=chip>{e(_who(parties, p))}: {e(rsvps.get(p, 'no reply'))}</span>"
+                                for p in who)
+                title = (f"Scheduled a meeting: {args.get('title') or m.get('title')}" if s.get("meeting")
+                         else f"Wants to schedule a meeting: {args.get('title')}")
+                html = _card("meeting" + bad, seq, title,
+                             f"<p class=big>{e(times)}</p><div class=chips>{chips}</div>"
+                             f"<p class=dim>{e(args.get('agenda') or m.get('agenda'))}</p>"
+                             f"{_chips(a.get('evidence'), parties)}{pol}{status}")
             elif a:
                 html = _card("generic" + bad, seq, a.get("type") or "action", f"<pre>{_compact(a)}</pre>{pol}{status}")
             else:  # no intent seen: a policy verdict or an effect on its own
@@ -625,7 +655,7 @@ def _page(scenario: str, goal: str, first: str | None, last: str | None, stats: 
         fake = any("fake" in m.lower() for m in models)
         mod = f"<p class=dim>model: {e(', '.join(models))}</p>" + (
             "<p><span class='badge fake'>test-only scripted model, not a real LLM</span></p>" if fake else "")
-    cells = [("emails sent", stats["sent"]), ("replies read", stats["replies"]),
+    cells = [("emails sent", stats["sent"]), ("team posts", stats["team"]), ("replies read", stats["replies"]),
              ("escalations", stats["esc"]), ("approvals (auto)", stats["auto"]),
              ("approvals (human)", stats["human"]),
              ("restarts", stats["restarts"]), ("LLM calls", stats["llm"])]
@@ -662,7 +692,7 @@ var(--slate);border-radius:10px;padding:14px 20px;margin:14px 0}
 .card h3{margin:0 0 6px;font-size:22px}.tag{font-size:14px;color:var(--dim);margin-left:12px;
 font-weight:400}
 .seq{position:absolute;top:8px;right:14px;font-size:13px;color:var(--dim);opacity:.6}
-.email{border-left-color:var(--blue)}.record{border-left-color:var(--teal)}
+.email{border-left-color:var(--blue)}.team{border-left-color:var(--green)}.meeting{border-left-color:var(--violet)}.record{border-left-color:var(--teal)}
 .reply{border-left-color:var(--violet)}.escalation{border-left-color:var(--amber)}
 .disagree,.bad{border-left-color:var(--red)}.report{border-left-color:var(--green)}
 .plan{border-left-color:var(--dim)}.decision{border-left-color:var(--dim);padding:8px 20px}

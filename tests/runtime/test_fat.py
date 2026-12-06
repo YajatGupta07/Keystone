@@ -156,3 +156,106 @@ def test_a_cascade_entry_that_raises_is_rejected_and_escalated_not_fatal(tmp_pat
                                   "SWGR-2A has not failed its FAT, re-test on 2027-01-25"])
 def test_a_negated_failure_is_not_a_failed_test(text):
     assert not check(read("failed", text, date(2027, 1, 25)), text)[0]
+
+
+# ---- Task 7: the cascade writes the schedule, books the re-test, posts to the PM ----------
+
+
+def _intents(evs, type_):
+    return [e.payload for e in evs
+            if e.kind is EventKind.intent and e.payload["action"]["type"] == type_]
+
+
+def _fat_failed_again(sc):
+    again = sc.events[0].model_copy(deep=True)
+    again.at = "day+6 10:00"
+    again.data["body"] = (
+        "Hi Lee, SWGR-2A failed its FAT again on the insulation test, re-test on 2027-02-01. "
+        "Regards, Ana (Volta Switchgear, synthetic)"
+    )
+    sc.events.insert(1, again)
+
+
+def test_schedule_apply_writes_absolute_duration(tmp_path):
+    _, evs = run_with(tmp_path)
+    (intent,) = _intents(evs, "update_schedule")
+    a = intent["action"]
+    assert a["target"] == {"activity_id": "FAT-SWGR-2A"}
+    # baseline 10 + slip (2027-01-25 - 2027-01-11 = 14 days)
+    assert a["args"]["duration_days"] == 24 and a["args"]["baseline_duration_days"] == 10
+    assert a["step_id"].startswith("apply-schedule-FAT-SWGR-2A-CAS-")
+    assert {r["kind"] for r in a["evidence"]} == {"message", "computation"}
+    assert intent["tier"] == 1
+
+
+def test_schedule_apply_noop_when_unchanged():
+    """No end-to-end path reaches schedule_apply with the target already written (a repeated
+    report is "no news", and the job is done after a pass), so call the entry directly."""
+    from types import SimpleNamespace
+
+    from keystone_agent.runtime.orchestrator import (
+        CascadeCtx,
+        _schedule_apply,
+        _schedule_apply_ok,
+    )
+    from keystone_agent.world.models import Activity
+
+    act = Activity(id="FAT-SWGR-2A", name="FAT", duration_days=24, predecessors=[],
+                   baseline_duration_days=10)
+    submitted = []
+    eng = SimpleNamespace(world=SimpleNamespace(schedule_get=lambda: [act]),
+                          _submit=lambda *a: submitted.append(a))
+    fat = {"equipment_id": "SWGR-2A", "message_id": "M-1", "quote": "q"}
+    ctx = CascadeCtx("CAS-1", 1, {"fat_report": fat, "slip_days": 14}, lambda c: 0, engine=eng)
+    ctx.shared["slip"] = {"id": "cascade:CAS-1:slip_impact"}
+    out = _schedule_apply(ctx)
+    assert out == {"schedule": "FAT-SWGR-2A=24"} and submitted == []  # 10 + 14 is already 24
+    assert "already 24 days" in ctx.detail
+    assert _schedule_apply_ok(ctx, out)[0]
+
+
+def test_second_retest_date_one_new_update(tmp_path):
+    _, evs = run_with(tmp_path, _fat_failed_again)
+    ups = _intents(evs, "update_schedule")
+    # total slip from the 2027-01-11 baseline is 21 days: 10 + 21, never 24 + 21
+    assert [u["action"]["args"]["duration_days"] for u in ups] == [24, 31]
+    assert all(u["action"]["args"]["baseline_duration_days"] == 10 for u in ups)
+    assert len(_intents(evs, "schedule_meeting")) == 2  # one per re-test date
+
+
+def test_retest_meeting_is_tier2_with_vendor(tmp_path):
+    _, evs = run_with(tmp_path)
+    (intent,) = _intents(evs, "schedule_meeting")
+    a = intent["action"]
+    assert intent["tier"] == 2
+    assert a["step_id"] == "apply-meeting-FAT-SWGR-2A-2027-01-25"
+    assert a["args"]["title"] == "FAT re-test witness: SWGR-2A"
+    assert a["args"]["start"].startswith("2027-01-25T09:00")
+    assert a["args"]["end"].startswith("2027-01-25T11:00")
+    assert a["args"]["attendees"] == ["V-VOLTA", "P-PM"] and a["args"]["about"] == ["SWGR-2A"]
+    assert "dielectric" in a["args"]["agenda"]
+
+
+def test_retest_meeting_skipped_when_the_date_is_past(tmp_path):
+    from keystone_agent.runtime.orchestrator import _retest_meeting  # noqa: F401  (exists)
+
+    def edit(sc):  # the retest date is the day of the mail, before the clock's 10:00
+        sc.events[0].data["body"] = sc.events[0].data["body"].replace("2027-01-25", "2027-01-14")
+
+    _, evs = run_with(tmp_path, edit)
+    calls = [e.payload for e in evs if e.kind is EventKind.specialist_call
+             and e.payload["name"] == "retest_meeting"]
+    assert not _intents(evs, "schedule_meeting")
+    assert [c["output"] for c in calls] == [{"meeting": "skipped:past:2027-01-14"}]
+    assert not any(c["verdict"] == "rejected" for c in calls)
+
+
+def test_pm_alert_posts_team_update(tmp_path):
+    _, evs = run_with(tmp_path)
+    (intent,) = _intents(evs, "post_team_update")
+    a = intent["action"]
+    esc = next(e.payload["escalation"] for e in evs if e.kind is EventKind.escalation
+               and e.payload["escalation"]["reason"].startswith("fat_slip"))
+    assert a["target"] == {"party_id": "P-PM"} and a["step_id"].startswith("apply-alert-CAS-")
+    assert a["args"]["text"] == esc["question"] and len(a["evidence"]) == 3
+    assert intent["tier"] == 1

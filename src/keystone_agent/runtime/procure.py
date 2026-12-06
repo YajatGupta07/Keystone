@@ -383,18 +383,19 @@ def reconcile(
 
 
 def order_action(package: dict, spec: dict, doc: dict, parse: QuoteParse, party: dict) -> Action:
-    """The Tier-2 purchase-order email, filled only from records and the parsed quote."""
+    """The Tier-2 ``issue_po`` (the PO email and its record, one effect), filled only from
+    records and the parsed quote."""
     total = _money(parse.computed_total)
     body = ORDER_TEMPLATE.format(
         name=party["name"], title=package["title"], package=package["id"], doc=doc["id"],
         total=total, spec=spec["id"],
     )
     return Action(
-        type="send_email",
+        type="issue_po",
         step_id=f"order-{package['id']}",
-        target={"party_id": party["id"]},
+        target={"party_id": party["id"], "package": package["id"]},
         args={"subject": ORDER_SUBJECT.format(package=package["id"]), "body": body,
-              "about": [package["id"]]},
+              "about": [package["id"]], "doc_id": doc["id"], "total": total},  # text: a bare float reads as a bank digit run
         evidence=[
             _doc(doc["id"], parse.stated_total.quote if parse.stated_total else None),
             EvidenceRef(kind="record", id=spec["id"]),

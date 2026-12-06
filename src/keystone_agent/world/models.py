@@ -92,6 +92,7 @@ class Po(BaseModel):
     vendor_id: str
     equipment_id: str
     issued: date
+    idempotency_key: str | None = None  # set by the issue_po executor
 
 
 class TrackedItem(BaseModel):
@@ -130,11 +131,13 @@ class Activity(BaseModel):
     name: str
     duration_days: int
     predecessors: list[str]
+    # Engine-owned: the duration the schedule was built on, before any FAT slip.
+    baseline_duration_days: int | None = None
 
 
 class Message(BaseModel):
     id: str
-    channel: Literal["email"]
+    channel: Literal["email", "team"]
     thread_id: str
     from_party: str
     to_party: str
@@ -181,9 +184,43 @@ class Doc(BaseModel):
     """R72b: a received document (a vendor quote letter); ``text`` is plain text."""
 
     id: str
-    kind: Literal["quote"]
+    kind: Literal["quote", "fat_report", "vendor_letter", "ack"]
     party_id: str
-    package: str
+    package: str | None = None
     text: str
     received: date
     source_message: str | None = None  # R75b: the inbound message a reply quote was stored from
+    idempotency_key: str | None = None  # set by the file_document executor
+
+
+class Meeting(BaseModel):
+    """A meeting the agent scheduled. ``status`` and ``rsvps`` are engine-owned: only the
+    poller (real) or a scripted NPC (sim) sets them, never the model."""
+
+    id: str
+    title: str
+    start: datetime
+    end: datetime
+    attendees: list[str]
+    about: list[str] = Field(default_factory=list)
+    agenda: str = ""
+    status: Literal["invited", "cancelled"] = "invited"
+    rsvps: dict[str, Literal["needsAction", "accepted", "declined", "tentative"]] = Field(
+        default_factory=dict
+    )
+    idempotency_key: str | None = None
+    external_id: str | None = None
+    history: list[dict] = Field(default_factory=list)
+
+
+class JobRequest(BaseModel):
+    """A request for a job that arrived over a channel (Slack, email, MCP)."""
+
+    id: str
+    goal: str
+    from_party: str
+    channel: Literal["slack", "email", "mcp"]
+    status: Literal["queued", "started", "refused"]
+    job_id: str | None = None
+    reason: str | None = None
+    received_at: datetime
