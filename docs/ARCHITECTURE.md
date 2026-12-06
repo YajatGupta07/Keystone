@@ -1,5 +1,7 @@
 # Keystone: architecture and use cases
 
+Start with docs/KEYSTONE-FOR-EVERYONE.md (the complete plain-language guide)
+
 *Branch `rishit`, 2026-11-29, at `e23e068` (Phase 2 Tasks 1–7, 11, 14–17 done). Companion to `docs/PROJECT-OVERVIEW.md`. Every diagram matches the code as committed; module and function names are real.*
 
 ---

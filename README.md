@@ -2,6 +2,9 @@
 
 **A construction job you hand off once, and it sees it through for weeks.**
 
+New here? Start with [`docs/KEYSTONE-FOR-EVERYONE.md`](docs/KEYSTONE-FOR-EVERYONE.md), the complete
+plain-language guide to the whole project.
+
 Keystone is a durable, job-owning agent for long-lead data-center equipment, built for the
 [Kaya AI Grand Challenge](https://kaya-ai-grand-challenge.devpost.com/), Track 01, challenge
 **1.3 "Work that takes days"**, Students division.

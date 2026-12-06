@@ -1,5 +1,7 @@
 # Keystone: the complete project overview (basics to advanced)
 
+Start with docs/KEYSTONE-FOR-EVERYONE.md (the complete plain-language guide)
+
 *Written 2026-11-28; refreshed 2026-11-29 at commit `e23e068` on branch `rishit` (Phase 2 Tasks 1–7, 11 and 14–17 done). Counts and the R68–R72 coverage were updated on 2026-12-01 to match the code (1045 tests, 23 scenarios).*
 *For Rishit and Yajat. It explains what Keystone is, how every part works, everything built so far, and every task that remains.*
 
