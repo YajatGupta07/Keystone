@@ -25,6 +25,7 @@ class InboundItem:
     body: str
     meeting_external_id: str | None = None
     response: str | None = None
+    message_id: str | None = None  # Gmail Message-ID header, for In-Reply-To on our reply
 
 
 class ChannelAdapter(Protocol):

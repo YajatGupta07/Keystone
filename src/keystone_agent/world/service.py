@@ -477,16 +477,42 @@ class WorldService:
     def _route(self, kind: str, party_ids: list[str]) -> str | None:
         return None if self._router is None else self._router.route(kind, party_ids)  # type: ignore[arg-type]
 
+    def _reply_to(self, channel: str, thread_id: str | None) -> dict:
+        """Threading fields for a reply in a world thread whose newest inbound message came in
+        over ``channel`` (the poller records ``external {thread, message_id}`` on it)."""
+        if thread_id is None:
+            return {}
+        ref: dict = {}
+        for e in self._store.events():
+            if e.kind == "message_delivered" and e.cause == "connector":
+                x = e.payload.get("external") or {}
+                if e.payload["message"]["thread_id"] == thread_id and x.get("channel") == channel:
+                    ref = x
+        if channel == "gmail" and ref.get("thread") and ref.get("message_id"):
+            return {"gmail_thread_id": ref["thread"], "gmail_reply_to": ref["message_id"]}
+        if channel == "slack" and ref.get("thread"):
+            return {"slack_thread_ts": ref["thread"]}
+        return {}
+
+    def connector_message_ids(self) -> set[str]:
+        """Ids of the world messages the poller wrote from a real channel."""
+        return {
+            e.payload["message"]["id"] for e in self._store.events()
+            if e.kind == "message_delivered" and e.cause == "connector"
+        }
+
     def _email_payload(self, to_party: str, subject: str, body: str, thread_id, about) -> dict:
         m = self._router.config.parties[to_party]
         return {"to": m.email, "party_id": to_party, "subject": subject, "body": body,
-                "thread_id": thread_id, "about": list(about or [])}
+                "thread_id": thread_id, "about": list(about or []),
+                **self._reply_to("gmail", thread_id)}
 
     def _team_payload(self, party_id: str, channel: str, text: str, thread_id, about) -> dict:
         m = self._router.config.parties[party_id]
         who = {"slack_user": m.slack_user} if channel == "slack" else {"to": m.email}
         return {**who, "party_id": party_id, "text": text, "subject": "Team update",
-                "body": text, "thread_id": thread_id, "about": list(about or [])}
+                "body": text, "thread_id": thread_id, "about": list(about or []),
+                **self._reply_to(channel, thread_id)}
 
     def _meeting_payload(self, title, start, end, attendees, about, agenda) -> dict:
         parties = self._router.config.parties

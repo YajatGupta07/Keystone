@@ -139,9 +139,9 @@ class SlackAdapter:
                 msgs, _ = self._pages(
                     "conversations.history", {**params, "limit": 1}, cap=1)
             else:
-                # shortcut: oldest-first walk capped at 5 pages, newer messages beyond it are
-                # skipped and counted in cursor["truncated"]; use a latest= walk if a real
-                # workspace can exceed ~1000 messages between polls.
+                # shortcut: history is newest-first, so on a cap hit the mark jumps to the newest
+                # ts and the older unread messages are skipped and counted in cursor["truncated"];
+                # walk with latest= if a real workspace can exceed ~1000 messages between polls.
                 msgs, cut = self._pages(
                     "conversations.history", {**params, "oldest": old, "limit": 200})
                 truncated += cut

@@ -32,7 +32,7 @@ from keystone_agent.harness.simulation import REPO_ROOT, Simulation
 from keystone_agent.llm.cassette import Cassette
 from keystone_agent.llm.gateway import Gateway, make_fallback, make_provider
 from keystone_agent.runtime.explain import Explainer, policy_records
-from keystone_agent.runtime.gate import TIER_BY_ACTION
+from keystone_agent.runtime.gate import INTERNAL_ROLES, TIER_BY_ACTION
 from keystone_agent.runtime.ledger import EventKind
 from keystone_agent.runtime.playbooks import default_playbooks
 from keystone_agent.runtime.policy import PolicyRecord, RateLimit, RequireBefore
@@ -235,7 +235,23 @@ class Host:
             "awaiting_approvals": self.sim.awaiting_approvals(),
             "escalations": [e.model_dump(mode="json") for e in state.escalations],
             "report_ready": state.report is not None,
+            "pm_messages": self._pm_messages(),
+            "queue": [
+                {k: r.get(k) for k in ("id", "goal", "from_party", "channel", "status", "job_id", "reason")}
+                for r in self.sim.store.query("job_request")
+            ],
         }
+
+    def _pm_messages(self) -> list[dict]:
+        """Real messages from internal parties (the PM): shown, quotable, never acted on."""
+        sim = self.sim
+        ids = sim.world.connector_message_ids()
+        out = []
+        for m in sim.store.query("message"):
+            party = sim.store.get("party", m["from_party"])
+            if m["id"] in ids and party and party.get("role") in INTERNAL_ROLES:
+                out.append({k: m[k] for k in ("id", "from_party", "channel", "thread_id", "sent_at", "subject", "body")})
+        return out
 
     # ---- approvals -------------------------------------------------------------
 
@@ -386,7 +402,19 @@ class Host:
         """Every refusal or block of the job (or of every job when ``job_id`` is None)."""
         if job_id is not None:
             self._job(job_id)
-        return [r.model_dump(mode="json") for r in self._explainer().refusals(job_id)]
+        found = [r.model_dump(mode="json") for r in self._explainer().refusals(job_id)]
+        if job_id is not None:
+            return found
+        for e in self.sim.store.events():  # senders the poller did not map (hashed, never raw)
+            if e.kind == "sim_event" and e.payload.get("type") == "inbound_unmapped":
+                found.append({
+                    "ref": f"U-{e.seq}", "job_id": None, "seq": e.seq,
+                    "sim_time": e.sim_time.isoformat(), "category": "inbound_unmapped",
+                    "reason": "inbound_unmapped", "about": e.payload["channel"],
+                    "summary": f"{e.payload['channel']} message from an unmapped sender "
+                    f"(sha256 {e.payload['sender_sha256'][:12]}) was ignored",
+                })
+        return found
 
     # ---- site policies (R44 rules, human-managed, R49) ------------------------------
 

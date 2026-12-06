@@ -224,3 +224,4 @@ class JobRequest(BaseModel):
     job_id: str | None = None
     reason: str | None = None
     received_at: datetime
+    acked: bool = False  # the intake acknowledgement has been sent

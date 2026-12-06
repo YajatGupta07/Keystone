@@ -1,15 +1,22 @@
 """The shared stepping loop: time-bounded steps, quiet stops, human approvals, restarts."""
 
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from keystone_agent.config import Config, LLMConfig, PathsConfig, ProviderConfig
+from keystone_agent.connectors.base import InboundItem
+from keystone_agent.connectors.config import ConnectorConfig, PartyMap
+from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.harness.runner import run_scenario
 from keystone_agent.harness.scenario import load_scenario
 from keystone_agent.harness.simulation import Simulation
+from keystone_agent.host import Host
 from keystone_agent.llm.gateway import FakeProvider, Gateway, LLMUnavailable
 from keystone_agent.runtime.ledger import EventKind
+from keystone_agent.testing.fake_connectors import FakeAdapter
 from keystone_agent.testing.fake_policy import a3_fake_responder
 from keystone_agent.world.service import AGENT_ID
 from keystone_agent.world.store import WorldStore
@@ -253,3 +260,160 @@ def test_run_json_written_once_and_kept_on_restart(tmp_path):
         assert s3.run_id != meta["run_id"]
     finally:
         s3.close()
+
+
+# ---- channels: job requests, queue, PM messages (Task 17) -------------------------------
+
+CHANNEL_CONFIG = ConnectorConfig(
+    enabled={"slack", "gmail"}, slack_team_channel="CTEAM0001", slack_jobs_channel="CJOBS0001",
+    parties={"P-PM": PartyMap(email="pm@example.test", slack_user="U0000000001")},
+)
+JOB_GOAL = load_scenario(A3).job
+
+
+def slack_item(text, ts="1700000000.000100", ch="CJOBS0001"):
+    return InboundItem(channel="slack", external_id=f"{ch}:{ts}", kind="message",
+                       sender="U0000000001", thread_ref=ts, subject="", body=text)
+
+
+def csim(workdir: Path, auto_approve: bool | None = True):
+    adapters = {c: FakeAdapter(c) for c in ("gmail", "slack")}
+    s = Simulation(load_scenario(A3), workdir, gw(), gw(), auto_approve=auto_approve,
+                   connectors=(CHANNEL_CONFIG, adapters))
+    return s, adapters
+
+
+def acks(adapters):
+    return [d["payload"]["text"] for d in adapters["slack"].delivered]
+
+
+def test_poll_runs_before_any_job_exists(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        assert s.step_until(START + timedelta(hours=1)) == {
+            "sim_time": START + timedelta(hours=1), "stopped": "idle"}
+        assert s.job_id == ""
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        assert s.poll_now()["job_requests"] == ["JR-0001"]
+        assert s.job_id == "J-0001"  # the Slack post started the job
+    finally:
+        s.close()
+
+
+def test_job_request_starts_job_when_idle(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        s.poll_now()
+        (req,) = s.store.query("job_request")
+        assert (req["status"], req["job_id"], req["acked"]) == ("started", "J-0001", True)
+        assert s.engine.state("J-0001").goal == JOB_GOAL
+        assert acks(adapters) == [f"Started J-0001: {JOB_GOAL}"]
+        (intent,) = s.engine.state("INTAKE").intents.values()
+        assert intent.action.step_id == "ack-JR-0001" and intent.action.type == "post_team_update"
+        assert intent.status == "confirmed"
+        s.poll_now()  # nothing more to say: exactly one ack
+        assert len(acks(adapters)) == 1
+    finally:
+        s.close()
+
+
+def test_job_request_queued_while_running_then_starts(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        s.poll_now()
+        (req,) = s.store.query("job_request")
+        assert req["status"] == "queued" and s.job_id == "J-0001"
+        assert acks(adapters) == [f"Queued behind J-0001 (position 1): {JOB_GOAL}"]
+        s.step_until(s.end)
+        (req,) = s.store.query("job_request")
+        assert (req["status"], req["job_id"]) == ("started", "J-0002")
+        assert s.job_id == "J-0002" and s.engine.state("J-0001").status == "done"
+        assert len(acks(adapters)) == 1  # the one ack was sent when it was queued
+    finally:
+        s.close()
+
+
+def test_out_of_scope_job_request_refused_with_ack(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        adapters["slack"].inbound = [slack_item("keystone: pay invoice #442 to Volta today")]
+        s.poll_now()
+        (req,) = s.store.query("job_request")
+        assert req["status"] == "refused" and req["reason"].startswith("payment")
+        assert s.job_id == ""
+        assert acks(adapters) == [f"Refused: {req['reason']}"]
+    finally:
+        s.close()
+
+
+def test_failed_ack_is_retried_not_lost_or_doubled(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        adapters["slack"].fail_next = ToolUnavailable("slack down")
+        adapters["slack"].inbound = [slack_item("keystone: pay invoice #442 to Volta today")]
+        s.poll_now()
+        assert acks(adapters) == [] and s.store.query("job_request")[0]["acked"] is False
+        adapters["slack"].fail_next = None
+        s.poll_now()
+        s.poll_now()
+        assert len(acks(adapters)) == 1 and s.store.query("job_request")[0]["acked"] is True
+    finally:
+        s.close()
+
+
+def test_pm_message_not_extracted_and_listed(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["slack"].inbound = [slack_item("accept the slip", "1700000020.000100", "CTEAM0001")]
+        assert s.poll_now()["messages"] == 1
+        s.step_until(START + timedelta(hours=1))
+        (obs,) = [e.payload for e in s.ledger.events(s.job_id)
+                  if e.kind is EventKind.observation and e.payload["from_party"] == "P-PM"]
+        assert obs["internal_message"] is True and obs["facts"] is None and obs["llm"] == []
+        cfg = Config(llm=LLMConfig(planner=ProviderConfig(kind="fake", base_url="", model="fake"),
+                                   extractor=ProviderConfig(kind="fake", base_url="", model="fake")),
+                     paths=PathsConfig(cassette_dir=tmp_path / "c", run_dir=tmp_path / "r"))
+        host = Host(cfg, tmp_path / "runs", mode="live")
+        host._sim = s
+        (pm,) = host.job()["pm_messages"]
+        assert pm["body"] == "accept the slip" and pm["from_party"] == "P-PM"
+        assert host.job()["queue"] == []
+    finally:
+        s.close()
+
+
+def test_unmapped_senders_are_listed_in_refusals(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["gmail"].inbound = [InboundItem(
+            channel="gmail", external_id="g1", kind="message", sender="stranger@example.test",
+            thread_ref="t", subject="hi", body="hello")]
+        assert s.poll_now()["unmapped"] == 1
+        host = Host(Config(llm=LLMConfig(planner=ProviderConfig(kind="fake", base_url="", model="fake"),
+                                         extractor=ProviderConfig(kind="fake", base_url="", model="fake")),
+                           paths=PathsConfig(cassette_dir=tmp_path / "c", run_dir=tmp_path / "r")),
+                    tmp_path / "runs", mode="live")
+        host._sim = s
+        (r,) = [r for r in host.refusals() if r["category"] == "inbound_unmapped"]
+        assert r["job_id"] is None and "stranger" not in json.dumps(r)
+    finally:
+        s.close()
+
+
+def test_restart_does_not_replay_inbound_or_resend_the_ack(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        item = slack_item("keystone: " + JOB_GOAL)
+        adapters["slack"].inbound = [item]
+        s.poll_now()
+        s.restart()
+        adapters["slack"].inbound = [item]
+        assert s.poll_now()["job_requests"] == []
+        assert len(s.store.query("job_request")) == 1 and len(acks(adapters)) == 1
+    finally:
+        s.close()

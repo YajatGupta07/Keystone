@@ -138,6 +138,15 @@ def test_gmail_strips_quoted_history():
     assert items[0].body == "Yes"
 
 
+def test_gmail_inbound_item_carries_message_id_header():
+    m = full("a", "v@example.test", "hi", 5000)
+    m["payload"]["headers"].append({"name": "Message-ID", "value": " <abc123@mail.example.test> "})
+    items, _ = inbox([m]).fetch_new({"after": 0})
+    assert items[0].message_id == "<abc123@mail.example.test>"
+    items, _ = inbox([full("b", "v@example.test", "hi", 5000)]).fetch_new({"after": 0})
+    assert items[0].message_id is None
+
+
 def test_gmail_fetch_advances_cursor_with_overlap_and_query():
     qs = []
     msgs = [full("a", "v@example.test", "hi", 5_000_000), full("b", "w@example.test", "yo", 9_000_999)]

@@ -42,6 +42,7 @@ from pydantic import BaseModel
 
 from keystone_agent.connectors.base import ChannelAdapter
 from keystone_agent.connectors.config import ConnectorConfig
+from keystone_agent.connectors.poller import Poller
 from keystone_agent.connectors.router import ChannelRouter
 from keystone_agent.harness.clock import Timer, VirtualClock, add_business_days
 from keystone_agent.harness.faults import FaultInjector, FaultRule, SimulatedCrash
@@ -56,10 +57,12 @@ from keystone_agent.harness.inject import (
 )
 from keystone_agent.harness.scenario import Scenario, parse_offset
 from keystone_agent.llm.gateway import Gateway, LLMUnavailable
+from keystone_agent.runtime.decisions import Action, EvidenceRef
 from keystone_agent.runtime.engine import Engine
 from keystone_agent.runtime.gate import Gate
 from keystone_agent.runtime.ledger import EventKind, Ledger
 from keystone_agent.runtime.outbox import Outbox, Outcome
+from keystone_agent.runtime.scope import classify_goal
 from keystone_agent.world.models import Message
 from keystone_agent.world.npc import NpcEngine
 from keystone_agent.world.seed import load_seed
@@ -191,6 +194,7 @@ class Simulation:
         self._router = (
             ChannelRouter(connectors[0], connectors[1], self.run_id) if connectors else None
         )
+        self._poller: Poller | None = None
         self._open()
         load_seed(self._store, self.repo_root / scenario.seed_file, self.start)
         overlays = scenario.seed_overlay or []  # R69, R72b: stacked in order
@@ -282,6 +286,8 @@ class Simulation:
             self._store, self._clock, self.faults, on_outbound=self._on_outbound,
             on_meeting=self._on_meeting, router=self._router, crash_hook=self.crash_hook,
         )
+        if self._router is not None:
+            self._poller = Poller(self._router, self._store, self._clock, self._router.config)
         if self.npc is None:
             self.npc = NpcEngine(self.scenario, self._service, self._clock)
         else:  # the NPCs outlive the process; point them at the new service
@@ -393,8 +399,9 @@ class Simulation:
     # ---- driving the job ----------------------------------------------------------
 
     def start_job(self, goal: str | None = None) -> str:
-        """Create the job (``scenario.job`` by default) and run its first wake."""
-        if self._job_id:
+        """Create the job (``scenario.job`` by default) and run its first wake. One job at a
+        time: a new one may start once the current one is done."""
+        if self._job_running():
             raise ValueError(f"job {self._job_id} is already running in this simulation")
         self._job_id = self._engine.start_job(goal if goal is not None else self.scenario.job)
         self._call(lambda e: e.wake(self._job_id, "start"))
@@ -527,10 +534,23 @@ class Simulation:
         - ``idle``: no timers left at all (nothing will happen by itself);
         - ``until``: the next timer lies beyond ``t``.
 
-        ``LLMUnavailable`` propagates, with the engine's retry wake already scheduled."""
-        self._require_job()
+        ``LLMUnavailable`` propagates, with the engine's retry wake already scheduled.
+
+        With connectors the poller runs first, even before any job exists (a channel request
+        can start it); without a job the clock just moves to ``t`` and ``stopped`` is ``idle``."""
+        if self._poller is None:
+            self._require_job()
+        else:
+            self.poll_now()
+            if not self._job_id:
+                if t is not None and min(t, self.end) > self._clock.now():
+                    self._clock.advance_to(min(t, self.end))
+                self.last_stop = "idle"
+                return {"sim_time": self._clock.now(), "stopped": "idle"}
         stopped = ""
         for _ in range(MAX_ITERATIONS):
+            if self._poller is not None:
+                self._advance_queue()
             if self.finished():
                 stopped = "finished"
                 break
@@ -570,6 +590,76 @@ class Simulation:
         self.last_stop = stopped
         return {"sim_time": self._clock.now(), "stopped": stopped}
 
+    # ---- channels: poll, job requests, queue ------------------------------------------
+
+    def poll_now(self) -> dict:
+        """Poll every enabled channel once, start or queue channel job requests, and wake the
+        job if real messages or RSVPs arrived. Returns the poll counts."""
+        if self._poller is None:
+            raise ValueError("no connectors configured: nothing to poll")
+        res = self._poller.poll()
+        self._process_requests()
+        if (res.messages or res.rsvps) and self._job_id:
+            self._clock.schedule(self._clock.now(), {"kind": "inbound"})
+        return {"messages": res.messages, "rsvps": res.rsvps,
+                "job_requests": res.job_requests, "unmapped": res.unmapped}
+
+    def _job_running(self) -> bool:
+        if not self._job_id:
+            return False
+        state = self._engine.state(self._job_id)
+        return state.status != "done" and not state.refused
+
+    def _requests(self, status: str | None = None) -> list[dict]:
+        return [r for r in self._store.query("job_request") if status in (None, r["status"])]
+
+    def _patch_request(self, rid: str, **patch: object) -> None:
+        self._store.append(
+            "entity_patch", {"entity": "job_request", "id": rid, "patch": patch},
+            self._clock.now(), cause="connector",
+        )
+
+    def _advance_queue(self) -> None:
+        """Start the oldest queued request when no job is running."""
+        if self._requests("queued") and not self._job_running():
+            self._process_requests()
+
+    def _process_requests(self) -> None:
+        """Refuse out-of-scope requests, start the oldest queued one when idle, and send each
+        request its one acknowledgement (``ack-<request id>``, exactly-once)."""
+        for r in self._requests("queued"):
+            verdict = classify_goal(r["goal"])
+            if not verdict.in_scope:
+                reason = f"{verdict.category}: {', '.join(verdict.matched)}"
+                self._patch_request(r["id"], status="refused", reason=reason)
+        for r in self._requests("queued"):
+            if self._job_running():
+                break
+            before = self._job_id
+            try:
+                self.start_job(r["goal"])
+            finally:  # the job exists even if its first wake hit an outage
+                if self._job_id != before:
+                    self._patch_request(r["id"], status="started", job_id=self._job_id)
+        queue = [r["id"] for r in self._requests("queued")]
+        for r in self._requests():
+            if r["acked"]:
+                continue
+            if r["status"] == "refused":
+                text = f"Refused: {r['reason']}"
+            elif r["status"] == "started":
+                text = f"Started {r['job_id']}: {r['goal']}"
+            else:
+                text = f"Queued behind {self._job_id} (position {queue.index(r['id']) + 1}): {r['goal']}"
+            ack = Action(
+                type="post_team_update", step_id=f"ack-{r['id']}",
+                target={"party_id": r["from_party"]}, args={"text": text, "about": []},
+                evidence=[EvidenceRef(kind="record", id=r["id"])],
+                confidence=1.0, rationale="acknowledge the job request where it came from",
+            )
+            if self._engine.submit_intake(ack) not in ("recorded", "failed"):
+                self._patch_request(r["id"], acked=True)  # a failed send is retried next poll
+
     def _waiting_on_human(self) -> bool:
         """An approval awaits a human, and nothing else is due at the current instant."""
         if self.auto_approve or not self.awaiting_approvals():
@@ -601,6 +691,8 @@ class Simulation:
             return "approval"
         if kind == "wake":
             return "timer"
+        if kind == "inbound":  # the poller wrote real messages or RSVPs
+            return "inbound"
         if kind == "scope_override":  # a human lifted the scope refusal since the last step
             return "scope_override"
         if kind == "duplicate_delivery":

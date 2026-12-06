@@ -147,6 +147,7 @@ from keystone_agent.runtime.decisions import (
 from keystone_agent.runtime.fat import FAT_CUE, FAT_RESULT_CUE, extract_fat, unquoted, verify_fat
 from keystone_agent.runtime.gate import (
     ENGINE_STEPS,
+    INTERNAL_ROLES,
     PLANNER_ACTIONS,
     Gate,
     Tier,
@@ -392,6 +393,7 @@ def _instant(value: object) -> datetime:
 
 
 # Failures a later wake retries on its own: an outage, or credentials that need renewing.
+INTAKE_JOB = "INTAKE"  # the ledger job that carries channel-request acknowledgements
 RETRYABLE_ERRORS = ("tool_unavailable", "connector_auth")
 
 
@@ -482,10 +484,24 @@ class Engine:
         return self._pb_cache[1]
 
     def start_job(self, goal: str) -> str:
-        job_ids = {e.job_id for e in self.ledger.events()}
+        job_ids = {e.job_id for e in self.ledger.events()} - {INTAKE_JOB}
         job_id = f"J-{len(job_ids) + 1:04d}"
         self.ledger.append(job_id, EventKind.job_created, {"goal": goal}, self.clock.now())
         return job_id
+
+    def submit_intake(self, action: Action) -> str:
+        """Run one intake action (the acknowledgement of a channel job request) through the
+        normal gate and outbox on the ``INTAKE`` ledger job; returns its intent status. The
+        step id makes it exactly-once across restarts."""
+        if not self.ledger.events(INTAKE_JOB):
+            self.ledger.append(
+                INTAKE_JOB, EventKind.job_created, {"goal": "acknowledge channel job requests"},
+                self.clock.now(),
+            )
+        ctx = _Wake(job_id=INTAKE_JOB, now=self.clock.now(), seen_messages=set(), raised=set())
+        self._submit(ctx, action)
+        record = self.state(INTAKE_JOB).intents.get(self._key(INTAKE_JOB, action))
+        return record.status if record is not None else "blocked"
 
     def state(self, job_id: str) -> JobState:
         """``fold`` of the job's events, memoized on the job's last seq (review B8): the log is
@@ -2969,6 +2985,12 @@ class Engine:
         )
         return True
 
+    def _internal_connector_message(self, msg: Message) -> bool:
+        party = self.world.store.get("party", msg.from_party)
+        if party is None or party.get("role") not in INTERNAL_ROLES:
+            return False
+        return msg.id in self.world.connector_message_ids()
+
     def _observe_inbound(self, ctx: _Wake) -> list[ReplyFacts]:
         known = sorted(s["id"] for s in self.world.records_query("submittal"))
         new_facts: list[ReplyFacts] = []
@@ -2977,6 +2999,27 @@ class Engine:
         proc_job = self._is_procure_job(ctx.job_id)
         for msg in self.world.mail_search(inbound_only=True):
             if msg.to_party != AGENT_ID or msg.id in ctx.seen_messages:
+                continue
+            if self._internal_connector_message(msg):
+                # Task 17: a real PM/internal message is shown and quotable, never read for
+                # vendor facts and never acted on (decisions and approvals stay on MCP)
+                self._append(
+                    ctx,
+                    EventKind.observation,
+                    {
+                        "message_id": msg.id,
+                        "from_party": msg.from_party,
+                        "sent_at": msg.sent_at.isoformat(),
+                        "facts": None,
+                        "internal_message": True,
+                        "signals": {
+                            "instruction": [], "bank_change": [], "auto_reply": [],
+                            "price_change": [],
+                        },
+                        "llm": [],
+                    },
+                )
+                ctx.seen_messages.add(msg.id)
                 continue
             bank_change = bank_change_signals(msg.body)
             auto_reply = [] if bank_change else auto_reply_signals(msg.subject, msg.body)

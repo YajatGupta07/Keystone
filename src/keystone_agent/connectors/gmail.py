@@ -231,6 +231,7 @@ class GmailAdapter:
             items.append(InboundItem(
                 channel="gmail", external_id=mid, kind="message", sender=sender,
                 thread_ref=m.get("threadId"), subject=hdr.get("subject", ""), body=body,
+                message_id=(hdr.get("message-id") or "").strip() or None,
             ))
         return items, {"after": max(after, newest - OVERLAP), "skipped_unauthenticated": unauth,
                        "skipped_malformed": malformed}
