@@ -47,7 +47,15 @@ import typer
 from mcp.server import MCPServer
 
 from keystone_agent import setup as ks_setup
-from keystone_agent.config import PROFILE_ENV, PROFILES, Config, active_profile, load_config
+from keystone_agent.config import (
+    PROFILE_ENV,
+    PROFILES,
+    Config,
+    LLMConfig,
+    ProviderConfig,
+    active_profile,
+    load_config,
+)
 from keystone_agent.connectors import auth, build_adapters
 from keystone_agent.connectors.config import load_config as load_connector_config
 from keystone_agent.export import export_run
@@ -160,6 +168,22 @@ def _load(config: Path | None, profile: str | None, mode: str = "live") -> Confi
     return cfg
 
 
+FAKE_BANNER = "TEST-ONLY scripted policy — not a real model"
+FakeOpt = Annotated[
+    bool, typer.Option("--fake", help="TEST-ONLY scripted policy instead of a model (no network, no key).")
+]
+
+
+def _fake_config(config: Path | None, mode: str) -> Config:
+    """The config with both model roles replaced by the TEST-ONLY scripted policy (live mode, no
+    cassette, no key). Never a real model choice: callers print ``FAKE_BANNER``."""
+    if mode != "live":
+        raise typer.BadParameter("--fake has no recording: use it with --mode live", param_hint="--fake")
+    cfg = _load(config, None, "replay")  # replay: no key check, nothing is called
+    fake = ProviderConfig(kind="fake", base_url="fake://test-only", model="test-only-scripted-policy")
+    return cfg.model_copy(update={"llm": LLMConfig(planner=fake, extractor=fake), "profile": None})
+
+
 def _unreachable_local(cfg: Config, error: Exception) -> list[str]:
     """The local (Ollama-style) endpoints a connection failure points at, for a hint."""
     if "ConnectError" not in str(error):
@@ -225,14 +249,18 @@ def run(
     profile: ProfileOpt = None,
     specialists: SpecialistsOpt = "inproc",
     force: ForceOpt = False,
+    fake: FakeOpt = False,
 ) -> None:
-    """Run a scenario to its end on the virtual clock and grade it."""
+    """Run a scenario to its end on the virtual clock and grade it. --fake runs any scenario
+    offline with the TEST-ONLY scripted policy (it cannot play every scenario)."""
     try:
         CrashHook(crash_at)  # validate the spec before any work
         scenario = find_scenario(REPO_ROOT, scenario_id)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
-    cfg = _load(config, profile, mode)
+    cfg = _fake_config(config, mode) if fake else _load(config, profile, mode)
+    if fake:
+        typer.echo(FAKE_BANNER)
     run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / scenario.id
     _archive_previous_run(run_dir, force)
     planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
@@ -268,7 +296,7 @@ def run(
     finally:
         if sp is not None:
             sp.close()
-    for line in _summary(scenario.id, mode, result):
+    for line in _summary(scenario.id, "fake, test-only" if fake else mode, result):
         typer.echo(line)
     ok = not result.checkpoints.failed and result.invariants.ok
     raise typer.Exit(0 if ok else 1)
@@ -626,10 +654,17 @@ def serve(
         str | None, typer.Option(envvar="KEYSTONE_APPROVER", help="Who is recorded as approving.")
     ] = None,
     insecure_local: InsecureOpt = False,
+    fake: FakeOpt = False,
 ) -> None:
     """Serve the "keystone" MCP server (stdio by default). See the module docs for Claude Desktop.
-    --http needs KEYSTONE_HTTP_TOKEN (bearer token) unless --insecure-local."""
-    host = _host(config, mode, profile, approver)
+    --http needs KEYSTONE_HTTP_TOKEN (bearer token) unless --insecure-local. --fake needs no key:
+    every scenario runs on the TEST-ONLY scripted policy."""
+    if fake:
+        typer.echo(FAKE_BANNER, err=True)  # stderr: stdout carries the stdio protocol
+        host = Host(_fake_config(config, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT,
+                    approver=approver)
+    else:
+        host = _host(config, mode, profile, approver)
     server = build_servers(host)["keystone"]
     try:
         if http:

@@ -591,3 +591,32 @@ def test_version_flag_reports_the_installed_version():
 
     r = runner.invoke(app, ["--version"])
     assert r.exit_code == 0 and r.output.strip() == f"keystone {version('keystone-agent')}"
+
+
+def test_run_fake_plays_a_scenario_offline_with_a_banner(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "environ", {"KEYSTONE_PROFILE": "groq"})  # a profile that needs a key
+    r = runner.invoke(app, ["run", "B-approver-on-leave", "--fake", "--workdir", str(tmp_path / "w")])
+    assert r.exit_code == 0, r.output
+    assert r.output.splitlines()[0] == "TEST-ONLY scripted policy \u2014 not a real model"
+    assert "(fake, test-only)" in r.output and "4/4 passed" in r.output
+
+
+def test_run_fake_refuses_a_recording_mode(tmp_path):
+    r = runner.invoke(app, ["run", "A3", "--fake", "--mode", "replay", "--workdir", str(tmp_path / "w")])
+    assert r.exit_code != 0 and "--fake" in r.output
+
+
+def test_serve_fake_builds_a_host_on_the_scripted_policy(tmp_path, monkeypatch):
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def fake_build(host, allow_writes=False):
+        seen["kind"] = host.config.llm.planner.kind
+        raise Stop
+
+    monkeypatch.setattr(cli, "build_servers", fake_build)
+    r = runner.invoke(app, ["serve", "--fake"])
+    assert isinstance(r.exception, Stop) and seen["kind"] == "fake"
+    assert "TEST-ONLY scripted policy" in r.output  # stderr is mixed into output by CliRunner
