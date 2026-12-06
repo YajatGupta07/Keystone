@@ -200,6 +200,7 @@ class Simulation:
         self._job_id = ""
         self.last_stop: str | None = None  # ``stopped`` of the latest step_until
         self._approvals_scheduled: set[str] = set()
+        self._overdue_scheduled: set[str] = set()
         self._wake_times: set[datetime] = set()
         self._done_uids: set[str] = set()  # timers whose effect is already in the world (resume)
         self._unhandled: list[Timer] = []  # popped, handler not finished (see ``_save_state``)
@@ -343,6 +344,7 @@ class Simulation:
                 i.approval_id for i in self._engine.state(job_id).intents.values()
                 if i.approval_id and i.approval_id not in awaiting
             } | {p["approval_id"] for _, p in pending if p["kind"] == "approve"}
+            self._overdue_scheduled = {p["approval_id"] for _, p in pending if p["kind"] == "overdue"}
             self.restart()  # logs ``restart``, wakes the job: the outbox reconciles first
         if self._poller is not None:
             self._process_requests()  # a request left ``starting``, acks still owed
@@ -535,6 +537,10 @@ class Simulation:
                     continue  # a mapped party is a real person: only a human may approve
                 self._approvals_scheduled.add(aid)
                 self._clock.schedule(now + delay, {"kind": "approve", "approval_id": aid})
+        for aid, due in self._engine.approval_deadlines(self._job_id):  # an approver may be away
+            if aid not in self._overdue_scheduled:
+                self._overdue_scheduled.add(aid)
+                self._clock.schedule(max(due, now), {"kind": "overdue", "approval_id": aid})
         at = self._engine.next_wake_at(self._job_id)
         self._wake_times = {t for t in self._wake_times if t >= now}  # past ones fired
         if at is not None:
@@ -945,6 +951,9 @@ class Simulation:
                 return None  # a mapped party is a real person: only a human may approve
             self._call(lambda e: e.approve(p["approval_id"], by="auto"))
             return "approval"
+        if kind == "overdue":  # wake only if the approval is still unanswered and not yet escalated
+            due = [a for a, _ in self._engine.approval_deadlines(self._job_id)]
+            return "approval_overdue" if p["approval_id"] in due else None
         if kind == "approval":  # a human approved or rejected since the last step
             return "approval"
         if kind == "wake":

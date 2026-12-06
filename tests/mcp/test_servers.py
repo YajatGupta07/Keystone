@@ -853,6 +853,7 @@ REASONS = {
     "late_stalled": None,  # a question: nothing left Keystone may do
     "reviewer_silent": None,  # planner escalations are questions, not refusals
     "late_delivery": None,  # a question: the confirmed ship date misses the need-by
+    "approval_overdue": None,  # a question: a Tier-2 approval waited past the policy window
 }
 
 

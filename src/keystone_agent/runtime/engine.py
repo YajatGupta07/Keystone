@@ -724,9 +724,6 @@ class Engine:
             if stale_before is None or w.until > stale_before
         ]
         candidates += self._reconfirm_wakes(job_id, wakes[-1] if wakes else None)  # R48
-        candidates += [  # an unanswered approval turns overdue: wake to escalate it
-            due for _, due in self._approval_deadlines(events, state) if not wakes or due > wakes[-1]
-        ]
         candidates += [d for d in self._quote_deadlines(job_id) if not wakes or d > wakes[-1]]  # R75b
         scope = self._item_scope(job_id)  # R68/R69: an item job's holders are its open items
         holders = (  # R60: one scan of the store for both checks
@@ -5437,6 +5434,21 @@ class Engine:
         ctx.raised.add((esc.about, esc.reason))
         ctx.escalations += 1
 
+    def approval_deadlines(self, job_id: str) -> list[tuple[str, datetime]]:
+        """(approval_id, when it turns overdue) of each approval awaiting a decision and not yet
+        escalated. The driver (the simulation) wakes the job then, only if it is still pending."""
+        events = self.ledger.events(job_id)
+        done = self._overdue_done(events)
+        return [(a, d) for a, d in self._approval_deadlines(events, self.state(job_id)) if a not in done]
+
+    @staticmethod
+    def _overdue_done(events: list) -> set[str]:
+        """Approvals an earlier wake already escalated as overdue."""
+        return {
+            a for e in events if e.kind is EventKind.engine_note
+            for a in (e.payload.get("approval_overdue") or {}).get("approvals", [])
+        }
+
     def _approval_deadlines(self, events: list, state: JobState) -> list[tuple[str, datetime]]:
         """(approval_id, when it turns overdue) for each approval still awaiting a decision: the
         request time plus ``approval_window_days`` business days."""
@@ -5469,10 +5481,7 @@ class Engine:
         stay valid, the first decision wins, and each action digest is unchanged."""
         events = self._events(ctx)
         state = self.state(ctx.job_id)
-        done = {  # approvals an earlier wake already escalated
-            a for e in events if e.kind is EventKind.engine_note
-            for a in (e.payload.get("approval_overdue") or {}).get("approvals", [])
-        }
+        done = self._overdue_done(events)
         late = [aid for aid, due in self._approval_deadlines(events, state)
                 if due <= ctx.now and aid not in done]
         if not late:

@@ -286,6 +286,7 @@ EXCLUDED_REASONS: dict[str, str] = {
     "too_few_quotes": "fewer than 2 verified quotes after the requests; no order drafted",
     "no_time_for_quotes": "a quote request cannot be answered before the need-by date; none was sent",
     "late_quote": "a vendor quoted after its request was given up on; not stored or compared",
+    "approval_overdue": "a Tier-2 approval waited past the policy window; escalated once, routed to the delegate on file if any, never auto-approved",
     "quote_overdue": "a requested quote had not come by quotes_due; compared without it",
     "quote_unreadable": "a vendor's reply to a quote request could not be read as a quote; its text is shown",
     # R77: specialists behind MCP, and the vendor/carrier date cross-check

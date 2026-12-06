@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_serializer, model_validator
 
 
 class Party(BaseModel):
@@ -31,6 +31,14 @@ class Party(BaseModel):
     # Backup approver: the id of the party who may decide this party's pending approvals when
     # they are overdue (e.g. on leave). Never approves by itself.
     delegate: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_delegate(self, handler):
+        # absent unless set, so records and recorded prompts of worlds with no delegate are unchanged
+        data = handler(self)
+        if data.get("delegate") is None:
+            data.pop("delegate", None)
+        return data
 
 
 class Equipment(BaseModel):
