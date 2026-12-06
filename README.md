@@ -372,7 +372,7 @@ teammates reach real Gmail, Google Calendar and Slack (and their replies come ba
 3. Credentials, Create OAuth client ID, type **Desktop app**; download the client JSON (keep it
    outside the repo).
 4. `uv run keystone connect google --client-secrets /path/to/client_secret.json` opens the
-   browser consent flow and stores the token in `~/.config/keystone/google_token.json` (mode 0600).
+   browser consent flow and stores the token in `~/.config/keystone/google_token.json` (mode 0600 on macOS/Linux, a user-only ACL via `icacls` on Windows).
 
 Refresh tokens of an OAuth app in **Testing** expire after **7 days**: re-run
 `keystone connect google` before a rehearsal (`keystone connectors status` shows `expired`).
@@ -381,7 +381,7 @@ Refresh tokens of an OAuth app in **Testing** expire after **7 days**: re-run
 1. Create a Slack app for your workspace (internal, not distributed). Bot token scopes:
    `chat:write channels:history groups:history users:read`. Install it to the workspace.
 2. Invite the bot to the team channel and the jobs channel (`/invite @your-bot`).
-3. `uv run keystone connect slack` (token typed hidden, stored 0600) or set `SLACK_BOT_TOKEN`
+3. `uv run keystone connect slack` (token typed hidden, stored owner-only) or set `SLACK_BOT_TOKEN`
    (the env var wins over the stored file).
 
 **Mapping file** `~/.config/keystone/connectors.toml` (outside the repo; copy

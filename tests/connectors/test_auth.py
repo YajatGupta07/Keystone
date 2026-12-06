@@ -2,6 +2,7 @@ import datetime as dt
 import json
 import stat
 import sys
+import types
 
 import pytest
 from google.auth.exceptions import RefreshError
@@ -269,3 +270,41 @@ def test_unreadable_slack_token_is_its_own_state_in_every_status(home):
     assert host.connectors_status()["channels"]["slack"] == "unreadable"
     (home / "slack_token").unlink()
     assert auth.slack_state() == "missing"
+
+
+class _Done:
+    def __init__(self, rc):
+        self.returncode = rc
+
+
+def test_windows_acl_runs_icacls_without_a_shell(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(auth, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("USERNAME", "ana")
+    monkeypatch.setattr(auth.subprocess, "run",
+                        lambda cmd, **kw: calls.append((cmd, kw)) or _Done(0))
+    assert auth._write_secret(tmp_path / "t.json", "secret") is True
+    cmd, kw = calls[-1]
+    assert cmd[0] == "icacls" and cmd[2:] == ["/inheritance:r", "/grant:r", "ana:F"]
+    assert not kw.get("shell") and (tmp_path / "t.json").read_text() == "secret"
+
+
+@pytest.mark.parametrize("failure", ["rc", "missing"])
+def test_windows_acl_failure_is_reported_not_hidden(tmp_path, monkeypatch, failure):
+    def run(cmd, **kw):
+        if failure == "missing":
+            raise FileNotFoundError("icacls")
+        return _Done(5)
+
+    monkeypatch.setattr(auth, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("USERNAME", "ana")
+    monkeypatch.setattr(auth.subprocess, "run", run)
+    assert auth._write_secret(tmp_path / "t.json", "secret") is False
+    assert "WARNING" in auth.protection_note(False)
+
+
+def test_protection_note_per_platform(monkeypatch):
+    monkeypatch.setattr(auth, "sys", types.SimpleNamespace(platform="linux"))
+    assert auth.protection_note(True) == "mode 0600"
+    monkeypatch.setattr(auth, "sys", types.SimpleNamespace(platform="win32"))
+    assert auth.protection_note(True) == "user-only ACL"

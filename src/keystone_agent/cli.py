@@ -778,19 +778,19 @@ app.add_typer(connectors_app, name="connectors")
 def connect_google(
     client_secrets: Annotated[Path, typer.Option(help="OAuth client JSON from Google Cloud.")],
 ) -> None:
-    """Run the browser OAuth flow and store the token (mode 0600)."""
-    auth.google_login(client_secrets)
-    typer.echo("google: connected")
+    """Run the browser OAuth flow and store the token (owner-only: mode 0600 / user-only ACL)."""
+    protected = auth.google_login(client_secrets)
+    typer.echo(f"google: connected ({auth.protection_note(protected)})")
 
 
 @connect_app.command("slack")
 def connect_slack() -> None:
-    """Read the Slack bot token from a hidden prompt and store it (mode 0600)."""
+    """Read the Slack bot token from a hidden prompt and store it (owner-only)."""
     token = getpass.getpass("Slack bot token: ").strip()
     if not token:
         raise typer.BadParameter("empty token")
-    auth.slack_save(token)
-    typer.echo("slack: token stored")
+    protected = auth.slack_save(token)
+    typer.echo(f"slack: token stored ({auth.protection_note(protected)})")
     if os.environ.get("SLACK_BOT_TOKEN"):
         typer.echo("warning: env SLACK_BOT_TOKEN overrides the stored file")
 

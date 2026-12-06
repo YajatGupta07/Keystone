@@ -79,8 +79,11 @@ def load_env(env: MutableMapping[str, str] | None = None) -> None:
 
 def _save(values: dict[str, str]) -> None:
     text = "".join(f"{k}={v}\n" for k, v in values.items())
-    auth._write_secret(keys_file(), text)
-    os.chmod(keys_file().parent, 0o700)
+    if not auth._write_secret(keys_file(), text):
+        typer.echo(f"warning: could not restrict access to {keys_file()}; "
+                   "protect it yourself (it holds your API keys)")
+    if sys.platform != "win32":
+        os.chmod(keys_file().parent, 0o700)
 
 
 def _tty() -> bool:

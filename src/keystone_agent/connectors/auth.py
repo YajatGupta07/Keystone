@@ -1,8 +1,11 @@
-"""Google OAuth and Slack token handling. Secrets live outside the repo, mode 0600."""
+"""Google OAuth and Slack token handling. Secrets live outside the repo: mode 0600 on POSIX,
+a user-only ACL on Windows."""
 from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -23,17 +26,41 @@ GOOGLE_TOKEN = "google_token.json"
 SLACK_TOKEN = "slack_token"
 
 
-def _write_secret(path: Path, text: str) -> None:
-    """Atomic 0600 write: temp file in the same dir, chmod, rename."""
+def _user_only_acl(path: Path, directory: bool = False) -> bool:
+    """Windows: drop inherited rights and grant only the current user (``icacls``, no shell).
+    True on success; False when icacls is missing or fails (callers say so honestly)."""
+    user = os.environ.get("USERNAME", "")
+    if not user:
+        return False
+    grant = f"{user}:(OI)(CI)F" if directory else f"{user}:F"
+    try:
+        done = subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", grant],
+                              capture_output=True, check=False, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def _write_secret(path: Path, text: str) -> bool:
+    """Atomic write, owner-only: temp file in the same dir, restrict, rename. Returns whether
+    the owner-only protection was applied (always True on POSIX; on Windows only when
+    ``icacls`` succeeded)."""
+    win = sys.platform == "win32"
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    protected = True
     if path.parent == DEFAULT_DIR:
-        os.chmod(DEFAULT_DIR, 0o700)  # tighten a dir created loose by hand
+        if win:
+            protected = _user_only_acl(DEFAULT_DIR, directory=True)
+        else:
+            os.chmod(DEFAULT_DIR, 0o700)  # tighten a dir created loose by hand
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            if hasattr(os, "fchmod"):
+            if win:  # the file is empty here, so it is restricted before any secret lands in it
+                protected = _user_only_acl(Path(tmp)) and protected
+            elif hasattr(os, "fchmod"):
                 os.fchmod(f.fileno(), 0o600)
-            else:  # Windows: no fchmod; mkstemp's file is empty so chmod before writing is safe
+            else:  # no fchmod: the temp file is still empty, so chmod by name is safe
                 os.chmod(tmp, 0o600)
             f.write(text)
             f.flush()
@@ -42,12 +69,22 @@ def _write_secret(path: Path, text: str) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+    return protected
 
 
-def google_login(client_secrets: Path, token_path: Path | None = None) -> None:
+def protection_note(protected: bool) -> str:
+    """What to tell the user about a stored secret, honest per platform."""
+    if sys.platform != "win32":
+        return "mode 0600"
+    return ("user-only ACL" if protected else
+            "WARNING: could not restrict access (icacls failed); protect the file yourself")
+
+
+def google_login(client_secrets: Path, token_path: Path | None = None) -> bool:
+    """Run the OAuth flow and store the token; True when it is owner-only protected."""
     token_path = token_path or DEFAULT_DIR / GOOGLE_TOKEN
     flow = InstalledAppFlow.from_client_secrets_file(str(client_secrets), GOOGLE_SCOPES)
-    _write_secret(token_path, flow.run_local_server(port=0).to_json())
+    return _write_secret(token_path, flow.run_local_server(port=0).to_json())
 
 
 def _load_google(token_path: Path, channel: str = "gmail") -> Credentials:
@@ -99,8 +136,8 @@ def slack_state() -> str:
         return "unreadable"
 
 
-def slack_save(token: str, path: Path | None = None) -> None:
-    _write_secret(path or DEFAULT_DIR / SLACK_TOKEN, token.strip())
+def slack_save(token: str, path: Path | None = None) -> bool:
+    return _write_secret(path or DEFAULT_DIR / SLACK_TOKEN, token.strip())
 
 
 def slack_token(path: Path | None = None) -> str | None:
