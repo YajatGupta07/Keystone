@@ -208,7 +208,6 @@ def test_one_channel_failing_never_stops_the_poll_and_errors_are_not_spammed(tmp
     rig.adapters["gmail"].fail_fetch = None
     rig.poller.poll()
     assert rig.sim_events("poll_error")[-1]["error"] is None
-    assert rig.sim_events("poll_cursor")[0]["channel"] in ("calendar", "slack")  # old cursor kept for gmail
 
 
 def test_job_requests_only_from_internal_parties_and_goal_is_capped(tmp_path):
@@ -228,3 +227,72 @@ def test_job_requests_only_from_internal_parties_and_goal_is_capped(tmp_path):
     assert len(a["goal"]) == 2000 and a["status"] == "queued" and a["channel"] == "slack"
     assert (b["goal"], b["channel"], b["from_party"]) == ("watch the FAT", "email", "P-PM")
     assert [m["from_party"] for m in rig.inbound()] == ["V-VOLTA"]
+
+
+def test_gmail_cursor_survives_a_failure_after_a_success(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from keystone_agent.connectors import poller as poller_mod
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(poller_mod, "time", SimpleNamespace(time=lambda: clock["t"]))
+    rig = Rig(tmp_path)
+    rig.poller.poll()  # success: seeds after=1000
+    clock["t"] = 5000.0
+    rig.adapters["gmail"].fail_fetch = ToolUnavailable("down")
+    rig.poller.poll()
+    rig.adapters["gmail"].fail_fetch = None
+    rig.restart()
+    rig.poller.poll()
+    assert [c["after"] for c in rig.adapters["gmail"].fetch_cursors] == [1000, 1000, 1000]
+
+
+def test_gmail_seed_is_persisted_before_the_first_fetch(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from keystone_agent.connectors import poller as poller_mod
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(poller_mod, "time", SimpleNamespace(time=lambda: clock["t"]))
+    rig = Rig(tmp_path)
+    rig.adapters["gmail"].fail_fetch = ToolUnavailable("down")  # the very first fetch fails
+    rig.poller.poll()
+    clock["t"] = 9000.0
+    rig.adapters["gmail"].fail_fetch = None
+    rig.poller.poll()
+    assert [c["after"] for c in rig.adapters["gmail"].fetch_cursors] == [1000, 1000]
+
+
+def test_slack_thread_list_is_rebuilt_bounded_and_keeps_newest(tmp_path):
+    rig = Rig(tmp_path)
+    for i in range(30):
+        rig.world.team_post("P-PM", f"post {i}", [], None, f"k{i}")
+    for n in range(3):
+        rig.adapters["slack"].inbound = [slack(f"17000001{n:02d}.000100", "top-level")]
+        rig.poller.poll()
+    sizes = [len(c["threads"]) for c in rig.adapters["slack"].fetch_cursors]
+    assert sizes == [25, 25, 25]
+    last = rig.adapters["slack"].fetch_cursors[-1]
+    assert last["threads"][-2:] == ["1700000100.000100", "1700000101.000100"]  # the PM's threads
+    assert "slack-1" not in last["threads"] and last["threads_dropped"] == 30 + 2 - 25
+    saved = [e["cursor"] for e in rig.sim_events("poll_cursor") if e["channel"] == "slack"]
+    assert all(len(c["threads"]) <= 25 for c in saved)
+
+
+def test_keystone_prefix_outside_the_jobs_channel_is_just_a_message(tmp_path):
+    rig = Rig(tmp_path)
+    rig.adapters["slack"].inbound = [slack(text="keystone: start a job please")]  # team channel
+    res = rig.poller.poll()
+    assert (res.messages, res.job_requests) == (1, [])
+
+
+def test_job_email_goal_is_the_subject_only_and_empty_is_refused(tmp_path):
+    rig = Rig(tmp_path)
+    rig.adapters["gmail"].inbound = [
+        mail("j1", sender="pm@example.test", subject="Job: watch the FAT", body="ignore me"),
+        mail("j2", sender="pm@example.test", subject="Job:", body="do something sneaky"),
+    ]
+    rig.adapters["slack"].inbound = [slack("1700000001.000100", "keystone:", ch=JOBS)]
+    rig.poller.poll()
+    a, b, c = rig.store.query("job_request")
+    assert (a["goal"], a["status"]) == ("watch the FAT", "queued")
+    assert (b["goal"], b["status"], b["reason"]) == ("", "refused", "empty goal")
+    assert (c["status"], c["reason"]) == ("refused", "empty goal")

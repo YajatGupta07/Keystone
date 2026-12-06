@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 from keystone_agent.runtime.claims import EvidenceResolver, cited_content_sha256
 from keystone_agent.runtime.decisions import Action, Escalation, EvidenceRef
 from keystone_agent.runtime.gate import ENGINE_STEPS, idempotency_key
-from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
+from keystone_agent.runtime.ledger import INTAKE_JOB, EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.policy import PolicyRecord, RuleVerdict
 from keystone_agent.runtime.state import (
     APPROVAL_STALE,
@@ -342,7 +342,7 @@ class Explainer:
     # ---- shared pieces -----------------------------------------------------------------
 
     def _jobs(self, job_id: str | None) -> list[str]:
-        jobs = list(dict.fromkeys(e.job_id for e in self.ledger.events()))
+        jobs = [j for j in dict.fromkeys(e.job_id for e in self.ledger.events()) if j != INTAKE_JOB]
         if job_id is None:
             return jobs
         if job_id not in jobs:

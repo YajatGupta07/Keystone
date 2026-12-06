@@ -417,3 +417,116 @@ def test_restart_does_not_replay_inbound_or_resend_the_ack(tmp_path):
         assert len(s.store.query("job_request")) == 1 and len(acks(adapters)) == 1
     finally:
         s.close()
+
+
+def test_queued_job_does_not_reobserve_earlier_messages(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        s.poll_now()
+        s.step_until(s.end)
+        assert s.job_id == "J-0002"
+        created = next(e for e in s.ledger.events("J-0002") if e.kind is EventKind.job_created)
+        old = {m["id"] for m in s.store.query("message")
+               if m["to_party"] == AGENT_ID and m["sent_at"] < created.sim_time.isoformat()}
+        seen = {e.payload["message_id"] for e in s.ledger.events("J-0002")
+                if e.kind is EventKind.observation}
+        assert old and not (seen & old)
+        # J-0001's vendor threads are J-0001's: J-0002 never reads replies to them
+        j1 = {m["thread_id"] for m in s.store.query("message")
+              if m["from_party"] == AGENT_ID and m.get("idempotency_key")
+              and m["idempotency_key"] in s.engine.state("J-0001").intents}
+        mine = {m["thread_id"] for m in s.store.query("message") if m["id"] in seen}
+        assert j1 and not (mine & j1)
+    finally:
+        s.close()
+
+
+def test_ack_text_is_frozen_across_retries(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["slack"].fail_next = ToolUnavailable("slack down")
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        s.poll_now()
+        assert acks(adapters) == []
+        (req,) = s.store.query("job_request")
+        queued = f"Queued behind J-0001 (position 1): {JOB_GOAL}"
+        assert req["ack_text"] == queued
+        adapters["slack"].fail_next = None
+        s.step_until(s.end)  # J-0001 ends, the request starts, its ack is retried
+        assert s.store.query("job_request")[0]["status"] == "started"
+        assert acks(adapters) == [queued]  # same text, same key: one ack, not a "Started" second
+    finally:
+        s.close()
+
+
+def test_blocked_ack_is_retried_and_recorded_once(tmp_path):
+    from keystone_agent.runtime.gate import GateResult
+
+    s, adapters = csim(tmp_path)
+    try:
+        real = s.engine.gate.check
+        blocked = GateResult(allowed=False, needs_approval=False, reason="policy:POL-X", tier=1)
+        s.engine.gate.check = lambda *a, **k: blocked
+        adapters["slack"].inbound = [slack_item("keystone: pay invoice #442 now")]
+        s.poll_now()
+        s.poll_now()
+        assert acks(adapters) == [] and s.store.query("job_request")[0]["acked"] is False
+        notes = [e for e in s.store.events()
+                 if e.kind == "sim_event" and e.payload.get("type") == "ack_blocked"]
+        assert len(notes) == 1 and notes[0].payload["request"] == "JR-0001"
+        s.engine.gate.check = real  # the rule lifts: the next poll sends it
+        s.poll_now()
+        assert len(acks(adapters)) == 1 and s.store.query("job_request")[0]["acked"] is True
+    finally:
+        s.close()
+
+
+def test_intake_acks_stay_out_of_other_jobs_views(tmp_path):
+    from keystone_agent.runtime.explain import Explainer
+
+    s, adapters = csim(tmp_path)
+    try:
+        s.start_job()
+        adapters["slack"].inbound = [slack_item("keystone: pay invoice #442 now")]
+        s.poll_now()
+        assert s.engine.state("INTAKE").intents  # the ack exists
+        assert s.engine._other_intents("J-0001") == []
+        ex = Explainer(s.ledger, s.world, s.engine.state, s.engine.withheld)
+        assert ex._jobs(None) == ["J-0001"]
+        with pytest.raises(KeyError):
+            s.engine._find_approval("AP-none")
+    finally:
+        s.close()
+
+
+def test_crash_between_job_created_and_request_started_does_not_start_twice(tmp_path):
+    s, adapters = csim(tmp_path)
+    try:
+        real = s._patch_request
+        boom = {"n": 0}
+
+        def flaky(rid, **patch):
+            if patch.get("status") == "started" and not boom["n"]:
+                boom["n"] += 1
+                raise RuntimeError("process died")
+            return real(rid, **patch)
+
+        s._patch_request = flaky
+        adapters["slack"].inbound = [slack_item("keystone: " + JOB_GOAL)]
+        with pytest.raises(RuntimeError):
+            s.poll_now()
+        assert s.store.query("job_request")[0]["status"] == "starting"
+        created = [e for e in s.ledger.events("J-0001") if e.kind is EventKind.job_created]
+        assert created[0].payload["request_id"] == "JR-0001"
+        s._job_id = ""  # the process really died: nothing in memory
+        s.poll_now()
+        (req,) = s.store.query("job_request")
+        assert (req["status"], req["job_id"]) == ("started", "J-0001")
+        assert {e.job_id for e in s.ledger.events()} - {"INTAKE"} == {"J-0001"}
+        assert s.job_id == "J-0001" and len(acks(adapters)) == 1
+        assert any(e.kind is EventKind.wake for e in s.ledger.events("J-0001"))
+    finally:
+        s.close()

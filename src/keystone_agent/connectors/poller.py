@@ -24,8 +24,9 @@ from keystone_agent.world.service import AGENT_ID
 from keystone_agent.world.store import WorldStore
 
 GOAL_CAP = 2000
-# shortcut: only the newest 25 Slack threads are re-read for replies each poll; raise it (or
-# prune by age) if a real workspace keeps more threads alive at once.
+# shortcut: only the newest 25 Slack threads are re-read for replies each poll (the rest are
+# counted in cursor["threads_dropped"]); raise it (or prune by age) if a real workspace keeps
+# more threads alive at once.
 MAX_THREADS = 25
 _KIND = {"gmail": "email", "slack": "team"}  # the world Message.channel of each adapter
 _REQUEST_CHANNEL = {"gmail": "email", "slack": "slack"}
@@ -48,7 +49,7 @@ class _Seen:
     cursors: dict[str, dict] = field(default_factory=dict)
     errors: dict[str, str | None] = field(default_factory=dict)
     threads: dict[tuple[str, str], str] = field(default_factory=dict)  # (channel, ref) -> world thread
-    slack_posts: list[str] = field(default_factory=list)  # ts of our own Slack posts
+    slack_threads: list[str] = field(default_factory=list)  # thread ts, oldest first
 
 
 class Poller:
@@ -78,6 +79,9 @@ class Poller:
             inbound = e.cause == "connector"
             if inbound:
                 s.seen.add((x["channel"], x["id"]))
+                chan, _, ts = x["id"].partition(":")
+                if x["channel"] == "slack" and chan == self._config.slack_team_channel and x.get("thread") == ts:
+                    s.slack_threads.append(ts)  # a top-level team post: its replies matter
             if e.kind != "message_delivered":
                 continue
             world = p["message"]["thread_id"]
@@ -86,7 +90,7 @@ class Poller:
             elif not inbound:  # our own post: replies carry its id as threadId / thread_ts
                 s.threads[(x["channel"], x["id"])] = world
                 if x["channel"] == "slack":
-                    s.slack_posts.append(x["id"])
+                    s.slack_threads.append(x["id"])
         return s
 
     def _note(self, **payload: object) -> None:
@@ -105,6 +109,9 @@ class Poller:
             if adapter is None or ch not in self._config.enabled:
                 continue
             cursor = self._cursor_for(ch, st)
+            if ch == "gmail" and "gmail" not in st.cursors:
+                st.cursors["gmail"] = dict(cursor)  # the seed survives a failing first fetch
+                self._note(type="poll_cursor", channel="gmail", cursor=cursor)
             try:
                 items, new = adapter.fetch_new(cursor)
                 new = dict(new)
@@ -124,7 +131,9 @@ class Poller:
                 st.seen.add((item.channel, item.external_id))
                 self._note(type="external_seen", channel=item.channel, id=item.external_id)
             if ch == "slack" and isinstance(new.get("threads"), list):
+                dropped = max(0, len(new["threads"]) - MAX_THREADS + new.get("threads_dropped", 0))
                 new["threads"] = new["threads"][-MAX_THREADS:]
+                new["threads_dropped"] = dropped
             if new != st.cursors.get(ch):
                 st.cursors[ch] = new
                 self._note(type="poll_cursor", channel=ch, cursor=new)
@@ -137,8 +146,9 @@ class Poller:
         elif ch == "calendar":
             cursor["meetings"] = self._tracked_meetings(cursor)
         elif ch == "slack":
-            threads = [t for t in cursor.get("threads", []) if isinstance(t, str)]
-            cursor["threads"] = threads + [t for t in st.slack_posts if t not in threads]
+            # rebuilt from the log in time order, never merged with the carried list
+            cursor["threads"] = st.slack_threads[-MAX_THREADS:]
+            cursor["threads_dropped"] = max(0, len(st.slack_threads) - MAX_THREADS)
         return cursor
 
     def _tracked_meetings(self, cursor: dict) -> list[str]:
@@ -182,10 +192,10 @@ class Poller:
         slack_channel, _, ts = item.external_id.partition(":")
         if item.channel == "slack" and slack_channel == cfg.slack_jobs_channel:
             goal = self._goal(item)
-            if goal and internal:
+            if goal is not None and internal:
                 self._request(item, party, goal, result)
             return  # the jobs channel only carries requests
-        if internal and (goal := self._goal(item)):
+        if internal and item.channel == "gmail" and (goal := self._goal(item)) is not None:
             return self._request(item, party, goal, result)
         thread = st.threads.get((item.channel, item.thread_ref or "")) or f"T-{item.external_id}"
         if item.thread_ref:
@@ -208,25 +218,24 @@ class Poller:
 
     @staticmethod
     def _goal(item: InboundItem) -> str | None:
-        """The goal if the item is shaped like a job request: Slack ``keystone: <goal>``, or an
-        email whose subject starts ``Job:``."""
+        """The goal ('' if empty) when the item is shaped like a job request: Slack
+        ``keystone: <goal>``, or an email whose subject starts ``Job:`` (the subject only: the
+        body is never read as a goal). None when it is not a request."""
         if item.channel == "slack":
             text = item.body.strip()
-            head, goal = text[:9], text[9:]
-            goal = goal.strip() if head.lower() == "keystone:" else ""
-        else:
-            subject = item.subject.strip()
-            if subject[:4].lower() != "job:":
+            if text[:9].lower() != "keystone:":
                 return None
-            goal = subject[4:].strip() or item.body.strip()
-        return goal[:GOAL_CAP] or None
+            return text[9:].strip()[:GOAL_CAP]
+        subject = item.subject.strip()
+        return subject[4:].strip()[:GOAL_CAP] if subject[:4].lower() == "job:" else None
 
     def _request(self, item: InboundItem, party: str, goal: str, result: PollResult) -> None:
         now = self._clock.now()
         rid = f"JR-{len(self._store.query('job_request')) + 1:04d}"
         req = JobRequest(
             id=rid, goal=goal, from_party=party, channel=_REQUEST_CHANNEL[item.channel],  # type: ignore[arg-type]
-            status="queued", received_at=now,
+            status="queued" if goal else "refused", reason=None if goal else "empty goal",
+            received_at=now,
         )
         self._store.append(
             "entity_upsert",

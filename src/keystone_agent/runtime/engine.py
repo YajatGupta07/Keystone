@@ -171,7 +171,7 @@ from keystone_agent.runtime.jobspec import (
     step_item_ids,
     step_tier,
 )
-from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
+from keystone_agent.runtime.ledger import INTAKE_JOB, EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.orchestrator import REGISTRY, CascadeCtx, cascade
 from keystone_agent.runtime.outbox import Outbox, Outcome
 from keystone_agent.runtime.planner import (
@@ -393,7 +393,6 @@ def _instant(value: object) -> datetime:
 
 
 # Failures a later wake retries on its own: an outage, or credentials that need renewing.
-INTAKE_JOB = "INTAKE"  # the ledger job that carries channel-request acknowledgements
 RETRYABLE_ERRORS = ("tool_unavailable", "connector_auth")
 
 
@@ -437,6 +436,18 @@ class _Wake:
     # this job's events, read once and dropped whenever the wake appends (R60)
     events: list[LedgerEvent] | None = None
     cascade_calls: int = 0  # specialist calls the wake's cascades have used (R69: <= 12)
+
+
+@dataclass
+class _OtherJobs:
+    """What a later job must leave to the jobs before it (see ``Engine._other_jobs_view``)."""
+
+    messages: int | None  # world messages that existed when the job was created (None: first job)
+    threads: set[str]  # threads of other jobs' outbound mail
+
+    def skips(self, msg: Message) -> bool:
+        number = int(re.sub(r"\D", "", msg.id) or 0)  # ids are M-<n>, in delivery order
+        return (self.messages is not None and number <= self.messages) or msg.thread_id in self.threads
 
 
 class Engine:
@@ -483,10 +494,15 @@ class Engine:
             self._pb_cache = (key, load_playbooks(PLAYBOOK_DIR, self.learned_dir))
         return self._pb_cache[1]
 
-    def start_job(self, goal: str) -> str:
+    def start_job(self, goal: str, request_id: str | None = None) -> str:
         job_ids = {e.job_id for e in self.ledger.events()} - {INTAKE_JOB}
         job_id = f"J-{len(job_ids) + 1:04d}"
-        self.ledger.append(job_id, EventKind.job_created, {"goal": goal}, self.clock.now())
+        payload: dict = {"goal": goal}
+        if request_id is not None:
+            payload["request_id"] = request_id
+        if job_ids:  # a later job never re-reads mail that was already there (the first is unchanged)
+            payload["messages"] = len(self.world.store.query("message"))
+        self.ledger.append(job_id, EventKind.job_created, payload, self.clock.now())
         return job_id
 
     def submit_intake(self, action: Action) -> str:
@@ -2985,6 +3001,26 @@ class Engine:
         )
         return True
 
+    def _other_jobs_view(self, job_id: str) -> _OtherJobs | None:
+        """None while this is the only job (nothing changes for a single-job run). Otherwise
+        what this job must not read: mail delivered before it was created (an earlier job saw
+        it), and replies on another job's outbound threads."""
+        jobs = [j for j in dict.fromkeys(e.job_id for e in self.ledger.events()) if j != INTAKE_JOB]
+        if len(jobs) < 2:
+            return None
+        created = next(
+            (e.payload.get("messages") for e in self.ledger.events(job_id)
+             if e.kind is EventKind.job_created), None
+        )
+        owner = {
+            key: j for j in jobs if j != job_id for key in self.state(j).intents
+        }
+        mine = set(self.state(job_id).intents)
+        out = [m for m in self.world.store.query("message") if m["from_party"] == AGENT_ID]
+        threads = {m["thread_id"] for m in out if m.get("idempotency_key") in owner}
+        threads -= {m["thread_id"] for m in out if m.get("idempotency_key") in mine}
+        return _OtherJobs(created, threads)
+
     def _internal_connector_message(self, msg: Message) -> bool:
         party = self.world.store.get("party", msg.from_party)
         if party is None or party.get("role") not in INTERNAL_ROLES:
@@ -2997,8 +3033,11 @@ class Engine:
         item_job = self._job_spec(ctx.job_id)
         fat_job = self._is_fat_job(ctx.job_id)
         proc_job = self._is_procure_job(ctx.job_id)
+        others = self._other_jobs_view(ctx.job_id)
         for msg in self.world.mail_search(inbound_only=True):
             if msg.to_party != AGENT_ID or msg.id in ctx.seen_messages:
+                continue
+            if others is not None and others.skips(msg):
                 continue
             if self._internal_connector_message(msg):
                 # Task 17: a real PM/internal message is shown and quotable, never read for
@@ -4749,7 +4788,7 @@ class Engine:
         """Every other job's intents (R44 review): policy rules count open intents across
         jobs, so two jobs cannot each admit a chase that together break a rule. The ledger
         caches its events, so this is a fold per other job, with no extra reads."""
-        jobs = sorted({e.job_id for e in self.ledger.events()} - {job_id})
+        jobs = sorted({e.job_id for e in self.ledger.events()} - {job_id, INTAKE_JOB})
         return [r for j in jobs for r in self.state(j).intents.values()]
 
     def _retry_outage_failures(self, ctx: _Wake) -> None:
@@ -4893,7 +4932,7 @@ class Engine:
 
     def _find_approval(self, approval_id: str) -> tuple[str, IntentRecord]:
         job_ids = list(dict.fromkeys(e.job_id for e in self.ledger.events()))
-        for job_id in job_ids:
+        for job_id in [j for j in job_ids if j != INTAKE_JOB]:
             for record in self.state(job_id).intents.values():
                 if record.approval_id == approval_id:
                     return job_id, record

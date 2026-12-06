@@ -398,12 +398,14 @@ class Simulation:
 
     # ---- driving the job ----------------------------------------------------------
 
-    def start_job(self, goal: str | None = None) -> str:
+    def start_job(self, goal: str | None = None, request_id: str | None = None) -> str:
         """Create the job (``scenario.job`` by default) and run its first wake. One job at a
         time: a new one may start once the current one is done."""
         if self._job_running():
             raise ValueError(f"job {self._job_id} is already running in this simulation")
-        self._job_id = self._engine.start_job(goal if goal is not None else self.scenario.job)
+        self._job_id = self._engine.start_job(
+            goal if goal is not None else self.scenario.job, request_id
+        )
         self._call(lambda e: e.wake(self._job_id, "start"))
         return self._job_id
 
@@ -621,12 +623,26 @@ class Simulation:
 
     def _advance_queue(self) -> None:
         """Start the oldest queued request when no job is running."""
-        if self._requests("queued") and not self._job_running():
+        if (self._requests("queued") or self._requests("starting")) and not self._job_running():
             self._process_requests()
 
     def _process_requests(self) -> None:
         """Refuse out-of-scope requests, start the oldest queued one when idle, and send each
         request its one acknowledgement (``ack-<request id>``, exactly-once)."""
+        for r in self._requests("starting"):  # the process died between job_created and the patch
+            job = next(
+                (e.job_id for e in self._ledger.events()
+                 if e.kind is EventKind.job_created and e.payload.get("request_id") == r["id"]),
+                None,
+            )
+            if job is None:
+                self._patch_request(r["id"], status="queued")  # nothing was created: start fresh
+                continue
+            self._patch_request(r["id"], status="started", job_id=job)
+            if self._job_id != job:
+                self._job_id = job
+                if not any(e.kind is EventKind.wake for e in self._ledger.events(job)):
+                    self._call(lambda e, job=job: e.wake(job, "start"))
         for r in self._requests("queued"):
             verdict = classify_goal(r["goal"])
             if not verdict.in_scope:
@@ -635,9 +651,10 @@ class Simulation:
         for r in self._requests("queued"):
             if self._job_running():
                 break
+            self._patch_request(r["id"], status="starting")
             before = self._job_id
             try:
-                self.start_job(r["goal"])
+                self.start_job(r["goal"], r["id"])
             finally:  # the job exists even if its first wake hit an outage
                 if self._job_id != before:
                     self._patch_request(r["id"], status="started", job_id=self._job_id)
@@ -645,19 +662,30 @@ class Simulation:
         for r in self._requests():
             if r["acked"]:
                 continue
-            if r["status"] == "refused":
-                text = f"Refused: {r['reason']}"
-            elif r["status"] == "started":
-                text = f"Started {r['job_id']}: {r['goal']}"
-            else:
-                text = f"Queued behind {self._job_id} (position {queue.index(r['id']) + 1}): {r['goal']}"
+            text = r.get("ack_text")
+            if text is None:  # frozen now: a retry must send the same text (same exactly-once key)
+                if r["status"] == "refused":
+                    text = f"Refused: {r['reason']}"
+                elif r["status"] == "started":
+                    text = f"Started {r['job_id']}: {r['goal']}"
+                else:
+                    text = f"Queued behind {self._job_id} (position {queue.index(r['id']) + 1}): {r['goal']}"
+                self._patch_request(r["id"], ack_text=text)
             ack = Action(
                 type="post_team_update", step_id=f"ack-{r['id']}",
                 target={"party_id": r["from_party"]}, args={"text": text, "about": []},
                 evidence=[EvidenceRef(kind="record", id=r["id"])],
                 confidence=1.0, rationale="acknowledge the job request where it came from",
             )
-            if self._engine.submit_intake(ack) not in ("recorded", "failed"):
+            status = self._engine.submit_intake(ack)
+            if status == "blocked":  # a rule may lift: retried next poll, recorded once
+                if not r.get("ack_blocked"):
+                    self._patch_request(r["id"], ack_blocked=True)
+                    self._store.append(
+                        "sim_event", {"type": "ack_blocked", "request": r["id"]},
+                        self._clock.now(), cause="connector",
+                    )
+            elif status not in ("recorded", "failed"):
                 self._patch_request(r["id"], acked=True)  # a failed send is retried next poll
 
     def _waiting_on_human(self) -> bool:
