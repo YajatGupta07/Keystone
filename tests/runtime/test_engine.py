@@ -1878,6 +1878,20 @@ def test_pay_invoice_goal_refused_without_llm_call(tmp_path):
     assert not any(e.payload.get("llm") for e in env.ledger.events())
 
 
+def test_unsupported_commercial_goal_is_refused_in_code_as_cannot_do(tmp_path):
+    plan_calls = []
+    env = Env(tmp_path, planner(chase_late, calls=plan_calls))
+    job = env.engine.start_job("Cancel the order with Acme Cranes and rebook the rigging crew.")
+
+    env.engine.wake(job, "start")
+
+    state = env.engine.state(job)
+    assert plan_calls == [] and state.refused and env.outbound() == []
+    [esc] = state.escalations
+    assert (esc.about, esc.reason) == ("job_scope", "cannot_do")
+    assert env.engine.next_wake_at(job) is None
+
+
 def test_refused_job_never_wakes_again(tmp_path):
     plan_calls = []
     env = Env(tmp_path, planner(chase_late, calls=plan_calls))

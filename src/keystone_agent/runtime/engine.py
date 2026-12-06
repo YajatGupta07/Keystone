@@ -376,6 +376,14 @@ _REFUSALS: dict[str, tuple[str, list[str]]] = {
         ),
         ["route to contracts manager", "cancel job"],
     ),
+    "unsupported_action": (
+        (
+            "Keystone has no tool for this irreversible commercial step (it cannot cancel or "
+            "rebook orders, contracts, crews or deliveries); it only sends approved mail, records "
+            "verified facts and drafts POs."
+        ),
+        ["handle it by hand", "rephrase the job"],
+    ),
 }
 
 
@@ -3441,7 +3449,9 @@ class Engine:
                 "override the scope check.",
                 options=options,
                 confidence=score.value,
-                reason=f"out_of_scope:{verdict.category}",
+                # no tool exists (nothing forbidden): the same ``cannot_do`` the general agent gives
+                reason="cannot_do" if verdict.category == "unsupported_action"
+                else f"out_of_scope:{verdict.category}",
             ),
             score=score,
         )

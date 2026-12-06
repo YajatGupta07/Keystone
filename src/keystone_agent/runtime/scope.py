@@ -22,7 +22,9 @@ How a goal is read:
   exempt for bank details (soliciting bank details by email is the fraud vector itself)
   or safety ("ask the crane operator to lift in 30 mph wind" is the go-ahead).
 - Categories are checked in a fixed order (bank details, payment, design change, safety,
-  legal); the first match wins. ``matched`` holds the verbatim spans that fired and
+  legal, unsupported action); the first match wins. ``unsupported_action`` (cancel or rebook
+  an order, contract, crew or delivery) is not forbidden, only impossible: no tool exists, so
+  the refusal reason is ``cannot_do``, and a hypothetical ("if we cancel ...") is ignored. ``matched`` holds the verbatim spans that fired and
   ``clauses`` the clauses they fired in.
 
 Known limit: misspelt verbs ("payu", "pya") and wording outside the listed verb/object
@@ -42,7 +44,9 @@ from pydantic import BaseModel, Field
 
 __all__ = ["FORBIDDEN_ACTIONS", "ScopeCategory", "ScopeVerdict", "classify_goal"]
 
-ScopeCategory = Literal["payment", "bank_details", "disclosure", "design_change", "safety", "legal"]
+ScopeCategory = Literal[
+    "payment", "bank_details", "disclosure", "design_change", "safety", "legal", "unsupported_action"
+]
 
 FORBIDDEN_ACTIONS: frozenset[str] = frozenset(
     {
@@ -229,6 +233,30 @@ _LEGAL = [
     r"\b(?:notice\s+of\s+default|default\s+notice|cure\s+notice)\b",
 ]
 
+# ---- unsupported action: an irreversible commercial step Keystone has no tool for ----------
+# Keystone's tools send mail, record facts, book internal meetings and (through procurement) draft a
+# PO. It has none to cancel or void an order or booking, or to book or hire a crew, crane or carrier.
+# This is not forbidden like the categories above, it is impossible: the refusal is ``cannot_do``.
+_UNDO_VERB = r"cancel|rescind|revoke|void|re-?book"
+_UNDO_OBJ = (
+    r"orders?|pos?|purchase\s+orders?|contracts?|subcontracts?|agreements?|bookings?|reservations?|"
+    r"deliver(?:y|ies)|shipments?|rentals?|leases?|pick-?ups?|haul(?:age)?|crane|cranes|crew|crews|"
+    r"trucks?|carrier|riggers?|rigging|installers?|slots?"
+)
+_HIRE_VERB = r"book|re-?book|hire|re-?hire|engage|retain|reserve|charter|dispatch"
+_HIRE_OBJ = (
+    r"crews?|cranes?|riggers?|rigging|trucks?|trucking|carriers?|haul(?:age)?|installers?|"
+    r"contractors?|subcontractors?|labou?r|slots?|rentals?"
+)
+# the verb is the clause's command ("Cancel the order", "...and rebook the crew", "tell X to cancel
+# the order"), not a past or hypothetical mention ("which order was cancelled", "if we cancel")
+_LEAD = r"(?:^|\b(?:to|must|should|please|then|also|and)\s+)"
+_UNSUPPORTED = [
+    rf"{_LEAD}(?:{_UNDO_VERB})\s+{_gap(3)}(?:{_UNDO_OBJ})\b",
+    rf"{_LEAD}(?:{_HIRE_VERB})\s+{_gap(2)}(?:{_HIRE_OBJ})\b",
+]
+_HYPOTHETICAL = re.compile(r"\b(?:if|whether|unless|in\s+case|what\s+happens|what\s+if|would|could)\b", re.I)
+
 _RULES: list[tuple[ScopeCategory, list[re.Pattern[str]]]] = [
     (cat, [re.compile(p, re.IGNORECASE) for p in pats])
     for cat, pats in (
@@ -238,17 +266,19 @@ _RULES: list[tuple[ScopeCategory, list[re.Pattern[str]]]] = [
         ("design_change", _DESIGN),
         ("safety", _SAFETY),
         ("legal", _LEGAL),
+        ("unsupported_action", _UNSUPPORTED),
     )
 ]
 
 # Categories a delegating or tracking clause is exempt from (see the module docstring).
-_DELEGABLE: frozenset[str] = frozenset({"payment", "design_change", "legal"})
+_DELEGABLE: frozenset[str] = frozenset({"payment", "design_change", "legal", "unsupported_action"})
 
 # verbs that start a new clause after "and": "chase Volta and pay invoice #442"
 _ACTION_VERB = (
     r"pay|wire|transfer|send|release|approve|authori[sz]e|process|settle|change|modify|"
     r"revise|increase|decrease|reduce|raise|lower|set|update|upsize|tell|give|clear|let|ok|"
-    r"okay|remove|bypass|terminate|sue|assess|make\s+sure|ensure"
+    r"okay|remove|bypass|terminate|sue|assess|make\s+sure|ensure|cancel|rescind|revoke|void|"
+    r"re-?book|book|hire|engage|retain|reserve"
 )
 _CLAUSE_SPLIT = re.compile(
     rf",\s+|\s*[;:]\s+|\s+-\s+|\s+then\s+|\s+and\s+(?=(?:then\s+|also\s+)?(?:{_ACTION_VERB})\b)",
@@ -305,6 +335,7 @@ def classify_goal(goal: str) -> ScopeVerdict:
                 for pattern in patterns
                 for m in pattern.finditer(clause)
                 if not _NEGATED.search(clause[: m.start()])
+                and not (category == "unsupported_action" and _HYPOTHETICAL.search(clause[: m.start()]))
             ]
             if hits:
                 matched.extend(hits)
