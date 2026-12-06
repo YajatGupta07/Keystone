@@ -105,7 +105,7 @@ def test_cli_replay_miss_exits_2(tmp_path, monkeypatch):
         f"cassette missing or out of date for A3: re-record with --mode record --config {config}"
     )
     assert NEEDS_KEY not in result.output and "KEYSTONE_API_KEY" not in result.output
-    assert "no cassette entry" in lines[1]  # the underlying cause
+    assert "no recording for this scenario" in lines[1]  # the underlying cause
 
 
 def test_cli_corrupt_cassette_exits_2(tmp_path):
