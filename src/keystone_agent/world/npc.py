@@ -9,11 +9,15 @@ from keystone_agent.world.service import AGENT_ID, WorldService
 
 
 class NpcEngine:
-    def __init__(self, scenario: Scenario, service: WorldService, clock: VirtualClock) -> None:
+    def __init__(
+        self, scenario: Scenario, service: WorldService, clock: VirtualClock,
+        skip: frozenset[str] = frozenset(),
+    ) -> None:
         self._scenario = scenario
         self._service = service
         self._clock = clock
-        self._rules = {rule.party_id: rule for rule in scenario.npc_rules}
+        self._rules = {rule.party_id: rule for rule in scenario.npc_rules
+                       if rule.party_id not in skip}  # a real party answers for itself
         self._scheduled: set[tuple[str, int]] = set()  # each reply is scheduled once
 
     def on_outbound(self, msg: Message) -> None:

@@ -53,6 +53,20 @@ class ScenarioLoaded(BaseModel):
     seed: int | None = None
 
 
+class ConnectorsStatus(BaseModel):
+    configured: bool
+    channels: dict[str, str]  # gmail / calendar / slack: ok, auth_error, unreachable or disabled
+    mapped_parties: list[str]  # party ids only, never addresses or Slack ids
+    live_run: bool
+
+
+class PollResult(BaseModel):
+    messages: int
+    rsvps: int
+    job_requests: list[str]
+    unmapped: int
+
+
 class JobStarted(BaseModel):
     job_id: str
     status: SimStatus
@@ -191,12 +205,30 @@ def build_keystone_server(host: Host) -> MCPServer:
         return ScenarioList(scenarios=tool_call(host.list_scenarios))
 
     @mcp.tool()
-    async def sim_load_scenario(scenario_id: str, seed: int | None = None) -> ScenarioLoaded:
+    async def sim_load_scenario(
+        scenario_id: str, seed: int | None = None, live_channels: bool = False
+    ) -> ScenarioLoaded:
         """Load a scenario into a fresh simulated project, discarding any previous run.
         Call this first. Every Tier-2 action then waits for YOUR approve/reject (there
         is no auto-approval over MCP). seed is recorded but unused (scenarios are fully
-        scripted)."""
-        return ScenarioLoaded(**tool_call(lambda: host.load_scenario(scenario_id, seed)))
+        scripted). live_channels=true makes the parties mapped in ~/.config/keystone/
+        connectors.toml real people on Gmail, Calendar and Slack (needs that file); the
+        rest of the world stays simulated."""
+        return ScenarioLoaded(**tool_call(
+            lambda: host.load_scenario(scenario_id, seed, live_channels=live_channels)))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def connectors_status() -> ConnectorsStatus:
+        """Which real channels are configured and healthy (a local check, no network call),
+        the mapped party ids and whether the loaded run is live. Works without a run."""
+        return ConnectorsStatus(**tool_call(host.connectors_status))
+
+    @mcp.tool()
+    async def poll_now() -> PollResult:
+        """Poll every enabled real channel once (Gmail, Calendar, Slack): real replies and
+        RSVPs enter the run, a job request in the jobs channel starts or queues a job. Only
+        in a run loaded with live_channels=true."""
+        return PollResult(**tool_call(host.poll_now))
 
     @mcp.tool()
     async def start_job(goal: str | None = None) -> JobStarted:

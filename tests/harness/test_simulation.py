@@ -530,3 +530,71 @@ def test_crash_between_job_created_and_request_started_does_not_start_twice(tmp_
         assert any(e.kind is EventKind.wake for e in s.ledger.events("J-0001"))
     finally:
         s.close()
+
+
+# ---- live runs: real parties replace the simulated ones (Task 18) ------------------------
+
+VENDOR_CONFIG = ConnectorConfig(
+    enabled={"gmail"}, keystone_email="keystone@example.test",
+    parties={"V-VOLTA": PartyMap(email="volta@example.test")},
+)
+
+
+def vsim(workdir: Path, auto_approve: bool | None = True):
+    adapters = {"gmail": FakeAdapter("gmail")}
+    s = Simulation(load_scenario(A3), workdir, gw(), gw(), auto_approve=auto_approve,
+                   connectors=(VENDOR_CONFIG, adapters))
+    return s, adapters
+
+
+def test_live_run_skips_npc_for_mapped_party(tmp_path):
+    s, adapters = vsim(tmp_path / "live", auto_approve=False)
+    plain = sim(tmp_path / "plain", auto_approve=True)
+    try:
+        for x in (s, plain):
+            x.start_job()
+        for aid in s.awaiting_approvals():
+            s.approve(aid)
+        s.step_until(START + timedelta(days=5))
+        plain.step_until(START + timedelta(days=5))
+        replies = lambda x, p: [m for m in x.store.query("message") if m["from_party"] == p]
+        assert replies(plain, "V-VOLTA")  # the scripted vendor answers
+        assert replies(s, "V-VOLTA") == []  # a real person answers over Gmail instead
+        assert replies(s, "V-DYNAGEN")  # unmapped vendors stay scripted
+        assert adapters["gmail"].delivered  # and the mapped vendor was mailed for real
+    finally:
+        s.close()
+        plain.close()
+
+
+def test_live_run_skips_scenario_inject_events(tmp_path):
+    scenario = load_scenario(A3.parent / "A3c-ball-returns.yaml")
+    live = Simulation(scenario, tmp_path / "a", gw(), gw(),
+                      connectors=(VENDOR_CONFIG, {"gmail": FakeAdapter("gmail")}))
+    plain = Simulation(scenario, tmp_path / "b", gw(), gw())
+    try:
+        assert plain.clock.pending["inject"] > 0
+        assert live.clock.pending["inject"] == 0
+    finally:
+        live.close()
+        plain.close()
+
+
+def test_live_run_never_auto_approves_mapped_recipient(tmp_path):
+    s, adapters = vsim(tmp_path, auto_approve=True)  # scenario mode auto_after
+    try:
+        s.start_job()
+        s.step_until(START + timedelta(hours=6))
+        pending = {
+            i.action.target["party_id"] for i in s.engine.state(s.job_id).intents.values()
+            if i.status == "awaiting_approval"
+        }
+        assert pending == {"V-VOLTA"}  # the real recipient waits for a human...
+        assert {m["to_party"] for m in outbound(s)} >= {"V-DYNAGEN"}  # ...simulated ones went out
+        assert adapters["gmail"].delivered == []
+        assert s.step_until(until_quiet=True)["stopped"] == "awaiting_human"
+        for aid in s.awaiting_approvals():
+            s.approve(aid)
+        assert len(adapters["gmail"].delivered) == 1
+    finally:
+        s.close()

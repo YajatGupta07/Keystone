@@ -27,6 +27,9 @@ from pathlib import Path
 from typing import Literal
 
 from keystone_agent.config import PROFILES, Config, ProviderConfig
+from keystone_agent.connectors import auth, build_router
+from keystone_agent.connectors.config import CHANNELS
+from keystone_agent.connectors.config import load_config as load_connector_config
 from keystone_agent.harness.scenario import Scenario, load_scenario
 from keystone_agent.harness.simulation import REPO_ROOT, Simulation
 from keystone_agent.llm.cassette import Cassette
@@ -118,11 +121,22 @@ class Host:
         return list(self._scenarios())
 
     def load_scenario(
-        self, scenario_id: str, seed: int | None = None, auto_approve: bool = False
+        self, scenario_id: str, seed: int | None = None, auto_approve: bool = False,
+        live_channels: bool = False,
     ) -> dict:
         """Load ``scenarios/<id>`` into a fresh run directory (any previous run there is
         deleted). ``auto_approve=False`` (the default) leaves every Tier-2 approval to
-        the caller; True approves after the scenario's delay."""
+        the caller; True approves after the scenario's delay. ``live_channels=True`` wires the
+        real Gmail/Calendar/Slack channels from ``connectors.toml`` (mapped parties become real
+        people); it is a ValueError when there is no config."""
+        connectors = None
+        if live_channels:
+            cfg = self.connectors[0] if self.connectors else load_connector_config()
+            if cfg is None:
+                raise ValueError("live_channels needs ~/.config/keystone/connectors.toml")
+            # the Simulation owns the run id and builds the final router around these adapters
+            connectors = (cfg, self.connectors[1] if self.connectors
+                          else build_router(cfg, "").adapters)
         path = self._scenarios().get(scenario_id)
         if path is None:
             raise ValueError(
@@ -142,7 +156,7 @@ class Host:
             auto_approve=auto_approve,
             repo_root=self.repo_root,
             specialists=self.specialists,
-            connectors=self.connectors,
+            connectors=connectors,
         )
         self._scenario_id, self._seed = scenario.id, seed
         return {
@@ -191,7 +205,8 @@ class Host:
         """Fast-forward simulated time by ``hours``, and/or until the job needs a human
         (``until_quiet``); with neither, run to the scenario end. Returns ``status()``."""
         sim = self.sim
-        self._job(None)
+        if not sim.live:  # a live run may have no job yet: the poll can start one
+            self._job(None)
         if hours is not None and hours < 0:
             raise ValueError("hours must be >= 0")
         t = sim.clock.now() + timedelta(hours=hours) if hours is not None else None
@@ -202,11 +217,35 @@ class Host:
         """One instant of events: the clock jumps to the next timer and handles what is due
         then. Does nothing when no timer is left. Returns ``status()``."""
         sim = self.sim
-        self._job(None)
+        if not sim.live:
+            self._job(None)
         at = sim.clock.next_at()
-        if at is not None:
+        if at is not None or sim.live:
             sim.step_until(at)
         return self.status()
+
+    def poll_now(self) -> dict:
+        """Poll every enabled real channel once (a ValueError in a run without live channels)."""
+        return self.sim.poll_now()
+
+    def connectors_status(self) -> dict:
+        """Local view only, no network call: per channel ok / auth_error / unreachable / disabled,
+        from the config, credential presence and the latest errors of the live run. Never
+        addresses, Slack ids or tokens: mapped parties are listed by id."""
+        cfg = self.connectors[0] if self.connectors else load_connector_config()
+        live = self._sim is not None and self._sim.live
+        if cfg is None:
+            return {"configured": False, "channels": {}, "mapped_parties": [], "live_run": live}
+        google = auth.google_status() in ("valid", "expired, will refresh")
+        creds = {"gmail": google, "calendar": google, "slack": bool(auth.slack_token())}
+        errors = self._sim.channel_errors() if live else {}
+        channels = {
+            c: "disabled" if c not in cfg.enabled
+            else "auth_error" if not creds[c] else errors.get(c, "ok")
+            for c in CHANNELS
+        }
+        return {"configured": True, "channels": channels, "mapped_parties": list(cfg.parties),
+                "live_run": live}
 
     def status(self) -> dict:
         sim = self.sim

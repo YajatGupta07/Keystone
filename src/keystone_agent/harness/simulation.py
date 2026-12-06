@@ -195,6 +195,7 @@ class Simulation:
             ChannelRouter(connectors[0], connectors[1], self.run_id) if connectors else None
         )
         self._poller: Poller | None = None
+        self._mapped = frozenset(self._router.config.parties) if self._router else frozenset()
         self._open()
         load_seed(self._store, self.repo_root / scenario.seed_file, self.start)
         overlays = scenario.seed_overlay or []  # R69, R72b: stacked in order
@@ -224,10 +225,14 @@ class Simulation:
                 cause="scenario",
             )
         for i, rsvp in enumerate(scenario.rsvps):
+            if rsvp.party_id in self._mapped:  # a real party RSVPs for itself
+                continue
             self._clock.schedule(
                 parse_offset(rsvp.at, self.start), {"kind": "rsvp", "index": i, "tries": 0}
             )
         for ev in scenario.events:
+            if self._router is not None and ev.kind == "inject":
+                continue  # a live run's inbound traffic is real: no scripted injections
             if ev.kind == "inject":  # R46: a scripted injection; its ids must exist now
                 validate_against_world(parse_event(ev.data), self._store)
             if ev.kind != "fault":
@@ -289,7 +294,7 @@ class Simulation:
         if self._router is not None:
             self._poller = Poller(self._router, self._store, self._clock, self._router.config)
         if self.npc is None:
-            self.npc = NpcEngine(self.scenario, self._service, self._clock)
+            self.npc = NpcEngine(self.scenario, self._service, self._clock, self._mapped)
         else:  # the NPCs outlive the process; point them at the new service
             self.npc._service = self._service
         self._engine = Engine(
@@ -372,6 +377,15 @@ class Simulation:
             raise
         self._schedule_followups()
 
+    def _real_party(self, action: Action) -> bool:
+        """The action's recipient or any attendee is a mapped (real) party."""
+        ids = {action.target.get("party_id"), *action.args.get("attendees", [])}
+        return bool(ids & self._mapped)
+
+    @property
+    def live(self) -> bool:
+        return self._router is not None
+
     def _schedule_followups(self) -> None:
         now = self._clock.now()
         if self.auto_approve:
@@ -380,8 +394,8 @@ class Simulation:
                 aid = intent.approval_id
                 if intent.status != "awaiting_approval" or aid is None:
                     continue
-                if aid in self._approvals_scheduled:
-                    continue
+                if aid in self._approvals_scheduled or self._real_party(intent.action):
+                    continue  # a mapped party is a real person: only a human may approve
                 self._approvals_scheduled.add(aid)
                 self._clock.schedule(now + delay, {"kind": "approve", "approval_id": aid})
         at = self._engine.next_wake_at(self._job_id)
@@ -606,6 +620,30 @@ class Simulation:
         return {"messages": res.messages, "rsvps": res.rsvps,
                 "job_requests": res.job_requests, "unmapped": res.unmapped}
 
+    def channel_errors(self) -> dict[str, str]:
+        """Latest trouble per channel, from the logs: ``poll_error`` (a ConnectorAuthError is
+        ``auth_error``, anything else ``unreachable``) and a delivery that failed on
+        ``connector_auth`` until a later effect succeeds."""
+        out: dict[str, str] = {}
+        for e in self._store.events():
+            p = e.payload
+            if e.kind == "sim_event" and p.get("type") == "poll_error":
+                err = p["error"]
+                if err is None:
+                    out.pop(p["channel"], None)
+                else:
+                    out[p["channel"]] = (
+                        "auth_error" if err.startswith("ConnectorAuthError") else "unreachable"
+                    )
+        sent: dict[str, str] = {}
+        for e in self._ledger.events():
+            if e.kind is EventKind.effect_failed and e.payload.get("error") == "connector_auth":
+                if ch := e.payload.get("channel"):
+                    sent[ch] = "auth_error"
+            elif e.kind in (EventKind.effect_executed, EventKind.effect_confirmed):
+                sent.clear()
+        return {**sent, **out}
+
     def _job_running(self) -> bool:
         if not self._job_id:
             return False
@@ -690,7 +728,14 @@ class Simulation:
 
     def _waiting_on_human(self) -> bool:
         """An approval awaits a human, and nothing else is due at the current instant."""
-        if self.auto_approve or not self.awaiting_approvals():
+        if not self._job_id:
+            return False
+        waiting = any(
+            i.status == "awaiting_approval" and i.approval_id
+            and (not self.auto_approve or self._real_party(i.action))  # auto skips real parties
+            for i in self._engine.state(self._job_id).intents.values()
+        )
+        if not waiting:
             return False
         at = self._clock.next_at()
         return at is None or at > self._clock.now()

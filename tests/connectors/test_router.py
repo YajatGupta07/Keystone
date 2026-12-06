@@ -493,3 +493,19 @@ def test_reconcile_auth_failure_escalates_once_even_if_gate_refuses(tmp_path):
     gmail.fail_lookup = None
     engine.wake(job, "restart")
     assert len(messages(rig)) == 1 and len(gmail.delivered) == 1
+
+
+def test_build_router_wires_enabled_channels_with_lazy_credentials(monkeypatch, tmp_path):
+    from keystone_agent.connectors import auth, build_router
+
+    monkeypatch.setattr(auth, "DEFAULT_DIR", tmp_path)  # no credentials anywhere
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.setattr(auth, "slack_token", lambda path=None: None)
+    cfg = ConnectorConfig(enabled={"slack", "gmail"}, keystone_email="k@example.test",
+                          slack_team_channel="CTEAM0001")
+    router = build_router(cfg, "run-1")  # building never touches a credential
+    assert set(router.adapters) == {"slack", "gmail"} and router.run_id == "run-1"
+    with pytest.raises(ConnectorAuthError):
+        router.adapters["slack"]._token()
+    with pytest.raises(ValueError, match="slack_team_channel"):
+        build_router(ConnectorConfig(enabled={"slack"}), "r")

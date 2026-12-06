@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from mcp import Client
 
+from keystone_agent import host as host_module
 from keystone_agent.config import Config, LLMConfig, PathsConfig, ProviderConfig
 from keystone_agent.harness.runner import grade
 from keystone_agent.host import Host
@@ -40,6 +41,8 @@ KEYSTONE_TOOLS = {
     "set_policy",
     "confirm_policy",
     "reject_policy",
+    "connectors_status",
+    "poll_now",
 }
 WORLD_READ_TOOLS = {
     "mail_search",
@@ -998,3 +1001,94 @@ async def test_world_server_lists_meetings(host):
         assert [x["channel"] for x in mail["messages"]] == ["team"]
         bad = await w.call_tool("meeting_get", {"meeting_id": "MTG-9999"})
         assert bad.is_error
+
+
+# ---- live channels (Task 18) -------------------------------------------------------------
+
+from keystone_agent.connectors import auth
+from keystone_agent.connectors.base import ConnectorAuthError, InboundItem
+from keystone_agent.connectors.config import ConnectorConfig, PartyMap
+from keystone_agent.connectors.router import ChannelRouter
+from keystone_agent.testing.fake_connectors import FakeAdapter
+
+LIVE_CFG = ConnectorConfig(
+    enabled={"slack", "gmail"}, keystone_email="keystone@example.test",
+    slack_team_channel="CTEAM0001", slack_jobs_channel="CJOBS0001",
+    parties={"V-VOLTA": PartyMap(email="volta@example.test"),
+             "P-PM": PartyMap(slack_user="U0000000099")},
+)
+JOB_POST = InboundItem(
+    channel="slack", external_id="CJOBS0001:1700000000.000100", kind="message",
+    sender="U0000000099", thread_ref="1700000000.000100", subject="",
+    body="keystone: review the submittal log for Project Alpha")
+
+
+@pytest.fixture
+def live(monkeypatch):
+    """Config present, adapters fake, credentials stubbed: no file, network or token touched."""
+    adapters = {c: FakeAdapter(c) for c in ("gmail", "slack")}
+    monkeypatch.setattr(host_module, "load_connector_config", lambda: LIVE_CFG)
+    monkeypatch.setattr(host_module, "build_router",
+                        lambda cfg, run_id: ChannelRouter(cfg, adapters, run_id))
+    monkeypatch.setattr(auth, "google_status", lambda: "valid")
+    monkeypatch.setattr(auth, "slack_token", lambda: "placeholder-slack-credential")
+    return adapters
+
+
+@pytest.mark.anyio
+async def test_live_load_without_config_is_tool_error(host, monkeypatch):
+    monkeypatch.setattr(host_module, "load_connector_config", lambda: None)
+    async with Client(build_keystone_server(host)) as c:
+        result = await c.call_tool("sim_load_scenario", {"scenario_id": "A3", "live_channels": True})
+        assert result.is_error
+        assert "live_channels needs ~/.config/keystone/connectors.toml" in str(result.content)
+        off = await call(c, "connectors_status")
+    assert off == {"configured": False, "channels": {}, "mapped_parties": [], "live_run": False}
+
+
+@pytest.mark.anyio
+async def test_connectors_status_lists_ids_not_addresses(host, live, monkeypatch):
+    async with Client(build_keystone_server(host)) as c:
+        before = await call(c, "connectors_status")
+        assert before["live_run"] is False and before["mapped_parties"] == ["V-VOLTA", "P-PM"]
+        assert before["channels"] == {"gmail": "ok", "calendar": "disabled", "slack": "ok"}
+        await call(c, "sim_load_scenario", {"scenario_id": "A3", "live_channels": True})
+        assert (await call(c, "connectors_status"))["live_run"] is True
+        live["slack"].fail_fetch = ConnectorAuthError("revoked", "slack")
+        live["gmail"].fail_fetch = RuntimeError("down")
+        await call(c, "poll_now")
+        status = await call(c, "connectors_status")
+        assert status["channels"] == {"gmail": "unreachable", "calendar": "disabled",
+                                      "slack": "auth_error"}
+        monkeypatch.setattr(auth, "slack_token", lambda: None)  # credential gone: auth_error
+        live["slack"].fail_fetch = None
+        status = await call(c, "connectors_status")
+    assert status["channels"]["slack"] == "auth_error"
+    dumped = str(status)
+    assert not any(x in dumped for x in ("example.test", "U0000000099", "CTEAM", "placeholder-slack"))
+    assert not live["slack"].delivered and not live["gmail"].delivered  # status sent nothing
+
+
+@pytest.mark.anyio
+async def test_poll_now_tool(host, live):
+    async with Client(build_keystone_server(host)) as c:
+        assert (await c.call_tool("poll_now", {})).is_error  # no run loaded
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        assert (await c.call_tool("poll_now", {})).is_error  # simulated run: nothing to poll
+        await call(c, "sim_load_scenario", {"scenario_id": "A3", "live_channels": True})
+        live["slack"].inbound = [JOB_POST]
+        got = await call(c, "poll_now")
+        assert got["job_requests"] == ["JR-0001"] and got["unmapped"] == 0
+        assert (await call(c, "poll_now"))["job_requests"] == []
+        assert (await call(c, "sim_status"))["job_id"] == "J-0001"
+
+
+@pytest.mark.anyio
+async def test_live_advance_without_job_polls_instead_of_refusing(host, live):
+    async with Client(build_keystone_server(host)) as c:
+        await call(c, "sim_load_scenario", {"scenario_id": "A3", "live_channels": True})
+        assert (await call(c, "sim_advance", {"hours": 2}))["job_id"] is None
+        live["slack"].inbound = [JOB_POST]
+        assert (await call(c, "sim_advance", {"hours": 1}))["job_id"] == "J-0001"
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})  # simulated: still refuses
+        assert (await c.call_tool("sim_advance", {"hours": 1})).is_error
