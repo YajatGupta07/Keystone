@@ -284,3 +284,13 @@ def test_start_script_polish():
     ps = (REPO / "start.ps1").read_text()
     assert "$profile" not in ps and "$prof " in ps and "-LiteralPath" in ps
     assert " -Path " not in ps
+
+
+def test_setup_never_overwrites_an_unreadable_keys_file():
+    ks.KEYS_DIR.mkdir(parents=True)
+    raw = b"GROQ_API_KEYS=gsk_FAKE\nSLACK_BOT_TOKEN=xoxb-FAKE\n# caf\xe9\n"
+    _keys_file().write_bytes(raw)
+    res = _setup("\n\n\n")
+    assert res.exit_code == 2
+    assert str(_keys_file()) in res.output and "gsk_FAKE" not in res.output
+    assert _keys_file().read_bytes() == raw

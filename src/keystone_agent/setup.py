@@ -125,7 +125,13 @@ def _satisfiable(name: str, groq: str | None, gem: str | None) -> bool:
 
 
 def run_setup() -> None:
-    saved = _read(keys_file())
+    try:
+        saved = parse_env(keys_file().read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        saved = {}
+    except (OSError, UnicodeDecodeError):  # rewriting it would destroy keys we cannot see
+        typer.echo(f"error: cannot read {keys_file()}; fix or move it, nothing was changed", err=True)
+        raise typer.Exit(2) from None
     groq = _key_step("Groq key(s)", GROQ, saved, "free at console.groq.com; comma-separate several")
     gem = _key_step("Gemini key", GEMINI, saved, "free at aistudio.google.com")
     values = {k: v for k, v in saved.items() if k not in (GROQ, GEMINI, PROFILE, DONE)}
