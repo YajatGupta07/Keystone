@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 
@@ -16,6 +17,8 @@ _KEY = re.compile(r"[0-9a-f]{64}")
 _USER = re.compile(r"[UW][A-Z0-9]{8,}")
 _TS = re.compile(r"\d+\.\d+")
 _PAGES = 5
+# A user message is kept unless it has a subtype outside these (joins, edits, bot_message...).
+_REAL_SUBTYPES = {"thread_broadcast", "file_share", "me_message"}
 # Credential or setup problems a human must fix; everything else is transient.
 _AUTH_ERRORS = {
     "invalid_auth", "not_authed", "token_revoked", "account_inactive",
@@ -59,10 +62,10 @@ class SlackAdapter:
             raise ToolUnavailable(f"slack: {err if isinstance(err, str) else 'not ok'}")
         return data
 
-    def _pages(self, name: str, params: dict) -> list[dict]:
-        """Messages across up to _PAGES pages of a GET list method."""
+    def _pages(self, name: str, params: dict, cap: int = _PAGES) -> tuple[list[dict], bool]:
+        """Messages across up to ``cap`` pages of a GET list method, and whether pages remain."""
         out, cursor = [], ""
-        for _ in range(_PAGES):
+        for _ in range(cap):
             data = self._call("GET", name, params={**params, **({"cursor": cursor} if cursor else {})})
             msgs = data.get("messages")
             if not isinstance(msgs, list):
@@ -71,27 +74,36 @@ class SlackAdapter:
             meta = data.get("response_metadata")
             cursor = meta.get("next_cursor") if isinstance(meta, dict) else ""
             if not cursor:
-                break
+                return out, False
             if not isinstance(cursor, str):
                 raise ToolUnavailable("slack: unexpected response")
-        return out
+        return out, True
 
     def _check(self, key: str) -> None:
         if not _KEY.fullmatch(key):
             raise ValueError("external key must be 64 lowercase hex chars")
+
+    @staticmethod
+    def _thread(payload: dict) -> str | None:
+        t = payload.get("slack_thread_ts")
+        return t if isinstance(t, str) and _TS.fullmatch(t) else None
 
     def deliver(self, kind: str, payload: dict, key: str) -> str:
         self._check(key)
         user = payload.get("slack_user")
         if not isinstance(user, str) or not _USER.fullmatch(user):
             raise ConnectorAuthError("slack: bad slack_user mapping", channel="slack")
+        text = payload.get("text")
+        if not isinstance(text, str):
+            raise ToolUnavailable("slack: payload has no text")
         body = {
-            "channel": self._team,
-            "text": f"<@{user}> {_escape(str(payload['text']))}",
+            "channel": self._team, "link_names": False,
+            "text": f"<@{user}> {_escape(text)}",
             "metadata": {"event_type": "keystone_action", "event_payload": {"key": key}},
         }
-        if payload.get("slack_thread_ts"):
-            body["thread_ts"] = payload["slack_thread_ts"]
+        thread = self._thread(payload)
+        if thread:  # an invalid thread ts is ignored: the post goes top-level
+            body["thread_ts"] = thread
         ts = self._call("POST", "chat.postMessage", json=body).get("ts")
         if not isinstance(ts, str) or not ts:
             raise ToolUnavailable("slack: post returned no ts")  # lookup finds it later
@@ -100,28 +112,45 @@ class SlackAdapter:
     def lookup(self, kind: str, payload: dict, key: str) -> str | None:
         self._check(key)
         params = {"channel": self._team, "include_all_metadata": "true", "limit": 200}
-        for m in self._pages("conversations.history", params):
-            meta = m.get("metadata")
-            ev = meta.get("event_payload") if isinstance(meta, dict) else None
-            if isinstance(ev, dict) and ev.get("key") == key and isinstance(m.get("ts"), str):
-                return m["ts"]
+        scans = [("conversations.history", params)]
+        if thread := self._thread(payload):  # a threaded post is not in channel history
+            scans.append(("conversations.replies", {**params, "ts": thread}))
+        for name, p in scans:
+            for m in self._pages(name, p)[0]:
+                meta = m.get("metadata")
+                ev = meta.get("event_payload") if isinstance(meta, dict) else None
+                if isinstance(ev, dict) and ev.get("key") == key and isinstance(m.get("ts"), str):
+                    return m["ts"]
         return None
 
     def fetch_new(self, cursor: dict) -> tuple[list[InboundItem], dict]:
         marks = dict(cursor.get("ts", {}))
         skipped = cursor.get("skipped_malformed", 0)
+        truncated = cursor.get("truncated", 0)
+        latest = f"{time.time():.6f}"  # one upper bound for history and replies: no race
         items: list[InboundItem] = []
+        seen: set[tuple[str, str]] = set()  # a broadcast reply is in history and in replies
         threads = [t for t in cursor.get("threads", []) if isinstance(t, str)]
         for ch in [c for c in (self._team, self._jobs) if c]:
             old = marks.get(ch)
             seeding = _ts(old) is None
-            params = {"channel": ch, "limit": 200, "oldest": "0" if seeding else old}
-            msgs = self._pages("conversations.history", params)
-            if ch == self._team and not seeding:  # replies are not in history
-                for t in threads:
-                    rp = {"channel": ch, "ts": t, "oldest": old, "limit": 200}
-                    msgs += [m for m in self._pages("conversations.replies", rp)
-                             if m.get("ts") != t]
+            params = {"channel": ch, "latest": latest}
+            if seeding:  # first sight of a channel: record the newest message, emit nothing
+                msgs, _ = self._pages(
+                    "conversations.history", {**params, "limit": 1}, cap=1)
+            else:
+                # shortcut: oldest-first walk capped at 5 pages, newer messages beyond it are
+                # skipped and counted in cursor["truncated"]; use a latest= walk if a real
+                # workspace can exceed ~1000 messages between polls.
+                msgs, cut = self._pages(
+                    "conversations.history", {**params, "oldest": old, "limit": 200})
+                truncated += cut
+                if ch == self._team:  # replies are not in history
+                    for t in threads:
+                        more, cut = self._pages("conversations.replies", {
+                            **params, "ts": t, "oldest": old, "limit": 200})
+                        truncated += cut
+                        msgs += [m for m in more if m.get("ts") != t]
             top = Decimal(0) if seeding else _ts(old)
             for m in msgs:
                 ts = _ts(m.get("ts"))
@@ -129,7 +158,10 @@ class SlackAdapter:
                     skipped += 1
                     continue
                 top = max(top, ts)
-                if seeding or m.get("bot_id") or m.get("subtype"):
+                if seeding or (ch, m["ts"]) in seen:
+                    continue
+                seen.add((ch, m["ts"]))
+                if m.get("bot_id") or m.get("subtype", "thread_broadcast") not in _REAL_SUBTYPES:
                     continue
                 user = m.get("user")
                 text = m.get("text", "")
@@ -140,4 +172,7 @@ class SlackAdapter:
                     sender=user, thread_ref=m.get("thread_ts") or m["ts"], subject="", body=text,
                 ))
             marks[ch] = str(old) if not seeding and top == _ts(old) else f"{top:.6f}"
-        return items, {**cursor, "ts": marks, "skipped_malformed": skipped}
+        out = {**cursor, "ts": marks, "skipped_malformed": skipped}
+        if truncated:
+            out["truncated"] = truncated
+        return items, out

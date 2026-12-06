@@ -30,6 +30,7 @@ def test_slack_post_has_metadata_key():
     assert req.headers["authorization"] == "Bearer tok"
     assert json.loads(req.content) == {
         "channel": "CTEAM", "text": "<@U0AAAAAAA1> PO 7 slipped", "thread_ts": "1.0",
+        "link_names": False,
         "metadata": {"event_type": "keystone_action", "event_payload": {"key": EXT}},
     }
 
@@ -189,3 +190,76 @@ def test_slack_fetch_bad_shape_and_bad_ts():
     h = history({"CTEAM": [msg("zzz"), msg("2.0")], "CJOBS": []})
     items, cur = adapter(h).fetch_new({"ts": {"CTEAM": "1.0", "CJOBS": "1.0"}})
     assert len(items) == 1 and cur["skipped_malformed"] == 1
+
+
+def test_slack_lookup_scans_thread_replies_when_threaded():
+    seen = []
+
+    def h(req):
+        seen.append((req.url.path, dict(req.url.params)))
+        if req.url.path.endswith("conversations.replies"):
+            return httpx.Response(200, json={"ok": True, "messages": [
+                msg("3.5", metadata={"event_payload": {"key": EXT}})]})
+        return httpx.Response(200, json={"ok": True, "messages": []})
+
+    pl = {**PAYLOAD, "slack_thread_ts": "3.0"}
+    assert adapter(h).lookup("team", pl, EXT) == "3.5"
+    r = next(p for path, p in seen if path.endswith("replies"))
+    assert r["ts"] == "3.0" and r["channel"] == "CTEAM" and r["include_all_metadata"] == "true"
+    # invalid thread ts: no replies call
+    seen.clear()
+    assert adapter(h).lookup("team", {**PAYLOAD, "slack_thread_ts": "bad"}, EXT) is None
+    assert all(not path.endswith("replies") for path, _ in seen)
+
+
+def test_slack_bad_thread_ts_posts_top_level_and_no_link_names():
+    seen = []
+
+    def h(req):
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, json={"ok": True, "ts": "1.1"})
+
+    adapter(h).deliver("team", {**PAYLOAD, "slack_thread_ts": "x/y"}, EXT)
+    assert "thread_ts" not in seen[0] and seen[0]["link_names"] is False
+
+
+def test_slack_missing_text_is_tool_unavailable():
+    with pytest.raises(ToolUnavailable):
+        adapter(lambda r: httpx.Response(200, json={"ok": True, "ts": "1"})).deliver(
+            "team", {"slack_user": "U0AAAAAAA1"}, EXT)
+
+
+def test_slack_thread_broadcast_once_and_join_skipped():
+    msgs = [msg("6.0", thread_ts="3.0", subtype="thread_broadcast"),
+            msg("7.0", subtype="channel_join"), msg("8.0", subtype="file_share"),
+            msg("9.0", thread_ts="3.0", bot_id="B1")]
+    h = history({"CTEAM": msgs[:1], "replies": msgs})
+    items, _ = adapter(h, jobs=None).fetch_new({"ts": {"CTEAM": "5.0"}, "threads": ["3.0"]})
+    assert [i.external_id for i in items] == ["CTEAM:6.0", "CTEAM:8.0"]
+
+
+def test_slack_truncation_counted_visibly():
+    def h(req):
+        return httpx.Response(200, json={
+            "ok": True, "messages": [msg("2.0")], "response_metadata": {"next_cursor": "more"}})
+
+    _, cur = adapter(h, jobs=None).fetch_new({"ts": {"CTEAM": "1.0"}, "truncated": 2})
+    assert cur["truncated"] == 3
+    _, cur = adapter(lambda r: httpx.Response(200, json={"ok": True, "messages": []}),
+                     jobs=None).fetch_new({"ts": {"CTEAM": "1.0"}})
+    assert cur.get("truncated", 0) == 0
+
+
+def test_slack_latest_oldest_replies_and_seed_limit():
+    seen = []
+
+    def h(req):
+        seen.append((req.url.path, dict(req.url.params)))
+        return httpx.Response(200, json={"ok": True, "messages": []})
+
+    adapter(h, jobs=None).fetch_new({"ts": {"CTEAM": "5.0"}, "threads": ["3.0"]})
+    hist, rep = seen[0][1], seen[1][1]
+    assert hist["latest"] == rep["latest"] and rep["ts"] == "3.0" and rep["oldest"] == "5.0"
+    seen.clear()
+    adapter(h, jobs=None).fetch_new({"threads": ["3.0"]})  # seeding: one message, no replies
+    assert len(seen) == 1 and seen[0][1]["limit"] == "1"
