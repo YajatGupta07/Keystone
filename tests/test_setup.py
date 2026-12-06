@@ -230,17 +230,18 @@ def test_only_allowlisted_names_load():
     assert env == {"GEMINI_API_KEY": "g", "KEYSTONE_PROFILE": "gemini"}
 
 
-def test_saved_gemini_profile_still_replays_default_cassette(monkeypatch):
+def test_saved_gemini_profile_still_replays_default_cassette(monkeypatch, tmp_path):
     monkeypatch.setattr(os, "environ", {"KEYSTONE_PROFILE": "gemini"})
-    r = runner.invoke(app, ["run", "A3-late-submittals", "--mode", "replay"])
+    r = runner.invoke(app, ["run", "A3-late-submittals", "--mode", "replay", "--workdir", str(tmp_path)])
     assert r.exit_code == 0, r.output
     assert "checkpoints: 7/7 passed" in r.output
     assert "no gemini recording for A3; replaying the default one" in r.output
 
 
-def test_explicit_missing_profile_cassette_still_errors(monkeypatch):
+def test_explicit_missing_profile_cassette_still_errors(monkeypatch, tmp_path):
     monkeypatch.setattr(os, "environ", {})
-    r = runner.invoke(app, ["run", "A3-late-submittals", "--mode", "replay", "--profile", "gemini"])
+    r = runner.invoke(app, ["run", "A3-late-submittals", "--mode", "replay", "--profile", "gemini",
+                            "--workdir", str(tmp_path)])
     assert r.exit_code != 0
 
 

@@ -126,6 +126,10 @@ def test_default_cassette_dir_is_repo_root_cassettes():
 
 def test_cli_demo_without_cassette_exits_2(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    from keystone_agent import cli
+
+    real_run = cli.run  # keep the run out of the repo's runs/ folder
+    monkeypatch.setattr(cli, "run", lambda *a, **k: real_run(*a, **{**k, "workdir": tmp_path / "run"}))
     result = runner.invoke(app, ["demo", "--config", str(write_config(tmp_path, REAL_TOML))])
     assert result.exit_code == 2
     assert "cassette missing or out of date for" in result.output  # a replay miss (R67 F2b)
