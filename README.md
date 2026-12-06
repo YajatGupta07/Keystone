@@ -17,7 +17,7 @@ Everything runs inside **Project Alpha**, a synthetic data-center project world.
 vendor, person and address in it is fictional (`@example.test`).
 
 > **Status (2026-12-02): the durable core, the trust layer, the conductor, playbooks and the
-> general agent (R78) are done, with 1908 automated tests.** Seen jobs run on exact playbooks
+> general agent (R78) are done, with 1928 automated tests.** Seen jobs run on exact playbooks
 > and pipelines; any other job goes to the [general agent](#the-general-agent-jobs-nothing-else-fits),
 > which looks things up with read-only tools and acts through the same gate. The trust
 > layer adds a report claim checker, computed confidence, provenance and taint checks on
@@ -51,7 +51,7 @@ install with `uv run keystone doctor` (key counts only, no network). Precedence 
 environment, then `./.env`, then `keys.env`.
 
 ```bash
-uv run pytest -q -W error        # 1908 passed
+uv run pytest -q -W error        # 1928 passed
 uv run keystone --help
 ```
 
@@ -128,7 +128,7 @@ Keystone is two MCP servers:
 
 | Server | Command | What it offers |
 |---|---|---|
-| `keystone` | `uv run keystone serve` | The job API Amber would call: `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`, `explain` (why: `D-<seq>`, `E-<seq>`, approval id or intent key), `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`, `reject_policy` (human-only: draft, then confirm or reject), plus simulation control: `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` |
+| `keystone` | `uv run keystone serve` | The job API Amber would call: `start_job`, `job_status`, `list_approvals`, `approve`, `reject`, `get_trail`, `get_report`, `explain` (why: `D-<seq>`, `E-<seq>`, approval id or intent key), `list_refusals`, `list_policies`, `set_policy`, `confirm_policy`, `reject_policy` (human-only: draft, then confirm or reject), plus simulation control: `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_resume` (reopen a run whose process is gone), `sim_inject`, plus real channels: `connectors_status` (which channels are configured and healthy, no network), `poll_now` (poll Gmail, Calendar and Slack once; live runs only) |
 | `alpha-world` | `uv run keystone serve-world` | The simulated project's systems of record (mail, submittals, schedule, contacts). Read-only unless `--world-writes` |
 | `specialists` | `uv run keystone serve-specialists` | The deterministic specialists as read-only tools over plain JSON (R77a): `find_vendors`, `compare_bids`, `spec_check`, `reconcile`, `cpm_risk`, `cross_check_dates`. No world access, no emails: they advise, the engine acts |
 
@@ -219,8 +219,8 @@ uv run python scripts/live_smoke.py P-PM           # sends ONE synthetic email, 
 The smoke script looks each one up again by its key, runs one poll per channel and prints ids and
 counts only. It also reports whether Gmail keeps Keystone's client-set `Message-ID` (spec 6.3).
 Then start a live run over MCP with `sim_load_scenario` (`live_channels: true`), e.g. `H2-fat-hybrid`.
-In a live run nothing is sent to a mapped person until a human approves it, and no reply is
-made up on their behalf. How it works: [`docs/walkthroughs/actions-and-connectors.md`](docs/walkthroughs/actions-and-connectors.md).
+In a live run every Tier-2 action to a mapped person waits for a human; Tier-1 team posts and
+all-internal meetings go out directly. No reply is made up on their behalf. How it works: [`docs/walkthroughs/actions-and-connectors.md`](docs/walkthroughs/actions-and-connectors.md).
 
 ---
 

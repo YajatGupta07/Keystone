@@ -161,8 +161,10 @@ Also in `Poller._handle`, from an **internal-role** party only (`INTERNAL_ROLES`
 
 The request is stored as a `job_request` record. `Simulation._process_requests` refuses
 out-of-scope goals (`classify_goal`, same scope rules as always), starts the oldest queued
-request when no job is running, and sends exactly one acknowledgement back to where it came from
-(step `ack-<request id>`, text frozen at first attempt so a retry has the same key).
+request when no job is running, and sends exactly one acknowledgement (step `ack-<request id>`, text frozen at first attempt so
+a retry has the same key). The ack is a `post_team_update`, so it is a Tier-1 team post: it goes
+to the Slack team channel when the requesting party has a `slack_user`, else by Gmail. It does
+not necessarily go back into the jobs channel the request came from.
 
 ---
 
@@ -174,7 +176,8 @@ A live run is `sim_load_scenario(live_channels=True)` over MCP. It needs
 - **Never auto-approve a real recipient.** `Simulation._schedule_followups` skips the
   auto-approval timer for any intent whose recipient or any attendee is a mapped party
   (`_real_party`), and `until_quiet` treats it as waiting on a human. Only `Host.approve` by a
-  person moves it.
+  person moves it. The approve timer re-checks `_real_party` when it fires, so a timer made
+  before a party became real still never approves.
 - **No fabricated events from a mapped party** (hard rule 1). In a live run, scripted `inject`
   events, NPC replies and scripted RSVPs for mapped parties are skipped, and `sim_inject` raises
   for `vendor_reply`, `approver_away`, `date_slip`, `price_change` or a duplicate that would
