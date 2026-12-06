@@ -442,7 +442,7 @@ async def test_sim_inject_in_replay_mode_is_a_readable_replay_miss(tmp_path):
     h = Host(fake_config(tmp_path), tmp_path / "runs", mode="replay", repo_root=REPO)
     try:
         async with Client(build_keystone_server(h)) as c:
-            await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+            await call(c, "sim_load_scenario", {"scenario_id": "A3", "force": True})
             await call(c, "start_job")  # in the cassette
             await call(
                 c,
@@ -1101,7 +1101,7 @@ async def test_live_advance_without_job_polls_instead_of_refusing(host, live):
         assert (await call(c, "sim_advance", {"hours": 2}))["job_id"] is None
         live["slack"].inbound = [JOB_POST]
         assert (await call(c, "sim_advance", {"hours": 1}))["job_id"] == "J-0001"
-        await call(c, "sim_load_scenario", {"scenario_id": "A3"})  # simulated: still refuses
+        await call(c, "sim_load_scenario", {"scenario_id": "A3", "force": True})  # simulated: still refuses
         assert (await c.call_tool("sim_advance", {"hours": 1})).is_error
 
 

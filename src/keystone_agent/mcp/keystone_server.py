@@ -209,16 +209,19 @@ def build_keystone_server(host: Host) -> MCPServer:
 
     @mcp.tool()
     async def sim_load_scenario(
-        scenario_id: str, seed: int | None = None, live_channels: bool = False
+        scenario_id: str, seed: int | None = None, live_channels: bool = False,
+        force: bool = False,
     ) -> ScenarioLoaded:
-        """Load a scenario into a fresh simulated project, discarding any previous run.
+        """Load a scenario into a fresh simulated project. Any previous run is archived under
+        runs/archive/ (never deleted); refused while it has unconfirmed outbox intents unless
+        force=true.
         Call this first. Every Tier-2 action then waits for YOUR approve/reject (there
         is no auto-approval over MCP). seed is recorded but unused (scenarios are fully
         scripted). live_channels=true makes the parties mapped in ~/.config/keystone/
         connectors.toml real people on Gmail, Calendar and Slack (needs that file); the
         rest of the world stays simulated."""
         return ScenarioLoaded(**tool_call(
-            lambda: host.load_scenario(scenario_id, seed, live_channels=live_channels)))
+            lambda: host.load_scenario(scenario_id, seed, live_channels=live_channels, force=force)))
 
     @mcp.tool(annotations=READ_ONLY)
     async def connectors_status() -> ConnectorsStatus:

@@ -22,7 +22,6 @@ unknown scenario) raise ``ValueError`` with a clear message. ``ReplayMiss`` and
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -36,6 +35,7 @@ from keystone_agent.harness.scenario import Scenario, load_scenario
 from keystone_agent.harness.simulation import REPO_ROOT, Simulation
 from keystone_agent.llm.cassette import Cassette
 from keystone_agent.llm.gateway import Gateway, make_fallback, make_provider
+from keystone_agent.runarchive import archive_run
 from keystone_agent.runtime.explain import Explainer, policy_records
 from keystone_agent.runtime.gate import INTERNAL_ROLES, TIER_BY_ACTION
 from keystone_agent.runtime.ledger import EventKind
@@ -134,10 +134,11 @@ class Host:
 
     def load_scenario(
         self, scenario_id: str, seed: int | None = None, auto_approve: bool = False,
-        live_channels: bool = False,
+        live_channels: bool = False, force: bool = False,
     ) -> dict:
-        """Load ``scenarios/<id>`` into a fresh run directory (any previous run there is
-        deleted). ``auto_approve=False`` (the default) leaves every Tier-2 approval to
+        """Load ``scenarios/<id>`` into a fresh run directory (any previous run there is moved
+        to ``<workdir>/archive/<UTC time>/``; a ValueError if it has unconfirmed outbox intents
+        and ``force`` is False). ``auto_approve=False`` (the default) leaves every Tier-2 approval to
         the caller; True approves after the scenario's delay. ``live_channels=True`` wires the
         real Gmail/Calendar/Slack channels from ``connectors.toml`` (mapped parties become real
         people); it is a ValueError when there is no config."""
@@ -158,8 +159,7 @@ class Host:
         scenario = load_scenario(path)
         self.close()
         run_dir = self.workdir / scenario.id
-        if run_dir.exists():
-            shutil.rmtree(run_dir)
+        archive_run(run_dir, force=force)
         planner, extractor = self._gateways(scenario)
         self._sim = Simulation(
             scenario,

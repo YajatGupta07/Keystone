@@ -60,6 +60,7 @@ from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
 from keystone_agent.mcp.keystone_server import build_keystone_server
 from keystone_agent.mcp.specialists_server import build_specialists_server
 from keystone_agent.mcp.world_server import build_world_server
+from keystone_agent.runarchive import archive_run
 from keystone_agent.runtime.ledger import EventKind
 from keystone_agent.runtime.specialists_client import McpSpecialists
 from keystone_agent.story import HINT, RunMissing, load_run, render_story
@@ -177,11 +178,21 @@ def _summary(scenario_id: str, mode: str, result: RunResult) -> list[str]:
     return lines
 
 
-def _remove_run_files(workdir: Path) -> None:
-    """Delete a previous run's databases so every run starts from the seed."""
-    for name in ("world.db", "ledger.db"):
-        for suffix in ("", "-wal", "-shm", "-journal"):
-            (workdir / f"{name}{suffix}").unlink(missing_ok=True)
+def _archive_previous_run(workdir: Path, force: bool) -> None:
+    """Move a previous run out of the way (never delete it: the ledger is the audit trail)."""
+    try:
+        archived = archive_run(workdir, force=force)
+    except ValueError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    if archived:
+        typer.echo(f"previous run archived to {archived}", err=True)
+    workdir.mkdir(parents=True, exist_ok=True)
+
+
+ForceOpt = Annotated[
+    bool, typer.Option("--force", help="Archive the previous run even if it has unconfirmed intents.")
+]
 
 
 @app.command()
@@ -197,6 +208,7 @@ def run(
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
     specialists: SpecialistsOpt = "inproc",
+    force: ForceOpt = False,
 ) -> None:
     """Run a scenario to its end on the virtual clock and grade it."""
     try:
@@ -206,8 +218,7 @@ def run(
         raise typer.BadParameter(str(e)) from e
     cfg = _load(config, profile, mode)
     run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / scenario.id
-    run_dir.mkdir(parents=True, exist_ok=True)
-    _remove_run_files(run_dir)
+    _archive_previous_run(run_dir, force)
     planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
     sp = _specialists(specialists)
     try:
@@ -390,6 +401,7 @@ def job(
     workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/job).")] = None,
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
+    force: ForceOpt = False,
 ) -> None:
     """Run any job against a project seed (Project Alpha, or your own JSON) and print what it
     did. Without --auto-approve it stops at the first action that needs a person."""
@@ -406,8 +418,7 @@ def job(
         raise typer.BadParameter(str(e)) from e
     cfg = _load(config, profile, mode)
     run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / "job"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    _remove_run_files(run_dir)
+    _archive_previous_run(run_dir, force)
     planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
     sim = Simulation(scenario, run_dir, planner, extractor, repo_root=REPO_ROOT)
     try:

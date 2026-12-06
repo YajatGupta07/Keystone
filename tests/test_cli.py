@@ -534,3 +534,12 @@ def test_serve_world_accepts_a_scenario_path(tmp_path, monkeypatch):
     path = REPO / "scenarios" / "A3-late-submittals.yaml"
     runner.invoke(app, ["serve-world", "--scenario", str(path), "--config", str(write_config(tmp_path))])
     assert seen["sid"] == str(path)
+
+
+def test_cli_job_twice_archives_the_first_run(tmp_path):
+    args = ["job", "Summarise the factory test of SWGR-2A", "--workdir", str(tmp_path / "w"),
+            "--config", str(write_config(tmp_path))]
+    assert runner.invoke(app, args).exit_code == 0
+    assert runner.invoke(app, args).exit_code == 0
+    assert len(list(tmp_path.glob("archive/*/w/ledger.db"))) == 1
+    assert (tmp_path / "w" / "ledger.db").is_file()
