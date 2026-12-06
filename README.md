@@ -179,6 +179,51 @@ inject through MCP (or add the event to a scenario file).
 
 ---
 
+## Real channels (optional)
+
+Off by default: with no config file Keystone runs exactly as above. To let writes to named
+teammates reach real Gmail, Google Calendar and Slack (and their replies come back), set up:
+
+**Google (Gmail + Calendar)**
+1. Create a Google Cloud project and enable the **Gmail API** and **Google Calendar API**.
+2. OAuth consent screen: user type External, publishing status **Testing**, and add every
+   account that will be used (the Keystone account and the teammates) as **test users**.
+3. Credentials, Create OAuth client ID, type **Desktop app**; download the client JSON (keep it
+   outside the repo).
+4. `uv run keystone connect google --client-secrets /path/to/client_secret.json` opens the
+   browser consent flow and stores the token in `~/.config/keystone/google_token.json` (mode 0600).
+
+Refresh tokens of an OAuth app in **Testing** expire after **7 days**: re-run
+`keystone connect google` before a rehearsal (`keystone connectors status` shows `expired`).
+
+**Slack**
+1. Create a Slack app for your workspace (internal, not distributed). Bot token scopes:
+   `chat:write channels:history groups:history users:read`. Install it to the workspace.
+2. Invite the bot to the team channel and the jobs channel (`/invite @your-bot`).
+3. `uv run keystone connect slack` (token typed hidden, stored 0600) or set `SLACK_BOT_TOKEN`
+   (the env var wins over the stored file).
+
+**Mapping file** `~/.config/keystone/connectors.toml` (outside the repo; copy
+[`connectors.example.toml`](connectors.example.toml), which uses only `@example.test` and dummy
+ids): which channels are `enabled`, the Keystone mailbox, the Slack team and jobs channel ids,
+and per party id (`P-PM`, `V-VOLTA`, ...) the email and/or Slack user id of the teammate who
+plays that party. A bad file fails closed (unknown key, or one address on two parties).
+`keystone setup` can copy the template for you.
+
+**Check it**
+```bash
+uv run keystone connectors status                  # channels, credential state, mapped ids; no network
+uv run python scripts/live_smoke.py P-PM --dry-run # config + credentials only
+uv run python scripts/live_smoke.py P-PM           # sends ONE synthetic email, invite and Slack post to that teammate
+```
+The smoke script looks each one up again by its key, runs one poll per channel and prints ids and
+counts only. It also reports whether Gmail keeps Keystone's client-set `Message-ID` (spec 6.3).
+Then start a live run over MCP with `sim_load_scenario` (`live_channels: true`), e.g. `H2-fat-hybrid`.
+In a live run nothing is sent to a mapped person until a human approves it, and no reply is
+made up on their behalf. How it works: [`docs/walkthroughs/actions-and-connectors.md`](docs/walkthroughs/actions-and-connectors.md).
+
+---
+
 ## How it works
 
 ```
