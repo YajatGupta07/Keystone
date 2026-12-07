@@ -515,7 +515,9 @@ alone.
 **How it works:** `runtime/explain.py`, read-only and deterministic (nothing is
 re-computed or guessed; a gap is listed in `notes`).
 - `Explainer.explain(ref, job_id)` accepts `D-<seq>` (a decision), `E-<seq>` (an
-  escalation), an `AP-` approval id, or an intent key prefix of 8+ hex characters. It
+  escalation), an `AP-` approval id, an `M-` message id (one the agent sent, or an inbound
+  vendor message: it explains the action that cited it, or says nothing was applied and why),
+  or an intent key prefix of 8+ hex characters. It
   returns the wake, the sha256 of the exact state card the model saw (`card_sha256`,
   stored in each decision), the model calls, and per action: rationale, origin (planner
   or engine step), evidence resolved to text (flagged `withheld` if it was hidden), model

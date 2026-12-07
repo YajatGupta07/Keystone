@@ -4214,3 +4214,38 @@ def test_planner_new_type_rejected_not_offered(tmp_path):
     assert result.executed == []
     assert [e.reason for e in env.engine.state(job).escalations] == ["gate:not_offered"]
     assert [m for m in env.store.query("message") if m["channel"] == "team"] == []
+
+
+def _explainer(env, job):
+    from keystone_agent.runtime.explain import Explainer
+
+    return Explainer(env.engine.ledger, env.world, env.engine.state, env.engine.withheld)
+
+
+def test_explain_inbound_message_used_by_applied_intent(tmp_path):
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    msg = env.deliver("V-VOLTA", VOLTA_BODY)
+    env.engine.wake(job, "inbound")
+    out = _explainer(env, job).explain(msg.id, job)
+    assert out.actions and out.actions[0].evidence[0].id == msg.id
+    assert any("inbound message from V-VOLTA" in n for n in out.notes)
+    assert any("other action(s)" in n for n in out.notes)  # one apply per submittal
+
+
+def test_explain_inbound_message_without_action_gives_reason(tmp_path):
+    env = Env(tmp_path, planner(wait_only), extractor({"ARCH": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    msg = env.deliver("ARCH", VOLTA_BODY)
+    env.engine.wake(job, "inbound")
+    out = _explainer(env, job).explain(msg.id, job)
+    assert out.actions == []
+    assert any("no action used it" in n for n in out.notes)
+    assert any("sender_not_vendor" in n for n in out.notes)
+
+
+def test_explain_unknown_message_id_raises(tmp_path):
+    env = Env(tmp_path, planner(wait_only))
+    job = env.engine.start_job(GOAL)
+    with pytest.raises(ValueError, match="unknown ref"):
+        _explainer(env, job).explain("M-9999", job)
