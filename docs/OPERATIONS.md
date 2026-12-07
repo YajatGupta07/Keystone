@@ -25,3 +25,10 @@ JSON uses the seed shape (`{"party": [...], ...}`). The import checks required f
 (YYYY-MM-DD), email shape, unknown columns, and that submittal/PO vendor and equipment ids exist,
 and lists every problem. Include a `KEYSTONE` party (role `agent`): the agent's own mailbox.
 See `examples/project.csv` (fictional data).
+
+## Time
+
+`keystone job` runs on a simulated clock: it starts at `--start` (default 2027-01-11T09:00) and
+steps `--days` forward as fast as the work allows. `--clock real` starts that clock at the current
+wall-clock time instead (exclusive with `--start`). The clock still steps, it does not wait; the
+`daemon` below is what wakes a job as real time passes.

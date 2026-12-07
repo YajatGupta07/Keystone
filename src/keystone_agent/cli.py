@@ -472,7 +472,10 @@ def job(
         typer.Option(help="Seed JSON file(s): the first is the base, the rest overlays "
                      "(default: Project Alpha with its procurement and FAT data)."),
     ] = None,
-    start: Annotated[str, typer.Option(help="Simulated start time (ISO).")] = "2027-01-11T09:00:00",
+    start: Annotated[str | None, typer.Option(help="Simulated start time (ISO; default 2027-01-11T09:00:00).")] = None,
+    clock: Annotated[
+        str, typer.Option(help="sim (default: the --start date) or real (start now, wall-clock date).")
+    ] = "sim",
     days: Annotated[int, typer.Option(help="Simulated days to run.")] = 10,
     auto_approve: Annotated[
         bool, typer.Option(help="Simulation only: approve every action 2 h after it is asked.")
@@ -487,6 +490,12 @@ def job(
     did. Without --auto-approve it stops at the first action that needs a person."""
     if mode not in ("live", "record"):
         raise typer.BadParameter("mode must be live or record")
+    if clock not in ("sim", "real"):
+        raise typer.BadParameter("clock must be sim or real")
+    if clock == "real" and start is not None:
+        raise typer.BadParameter("--clock real starts now; drop --start")
+    start = datetime.now().replace(second=0, microsecond=0).isoformat() if clock == "real" else (
+        start or "2027-01-11T09:00:00")
     seeds = [str(p.resolve()) for p in seed] if seed else list(_JOB_SEEDS)
     try:
         scenario = Scenario.model_validate({

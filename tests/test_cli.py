@@ -620,3 +620,16 @@ def test_serve_fake_builds_a_host_on_the_scripted_policy(tmp_path, monkeypatch):
     r = runner.invoke(app, ["serve", "--fake"])
     assert isinstance(r.exception, Stop) and seen["kind"] == "fake"
     assert "TEST-ONLY scripted policy" in r.output  # stderr is mixed into output by CliRunner
+
+
+def test_cli_job_clock_real_starts_now_and_refuses_start(tmp_path, monkeypatch):
+    base = ["job", "Summarise the factory test of SWGR-2A", "--workdir", str(tmp_path / "w"),
+            "--config", str(write_config(tmp_path))]
+    assert runner.invoke(app, [*base, "--clock", "real", "--start", "2027-01-11T09:00:00"]).exit_code != 0
+    assert runner.invoke(app, [*base, "--clock", "wall"]).exit_code != 0
+    seen = {}
+    real = cli.Scenario.model_validate
+    monkeypatch.setattr(cli.Scenario, "model_validate", lambda d: seen.update(d) or real(d))
+    res = runner.invoke(app, [*base, "--clock", "real"])
+    assert res.exit_code == 0, res.output
+    assert seen["start"][:10] == datetime.date.today().isoformat()
