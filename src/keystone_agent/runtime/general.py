@@ -21,7 +21,7 @@ import json
 import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from pydantic import BaseModel, Field
 
@@ -94,6 +94,7 @@ class ToolEnv:
     world: WorldService
     withheld: Collection[str] = ()
     risk_lines: Callable[[], list[str]] = list
+    day0: date | None = None  # R87 T6: day n = day0 + n calendar days, as the CPM counts
 
 
 def _flat(text: object, cap: int = 300) -> str:
@@ -108,6 +109,10 @@ def _row(entity: str, rec: dict, cap: int = 300) -> str:
     if entity in _UNTRUSTED_ENTITIES:
         return f"{head}: <<<UNTRUSTED {text} UNTRUSTED>>>"
     return f"{head}: {text}"
+
+
+def _on(day0: date | None, n: int) -> str:
+    return f" ({day0 + timedelta(days=n)})" if day0 else ""
 
 
 def _words(text: str) -> list[str]:
@@ -206,8 +211,9 @@ def run_tool(env: ToolEnv, call: ToolCall) -> str:
         lines = [f"computation cpm-schedule: project finish day {cpm.finish}"]
         for act in acts:
             crit = " CRITICAL" if act.id in cpm.critical else ""
-            lines.append(f"activity {act.id} {_flat(act.name, 60)}: early_start=day {cpm.es[act.id]} "
-                         f"late_start=day {cpm.ls[act.id]} float={cpm.total_float[act.id]}d{crit}")
+            lines.append(f"activity {act.id} {_flat(act.name, 60)}: early_start=day {cpm.es[act.id]}"
+                         f"{_on(env.day0, cpm.es[act.id])} late_start=day {cpm.ls[act.id]}"
+                         f"{_on(env.day0, cpm.ls[act.id])} float={cpm.total_float[act.id]}d{crit}")
         return _cap(lines)
     if name == "submittal_risk":
         return _cap(env.risk_lines())

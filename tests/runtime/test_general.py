@@ -547,3 +547,9 @@ def test_no_reply_escalation_stays_but_no_records_becomes_cannot_do(tmp_path):
         assert [e.reason for e in sim.engine.state(sim.job_id).escalations] == ["cannot_do"]
     finally:
         sim.close()
+
+
+def test_schedule_tool_prints_dates_next_to_day_offsets(world):
+    from datetime import date
+    text = run_tool(ToolEnv(world=world, day0=date(2027, 1, 11)), ToolCall(tool="schedule", args={}))
+    assert "early_start=day 0 (2027-01-11)" in text

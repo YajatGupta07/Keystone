@@ -27,14 +27,14 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Collection, Iterable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import NamedTuple
 
 from pydantic import BaseModel, Field
 
 from keystone_agent.runtime.decisions import EvidenceRef, Report
 from keystone_agent.runtime.ledger import EventKind, Ledger
-from keystone_agent.specialists.cpm import RiskItem
+from keystone_agent.specialists.cpm import RiskItem, compute
 from keystone_agent.specialists.extract import normalize_text, quote_contains_date
 from keystone_agent.world.service import AGENT_ID, WorldService
 
@@ -168,11 +168,14 @@ class EvidenceResolver:
         job_id: str,
         computations: set[str],
         computation_texts: dict[str, str] | None = None,
+        day0: date | None = None,
     ) -> None:
         self.world = world
         self.computations = computations
         self.computation_texts = computation_texts or {}
         self._activities: dict[str, str] | None = None
+        self._day0 = day0
+        self._dates: dict[str, str] | None = None
         self._goal = next(  # A2: ``human``/``goal`` is the job's own goal text
             (normalize_text(e.payload["goal"]) for e in ledger.events(job_id) if e.kind is EventKind.job_created), None)
         self._humans = {
@@ -185,6 +188,18 @@ class EvidenceResolver:
         if self._activities is None:
             self._activities = {a.id: a.name for a in self.world.schedule_get()}
         return self._activities
+
+    def _activity_dates(self, id_: str) -> str:
+        """R87 T6: the ISO dates of an activity's early and late start (day n = day0 + n days, as
+        the CPM and the general agent's ``schedule`` tool show them)."""
+        if self._day0 is None:
+            return ""
+        if self._dates is None:
+            acts = self.world.schedule_get()
+            cpm = compute(acts)
+            self._dates = {a.id: f"{(self._day0 + timedelta(days=cpm.es[a.id])).isoformat()} "
+                                 f"{(self._day0 + timedelta(days=cpm.ls[a.id])).isoformat()}" for a in acts}
+        return self._dates.get(id_, "")
 
     def _record(self, id_: str) -> dict | None:
         for entity in RECORD_ENTITIES:
@@ -215,7 +230,7 @@ class EvidenceResolver:
             return None if data is None else flatten_record(data)
         if ref.kind == "activity":
             name = self._activity_names().get(ref.id)
-            return None if name is None else normalize_text(f"{ref.id} {name}")
+            return None if name is None else normalize_text(f"{ref.id} {name} {self._activity_dates(ref.id)}")
         if ref.kind == "computation":
             if ref.id not in self.computations:
                 return None

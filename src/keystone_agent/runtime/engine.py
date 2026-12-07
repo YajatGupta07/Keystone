@@ -1590,7 +1590,7 @@ class Engine:
                 risk_cache.append(self._risk(ctx))
             return _risk_lines(risk_cache[0])
 
-        env = ToolEnv(world=self.world, withheld=withheld, risk_lines=risk_lines)
+        env = ToolEnv(world=self.world, withheld=withheld, risk_lines=risk_lines, day0=self.day0)
         known = sorted(
             str(r["id"]) for e in ("submittal", "po", "item", "equipment", "package") for r in self.world.store.query(e)
         )
@@ -4942,6 +4942,7 @@ class Engine:
                 ) for r in risk},
                 **(computations or {}),
             },
+            day0=self.day0,
         )
         entity_ids = {
             r["id"]

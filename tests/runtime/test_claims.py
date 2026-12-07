@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -13,6 +13,7 @@ from keystone_agent.runtime.claims import (
 )
 from keystone_agent.runtime.decisions import EvidenceRef, Report, ReportLine
 from keystone_agent.runtime.ledger import Ledger
+from keystone_agent.specialists.cpm import compute
 from keystone_agent.world.seed import load_seed
 from keystone_agent.world.service import WorldService
 from keystone_agent.world.store import WorldStore
@@ -335,3 +336,19 @@ def test_changed_or_misattributed_tool_row_does_not_resolve(ctx):
     row = record_row_text("submittal", resolver.world.records_get("submittal", "S-236426-01"))
     assert not resolver.resolves(rec("S-236426-01", row.replace('"V-POLAR"', '"ARCH"', 1)))
     assert not resolver.resolves(rec("S-262300-01", row))
+
+
+def test_schedule_dates_ground_an_activity_citation(ctx):
+    """R87 T6: day n = day0 + n calendar days, so a line with the dates the schedule tool prints is kept."""
+    resolver, ids = ctx
+    resolver._day0 = T0.date()
+    act = resolver.world.schedule_get()[1]
+    aid = act.id
+    es = compute(resolver.world.schedule_get()).es[act.id]
+    d = (T0.date() + timedelta(days=es)).isoformat()
+    ok = check_report(Report(lines=[line(f"{aid} starts on day {es} ({d}).",
+                                         EvidenceRef(kind="activity", id=aid))]), resolver, [], ids)
+    assert len(ok.report.lines) == 1
+    bad = check_report(Report(lines=[line(f"{aid} starts on 2031-05-05.",
+                                          EvidenceRef(kind="activity", id=aid))]), resolver, [], ids)
+    assert bad.report.lines == []
