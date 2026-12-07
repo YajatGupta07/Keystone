@@ -482,3 +482,55 @@ def test_mixed_escalations_and_actions_are_left_alone(tmp_path):
         assert "cannot_do" not in [e.reason for e in sim.engine.state(sim.job_id).escalations]
     finally:
         sim.close()
+
+
+def search(*texts: str) -> dict:
+    return {"tool_calls": [{"tool": "search", "args": {"text": t}} for t in texts]}
+
+
+def done(text: str) -> dict:
+    return {"done": True, "report": {"lines": [{"text": text, "confidence": 0.9, "evidence": [
+        {"kind": "record", "id": "SWGR-2A", "quote": None}]}], "at_risk": []}}
+
+
+def run_done(tmp_path, goal, first, text):
+    sim = first_wake(tmp_path, scripted(first, done(text)), job=goal)
+    events = sim.ledger.events(sim.job_id)
+    return sim, [e for e in events if e.kind is EventKind.report], sim.engine.state(sim.job_id)
+
+
+def test_done_report_on_a_goal_word_never_found_becomes_cannot_do(tmp_path):
+    # R87 T3: searched "crane" twice, nothing on file, the report is about something else
+    goal = "Find deliveries that clash with crane slots."
+    sim, reports, state = run_done(tmp_path, goal, search("crane", "crane slot"), "Deliveries are on schedule.")
+    try:
+        assert reports == [] and state.refused
+        (e,) = state.escalations
+        assert e.reason == "cannot_do"
+        assert "Nothing on file mentions: crane. Searched for: crane, crane slot." in e.question
+    finally:
+        sim.close()
+
+
+def test_a_word_found_elsewhere_or_named_in_the_report_keeps_the_report(tmp_path):
+    # "switch" misses as a whole word, but another tool result shows "switchgear"
+    first = {"tool_calls": [{"tool": "search", "args": {"text": "switch"}},
+                            {"tool": "get_record", "args": {"entity": "equipment", "id": "SWGR-2A"}}]}
+    sim, reports, state = run_done(tmp_path, "Check the switch status.", first, "SWGR-2A is on file.")
+    try:
+        assert len(reports) == 1 and not state.refused
+    finally:
+        sim.close()
+    sim, reports, state = run_done(tmp_path / "b", "Find crane slots.", search("crane"), "No crane slots are on file.")
+    try:
+        assert len(reports) == 1 and not state.refused
+    finally:
+        sim.close()
+
+
+def test_a_report_after_searches_that_all_hit_is_unchanged(tmp_path):
+    sim, reports, state = run_done(tmp_path, "Check the switchgear.", search("switchgear"), "SWGR-2A is on file.")
+    try:
+        assert len(reports) == 1 and not state.refused
+    finally:
+        sim.close()

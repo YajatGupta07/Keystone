@@ -160,6 +160,7 @@ from keystone_agent.runtime.general import (
     GeneralTurn,
     ToolCall,
     ToolEnv,
+    _words,
     build_general_card,
     run_tool,
 )
@@ -270,6 +271,22 @@ _SILENCE_WORDS = re.compile(
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # R87 T2: escalation reasons that only say "the data is not there"
 _MISSING_REASON = re.compile(r"^(missing|no|not_found|not_on_file|unavailable|lacks?|no_data)(_|$)")
+_NO_HITS = "no record or message contains"
+
+
+def _unfound_goal_words(goal: str, results: list, report: Report | None) -> tuple[list[str], list[str]]:
+    """R87 T3: goal words a ``search`` found nothing for that no other tool result or report line
+    mentions, plus the queries that missed."""
+    missed = [(c, t) for c, t in results if c.tool == "search" and t.startswith(_NO_HITS)]
+    seen = " ".join([t for _, t in results if not t.startswith(_NO_HITS)]
+                    + [ln.text for ln in (report.lines if report else [])]).casefold()
+    goal_words = set(_words(goal))
+    unfound: list[str] = []
+    for _, t in missed:
+        unfound += [w for w in _words(t.split(": ", 1)[1]) if w in goal_words and w not in seen and w not in unfound]
+    return unfound, [str((c.args or {}).get("text", "")) for c, _ in missed]
+
+
 _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
 _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
 _LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-owned
@@ -1629,6 +1646,13 @@ class Engine:
             # R87 T2: "missing-x" escalations alone are a give_up in all but name
             self._general_give_up(ctx, " ".join(x.question for x in turn.escalations), record)
             return
+        if turn.done and not turn.actions:
+            unfound, queries = _unfound_goal_words(self.state(job).goal, results, turn.report)
+            if unfound:  # R87 T3: a report on a nearby topic is not an answer
+                self._general_give_up(
+                    ctx, f"Nothing on file mentions: {', '.join(unfound)}. Searched for: {', '.join(queries)}.", record
+                )
+                return
         decision = Decision(actions=turn.actions, waits=turn.waits, escalations=turn.escalations,
                             plan_diff=None, done=turn.done, report=turn.report)
         self._append(ctx, EventKind.decision, {
