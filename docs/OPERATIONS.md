@@ -32,3 +32,12 @@ See `examples/project.csv` (fictional data).
 steps `--days` forward as fast as the work allows. `--clock real` starts that clock at the current
 wall-clock time instead (exclusive with `--start`). The clock still steps, it does not wait; the
 `daemon` below is what wakes a job as real time passes.
+
+## Daemon
+
+`keystone daemon "<goal>" --seed seed.json --interval 300` starts one standing job on the wall
+clock; every tick polls the real channels (when `connectors.toml` exists) and wakes what is due.
+Run it again without a goal to resume the same run (`runs/daemon`, or `--workdir`). Ctrl-C or
+SIGTERM stops it after the current tick. `--max-iterations N` stops after N ticks. A failing tick
+is logged (scrubbed) and retried next interval. It takes the single-writer lock, so `serve`
+cannot touch the same run at the same time.

@@ -634,3 +634,19 @@ def test_cli_job_clock_real_starts_now_and_refuses_start(tmp_path, monkeypatch):
     res = runner.invoke(app, [*base, "--clock", "real"])
     assert res.exit_code == 0, res.output
     assert seen["start"][:10] == datetime.date.today().isoformat()
+
+
+def test_daemon_one_tick_then_resumes_and_a_second_process_is_locked_out(tmp_path):
+    from keystone_agent.lock import single_writer
+
+    wd = tmp_path / "d"
+    base = ["daemon", "--workdir", str(wd), "--config", str(write_config(tmp_path)),
+            "--interval", "0", "--max-iterations", "1"]
+    res = runner.invoke(app, [*base, "Summarise the factory test of SWGR-2A"])
+    assert res.exit_code == 0 and "stopped after 1 tick" in res.output, res.output
+    res = runner.invoke(app, base)  # no goal: resumes the run on disk
+    assert res.exit_code == 0 and "stopped after 1 tick" in res.output, res.output
+    with single_writer(wd):
+        res = runner.invoke(app, base)
+    assert res.exit_code == 2 and "another keystone process" in res.output
+    assert runner.invoke(app, ["daemon", "--workdir", str(tmp_path / "new")]).exit_code != 0  # no goal

@@ -464,6 +464,18 @@ def _job_lines(sim: Simulation) -> list[str]:
     return lines
 
 
+def _job_scenario(goal: str, seed: list[Path] | None, start: str, days: int, auto_approve: bool) -> Scenario:
+    seeds = [str(p.resolve()) for p in seed] if seed else list(_JOB_SEEDS)
+    try:
+        return Scenario.model_validate({
+            "id": "job", "tier": "G", "seed_file": seeds[0], "seed_overlay": seeds[1:] or None,
+            "start": start, "job": goal, "end": f"day+{days}",
+            "approvals": {"mode": "auto_after" if auto_approve else "manual", "delay_hours": 2},
+        })
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+
+
 @app.command()
 def job(
     goal: Annotated[str, typer.Argument(help="The job in plain English.")],
@@ -496,15 +508,7 @@ def job(
         raise typer.BadParameter("--clock real starts now; drop --start")
     start = datetime.now().replace(second=0, microsecond=0).isoformat() if clock == "real" else (
         start or "2027-01-11T09:00:00")
-    seeds = [str(p.resolve()) for p in seed] if seed else list(_JOB_SEEDS)
-    try:
-        scenario = Scenario.model_validate({
-            "id": "job", "tier": "G", "seed_file": seeds[0], "seed_overlay": seeds[1:] or None,
-            "start": start, "job": goal, "end": f"day+{days}",
-            "approvals": {"mode": "auto_after" if auto_approve else "manual", "delay_hours": 2},
-        })
-    except ValueError as e:
-        raise typer.BadParameter(str(e)) from e
+    scenario = _job_scenario(goal, seed, start, days, auto_approve)
     cfg = _load(config, profile, mode)
     run_dir = workdir if workdir is not None else _runs() / "job"
     with _locked(run_dir):
@@ -522,6 +526,57 @@ def job(
             raise typer.Exit(2) from None
         finally:
             sim.close()
+
+
+@app.command()
+def daemon(
+    goal: Annotated[str | None, typer.Argument(help="The standing job (not needed to resume a run).")] = None,
+    seed: Annotated[list[Path] | None, typer.Option(help="Seed JSON file(s), as for `job`.")] = None,
+    interval: Annotated[float, typer.Option(help="Seconds between ticks.")] = 300,
+    days: Annotated[int, typer.Option(help="How long the job may run, in days.")] = 365,
+    max_iterations: Annotated[int | None, typer.Option(help="Stop after this many ticks (default: run until stopped).")] = None,
+    mode: Annotated[str, typer.Option(help="live or record.")] = "live",
+    workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/daemon).")] = None,
+    config: ConfigOpt = None,
+    profile: ProfileOpt = None,
+) -> None:
+    """Run one job in the background on the wall clock: each tick polls the real channels
+    (when connectors.toml exists) and wakes whatever is due. Resumes its run after a stop.
+    Ctrl-C or SIGTERM stops it cleanly. Tier-2 actions wait for a person (see docs/OPERATIONS.md)."""
+    import signal
+    import threading
+
+    from keystone_agent.daemon import run_loop
+    from keystone_agent.logs import setup_logging
+
+    if mode not in ("live", "record"):
+        raise typer.BadParameter("mode must be live or record")
+    run_dir = workdir if workdir is not None else _runs() / "daemon"
+    resuming = (run_dir / "run.json").is_file()
+    if not resuming and not goal:
+        raise typer.BadParameter("a goal is needed to start a new daemon run")
+    scenario = _job_scenario(goal or "", seed, datetime.now().replace(second=0, microsecond=0).isoformat(),
+                             days, False)
+    cfg = _load(config, profile, mode)
+    ccfg = load_connector_config()
+    setup_logging()
+    stop = threading.Event()
+    old = {sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
+    with _locked(run_dir), contextlib.ExitStack() as undo:
+        for sig, handler in old.items():
+            undo.callback(signal.signal, sig, handler)
+        planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
+        kw = {"repo_root": REPO_ROOT, "connectors": (ccfg, build_adapters(ccfg)) if ccfg else None}
+        if resuming:
+            sim = Simulation.resume(run_dir, planner, extractor, scenario=scenario, **kw)
+        else:
+            sim = Simulation(scenario, run_dir, planner, extractor, **kw)
+            sim.start_job()
+        try:
+            ticks = run_loop(sim, interval, stop, max_iterations)
+        finally:
+            sim.close()
+    typer.echo(f"daemon stopped after {ticks} tick(s); run in {run_dir}")
 
 
 @app.command()
