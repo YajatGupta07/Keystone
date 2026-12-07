@@ -542,11 +542,11 @@ def _daemon_scenario(run_dir: Path) -> Scenario:
                          meta["days"], False)
 
 
-def _resume_daemon_run(run_dir: Path, planner, extractor) -> Simulation:
+def _resume_daemon_run(run_dir: Path, planner, extractor, recover: bool = True) -> Simulation:
     ccfg = load_connector_config()
     return Simulation.resume(
         run_dir, planner, extractor, scenario=_daemon_scenario(run_dir), repo_root=REPO_ROOT,
-        connectors=(ccfg, build_adapters(ccfg)) if ccfg else None)
+        connectors=(ccfg, build_adapters(ccfg)) if ccfg else None, recover=recover)
 
 
 @app.command()
@@ -598,9 +598,12 @@ def daemon(
             finally:
                 sim.close()
 
+    first = [True]  # the first tick after this process starts recovers (a crash may have left work half done)
+
     def tick() -> str:
         with single_writer(run_dir):
-            sim = _resume_daemon_run(run_dir, planner, extractor)
+            sim = _resume_daemon_run(run_dir, planner, extractor, recover=first[0])
+            first[0] = False
             try:
                 res = sim.step_until(utc_now())
                 return f"{res['stopped']}, {len(sim.awaiting_approvals())} approval(s) waiting"

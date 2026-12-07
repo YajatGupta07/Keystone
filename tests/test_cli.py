@@ -681,3 +681,27 @@ def test_daemon_tick_then_approve_on_the_same_workdir(tmp_path, monkeypatch):
     assert runner.invoke(app, ["approve", ids[0], "--workdir", str(wd), *cfg]).exit_code == 2  # not waiting now
     res = runner.invoke(app, ["daemon", "--workdir", str(wd), *cfg, "--interval", "0", "--max-iterations", "1"])
     assert res.exit_code == 0, res.output  # the next tick carries on
+
+
+def test_quiet_daemon_ticks_add_no_ledger_events_and_call_no_model(tmp_path):
+    from keystone_agent.export import records_for
+
+    wd = tmp_path / "d"
+    cfg = ["--config", str(write_config(tmp_path))]
+
+    def stats():
+        ev = [r for r in records_for(wd) if r["record"] == "ledger_event"]
+        return len(ev), sum(len(e["payload"].get("llm", [])) for e in ev)
+
+    def ticks(n):
+        res = runner.invoke(app, ["daemon", "--workdir", str(wd), *cfg, "--interval", "0", "--max-iterations", str(n)])
+        assert res.exit_code == 0, res.output
+        return stats()
+
+    assert runner.invoke(app, ["daemon", A3_GOAL, "--workdir", str(wd), *cfg, "--start", "2027-01-11T09:00:00",
+                               "--interval", "0", "--max-iterations", "1"]).exit_code == 0
+    start = stats()
+    one = ticks(1)  # a process's first tick still recovers: it adds its restart events
+    four = ticks(4)  # ...and the three quiet ticks after it add nothing
+    assert one[0] > start[0] and four[0] - one[0] == one[0] - start[0]
+    assert four[1] == one[1] == start[1]  # no model call

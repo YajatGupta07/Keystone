@@ -46,8 +46,9 @@ Each tick takes the run's lock, reopens the run from disk, polls the real channe
 `keystone approve`. A tick that finds the lock taken is skipped. A tick that fails is logged
 (scrubbed; one ERROR per streak) and retried with a doubling wait, capped at 1 hour.
 Ctrl-C stops it after the current tick (SIGTERM does too, on POSIX only; on Windows use Ctrl-C or
-stop the process). `--max-iterations N` stops after N ticks. Each tick reopens the run the way a
-restart does, so the ledger gets a `restart` event per tick and the job is woken each time.
+stop the process). `--max-iterations N` stops after N ticks. The first tick after the process starts recovers like a restart
+(reconciles anything a crash left half done); later ticks reopen quietly: with nothing due and no
+new mail they add no ledger events and call no model.
 
 ## Install
 
@@ -126,7 +127,6 @@ again. Publish the app (or use an internal Workspace app) to avoid the weekly re
 ## Not yet
 
 - `approve`/`approvals` work on daemon runs only, not on `keystone job` runs or `serve` runs.
-- A daemon tick wakes the job every time; a quiet job may cost a model call per tick (not measured).
 - The lock covers `job`, `serve`, `daemon` and `approve`; `run`, `resume` and `serve-world` are not locked.
 - No service wrapper (systemd / Windows service); run the daemon under your own supervisor.
 - `import` covers the seed tables only (no policies or documents); no incremental re-import.

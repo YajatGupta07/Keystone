@@ -721,3 +721,30 @@ def test_failing_ack_adds_one_escalation_not_one_per_poll(tmp_path):
         assert len(escs) == 1
     finally:
         s.close()
+
+
+def test_quiet_resume_adds_no_events_and_inbound_mail_wakes_the_job(tmp_path):
+    s, adapters = vsim(tmp_path, auto_approve=False)
+    try:
+        s.start_job()
+    finally:
+        s.close()
+    count = lambda x: len(x.ledger.events())  # noqa: E731
+
+    def reopen():
+        return Simulation.resume(tmp_path, gw(), gw(), scenario=load_scenario(A3), recover=False,
+                                 connectors=(VENDOR_CONFIG, adapters))
+
+    q = reopen()
+    try:
+        before = count(q)
+        for _ in range(3):
+            q.step_until(q.clock.now() + timedelta(minutes=5))
+        assert count(q) == before  # nothing due, nothing polled: no restart, no wake
+        adapters["gmail"].inbound = [InboundItem(
+            channel="gmail", external_id="g9", kind="message", sender="volta@example.test",
+            thread_ref=None, subject="Re: submittal", body="We ship Friday.")]
+        q.step_until(q.clock.now() + timedelta(minutes=5))
+        assert count(q) > before  # the new mail woke the job
+    finally:
+        q.close()

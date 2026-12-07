@@ -277,7 +277,11 @@ class Simulation:
         """Reopen a run whose process is gone (a real kill): same databases, same run id (so
         the external keys match what the dead process sent), clock and timers from
         ``sim_state.json``, router rebuilt from ``connectors=`` for a live run. The job is then
-        woken with ``restart``, which reconciles first (spec 6.3). Errors are ``ValueError``."""
+        woken with ``restart``, which reconciles first (spec 6.3). Errors are ``ValueError``.
+
+        ``recover=False`` (a keyword) skips that restart and wake: for reopening a run this same
+        process closed cleanly a moment ago (the daemon's later ticks), where nothing died."""
+        recover = kw.pop("recover", True)
         workdir = Path(workdir)
         try:
             meta = json.loads((workdir / "run.json").read_text())
@@ -306,7 +310,7 @@ class Simulation:
             kw["scenario"] = find_scenario(kw.get("repo_root") or REPO_ROOT, meta["scenario"])
         sim = cls(workdir=workdir, planner=planner, extractor=extractor, _resume=True, **kw)
         try:
-            sim._restore(now, pending, job_id, restarts, npc_done, fault_rules)
+            sim._restore(now, pending, job_id, restarts, npc_done, fault_rules, recover)
         except BaseException:
             sim.close()
             raise
@@ -314,7 +318,7 @@ class Simulation:
 
     def _restore(
         self, now: datetime, pending: list, job_id: str, restarts: int, npc_done: set,
-        fault_rules: list[dict],
+        fault_rules: list[dict], recover: bool = True,
     ) -> None:
         self._clock.advance_to(now)
         for at, payload in pending:
@@ -345,7 +349,8 @@ class Simulation:
                 if i.approval_id and i.approval_id not in awaiting
             } | {p["approval_id"] for _, p in pending if p["kind"] == "approve"}
             self._overdue_scheduled = {p["approval_id"] for _, p in pending if p["kind"] == "overdue"}
-            self.restart()  # logs ``restart``, wakes the job: the outbox reconciles first
+            if recover:
+                self.restart()  # logs ``restart``, wakes the job: the outbox reconciles first
         if self._poller is not None:
             self._process_requests()  # a request left ``starting``, acks still owed
         self._save_state()
