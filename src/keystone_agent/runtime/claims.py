@@ -53,6 +53,7 @@ __all__ = [
     "grounding_tokens",
     "msg_fact",
     "outbound_times",
+    "record_row_text",
 ]
 
 RECORD_ENTITIES = (
@@ -89,6 +90,13 @@ def field_quote_matches(quote: str, data: dict) -> bool:
         pos = m.end()
     return bool(pairs) and all(k in data and data[k] is not None and str(data[k]) == v.strip()
                                for k, v in pairs)
+
+
+def record_row_text(entity: str, rec: dict) -> str:
+    """R87 T1: a record as the general agent's read tools print it (``equipment GEN-2A: {...}``),
+    so a quote copied from a tool result can be checked against the same text."""
+    body = {k: v for k, v in rec.items() if k != "history"}
+    return normalize_text(f"{entity} {rec['id']}: " + json.dumps(body, ensure_ascii=False, default=str))
 
 
 def flatten_record(data: dict, include_history: bool = False) -> str:
@@ -186,6 +194,15 @@ class EvidenceResolver:
                 continue
         return None
 
+    def _row_text(self, id_: str) -> str:
+        """R87 T1: the tool-row text of the entity record holding ``id_``."""
+        for entity in RECORD_ENTITIES:
+            try:
+                return record_row_text(entity, self.world.records_get(entity, id_))
+            except KeyError:
+                continue
+        return ""
+
     def text_of(self, ref: EvidenceRef) -> str | None:
         """The normalised text a ref points at, or None if it points at nothing."""
         if ref.kind == "message":
@@ -236,7 +253,7 @@ class EvidenceResolver:
                 data = self._record(ref.id)
                 return data is not None and (card_quote_matches(
                     quote, ref.id, data, self._outbound_times(ref.id, quote)
-                ) or field_quote_matches(quote, data))
+                ) or field_quote_matches(quote, data) or bool(cut and cut in self._row_text(ref.id)))
             # the planner quotes the card's COMMS line (R63) or NEW FACTS line (R67)
             msg = self.world.mail_read(ref.id)
             return comms_quote_matches(quote, ref.id, self._msg_fact) or facts_quote_matches(

@@ -9,6 +9,7 @@ from keystone_agent.runtime.claims import (
     check_report,
     flatten_record,
     grounding_tokens,
+    record_row_text,
 )
 from keystone_agent.runtime.decisions import EvidenceRef, Report, ReportLine
 from keystone_agent.runtime.ledger import Ledger
@@ -314,3 +315,23 @@ def test_a_record_ref_resolves_an_activity_id(ctx, tmp_path):
     assert resolver.resolves(rec(act)) and not resolver.resolves(rec("NOPE"))
     hashes = cited_content_sha256(resolver.world.store, [rec(act), rec("NOPE")])
     assert hashes[f"record:{act}"] is not None and hashes["record:NOPE"] is None
+
+
+def test_exact_tool_row_quotes_resolve(ctx):
+    """R87 T1: a quote copied from the general agent's `entity ID: {json}` tool row resolves."""
+    resolver, _ = ctx
+    gen = resolver.world.records_get("equipment", "GEN-2A")
+    row = record_row_text("equipment", gen)
+    assert resolver.resolves(rec("GEN-2A", row))
+    sub = resolver.world.records_get("submittal", "S-236426-01")
+    cut = record_row_text("submittal", sub)
+    cut = cut[: cut.index('"promised_firm"') + len('"promised_firm"')]
+    assert resolver.resolves(rec("S-236426-01", cut))
+    assert resolver.resolves(rec("S-236426-01", cut + "…"))
+
+
+def test_changed_or_misattributed_tool_row_does_not_resolve(ctx):
+    resolver, _ = ctx
+    row = record_row_text("submittal", resolver.world.records_get("submittal", "S-236426-01"))
+    assert not resolver.resolves(rec("S-236426-01", row.replace('"V-POLAR"', '"ARCH"', 1)))
+    assert not resolver.resolves(rec("S-262300-01", row))

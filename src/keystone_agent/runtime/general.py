@@ -25,6 +25,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from keystone_agent.runtime.claims import record_row_text
 from keystone_agent.runtime.decisions import Action, Escalation, PlanStep, Report, WaitSpec
 from keystone_agent.runtime.policy import active_policies
 from keystone_agent.runtime.provenance import instruction_signals
@@ -101,11 +102,12 @@ def _flat(text: object, cap: int = 300) -> str:
 
 
 def _row(entity: str, rec: dict, cap: int = 300) -> str:
-    body = {k: v for k, v in rec.items() if k != "history"}
-    text = _flat(json.dumps(body, ensure_ascii=False, default=str), cap)
+    # R87 T1: one shared text, so a quote copied from a row resolves against the same string
+    head, _, body = record_row_text(entity, rec).partition(": ")
+    text = _flat(body, cap)
     if entity in _UNTRUSTED_ENTITIES:
-        return f"{entity} {rec.get('id')}: <<<UNTRUSTED {text} UNTRUSTED>>>"
-    return f"{entity} {rec.get('id')}: {text}"
+        return f"{head}: <<<UNTRUSTED {text} UNTRUSTED>>>"
+    return f"{head}: {text}"
 
 
 def _words(text: str) -> list[str]:
