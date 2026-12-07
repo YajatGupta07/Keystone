@@ -7,3 +7,11 @@
 (`connectors.toml`, tokens; read when the process starts) and `logs/`. Unset, nothing changes:
 `runs/` and `cassettes/` in the repo, `~/.config/keystone`, `~/.keystone/logs`. Prompts, scenarios
 and seeds always load from the package/repo.
+
+## One writer per state directory
+
+`keystone job` and `keystone serve` (and `daemon`) take an OS lock on `<run dir>.lock` (for example
+`runs/serve.lock`, next to the run directory) before they touch the ledger. A second process exits
+with code 2 and "another keystone process holds ...". The OS drops the lock when the process
+dies, so a crash leaves nothing to clean up. Use another `KEYSTONE_HOME` or `--workdir` to run two
+jobs side by side. Not locked yet: `run`, `resume`, `serve-world`.

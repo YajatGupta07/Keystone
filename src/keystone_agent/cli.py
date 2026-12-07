@@ -34,6 +34,7 @@ keystone server and read results from its trail and report.
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import json
 import os
@@ -67,6 +68,7 @@ from keystone_agent.host import Host, Mode, build_gateways, find_scenario
 from keystone_agent.llm import bench, routing_eval
 from keystone_agent.llm.cassette import CassetteCorrupt
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
+from keystone_agent.lock import LockHeld, single_writer
 from keystone_agent.logs import setup_logging
 from keystone_agent.mcp.keystone_server import build_keystone_server
 from keystone_agent.mcp.specialists_server import build_specialists_server
@@ -221,6 +223,17 @@ def _summary(scenario_id: str, mode: str, result: RunResult) -> list[str]:
 
 def _runs() -> Path:
     return state_path("runs", REPO_ROOT / "runs")
+
+
+@contextlib.contextmanager
+def _locked(run_dir: Path):
+    """Hold the single-writer lock on ``run_dir``; a second process exits 2 with a clear error."""
+    try:
+        with single_writer(run_dir):
+            yield
+    except LockHeld as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
 
 
 def _archive_previous_run(workdir: Path, force: bool) -> None:
@@ -467,20 +480,21 @@ def job(
         raise typer.BadParameter(str(e)) from e
     cfg = _load(config, profile, mode)
     run_dir = workdir if workdir is not None else _runs() / "job"
-    _archive_previous_run(run_dir, force)
-    planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
-    sim = Simulation(scenario, run_dir, planner, extractor, repo_root=REPO_ROOT)
-    try:
-        sim.start_job()
-        sim.step_until(until_quiet=not auto_approve)
-        for line in _job_lines(sim):
-            typer.echo(line)
-    except LLMUnavailable as e:
-        typer.echo(NEEDS_KEY, err=True)
-        typer.echo(str(e), err=True)
-        raise typer.Exit(2) from None
-    finally:
-        sim.close()
+    with _locked(run_dir):
+        _archive_previous_run(run_dir, force)
+        planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
+        sim = Simulation(scenario, run_dir, planner, extractor, repo_root=REPO_ROOT)
+        try:
+            sim.start_job()
+            sim.step_until(until_quiet=not auto_approve)
+            for line in _job_lines(sim):
+                typer.echo(line)
+        except LLMUnavailable as e:
+            typer.echo(NEEDS_KEY, err=True)
+            typer.echo(str(e), err=True)
+            raise typer.Exit(2) from None
+        finally:
+            sim.close()
 
 
 @app.command()
@@ -672,10 +686,11 @@ def serve(
         host = _host(config, mode, profile, approver)
     server = build_servers(host)["keystone"]
     try:
-        if http:
-            _serve_http(server, port, insecure_local)
-        else:
-            server.run("stdio")
+        with _locked(_runs() / "serve"):
+            if http:
+                _serve_http(server, port, insecure_local)
+            else:
+                server.run("stdio")
     finally:
         host.close()
 
