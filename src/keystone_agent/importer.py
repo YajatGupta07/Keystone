@@ -41,18 +41,31 @@ def _read(path: Path) -> dict[str, list[dict]]:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ImportErrors(["JSON input must be an object of lists, like a seed file"])
-        return {k: v for k, v in data.items() if not k.startswith("_") and k != "synthetic"}
+        tables = {k: v for k, v in data.items() if not k.startswith("_") and k != "synthetic"}
+        bad = [k for k, v in tables.items() if not (isinstance(v, list) and all(isinstance(r, dict) for r in v))]
+        if bad:
+            raise ImportErrors([f"{k}: must be a list of objects" for k in bad])
+        return tables
     if path.suffix.lower() != ".csv":
         raise ImportErrors([f"{path.name}: expected a .csv or .json file"])
     out: dict[str, list[dict]] = {}
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        if "table" not in (reader.fieldnames or []):
-            raise ImportErrors(["CSV needs a 'table' column (party, equipment, submittal, po, ...)"])
-        for row in reader:
-            kind = (row.pop("table") or "").strip()
-            row = {k: v.strip() for k, v in row.items() if k and v and v.strip()}
-            out.setdefault(kind, []).append(row)
+    errors: list[str] = []
+    try:
+        with path.open(newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            if "table" not in (reader.fieldnames or []):
+                raise ImportErrors(["CSV needs a 'table' column (party, equipment, submittal, po, ...)"])
+            for row in reader:
+                if row.pop(None, None):  # DictReader files cells beyond the header under None
+                    errors.append(f"line {reader.line_num}: more cells than the header has columns")
+                    continue
+                kind = (row.pop("table") or "").strip()
+                row = {k: v.strip() for k, v in row.items() if k and v and v.strip()}
+                out.setdefault(kind, []).append(row)
+    except csv.Error as e:
+        raise ImportErrors([f"{path.name}: not readable as CSV ({e})"]) from e
+    if errors:
+        raise ImportErrors(errors)
     return out
 
 
@@ -71,7 +84,7 @@ def import_table(path: Path) -> dict:
             if unknown := sorted(set(row) - set(fields)):
                 errors.append(f"{where}: unknown column(s) {', '.join(unknown)}")
                 continue
-            row = {k: (v.split(";") if isinstance(v, str) and get_origin(fields[k].annotation) is list else v)
+            row = {k: ([x.strip() for x in v.split(";") if x.strip()] if isinstance(v, str) and get_origin(fields[k].annotation) is list else v)
                    for k, v in row.items()}
             for k, f in fields.items():  # an empty CSV list cell is an empty list
                 if get_origin(f.annotation) is list:
@@ -91,6 +104,10 @@ def import_table(path: Path) -> dict:
                 seed.setdefault(kind, []).append(model.model_validate(row).model_dump(mode="json"))
             except ValidationError as e:
                 errors += [f"{where}: {'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()]
+    for kind, rows in seed.items():
+        if isinstance(rows, list):
+            dupes = sorted({r["id"] for r in rows if [x["id"] for x in rows].count(r["id"]) > 1})
+            errors += [f"{kind}: duplicate id {d!r}" for d in dupes]
     ids = {k: {r["id"] for r in seed.get(k, [])} for k in _KINDS}
     for kind, refs in _REFS.items():
         for r in seed.get(kind, []):

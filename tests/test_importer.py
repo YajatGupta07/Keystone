@@ -46,3 +46,54 @@ def test_non_iso_date_and_dangling_vendor(tmp_path):
     with pytest.raises(ImportErrors) as e:
         import_table(bad)
     assert "not an ISO date" in str(e.value) and "matches no party" in str(e.value)
+
+
+AGENT = ('{"id":"KEYSTONE","org":"K","name":"K","role":"agent","email":"k@example.test",'
+         '"timezone":"UTC","language":"en"}')
+
+
+def _err(tmp_path, name, text):
+    f = tmp_path / name
+    f.write_text(text)
+    with pytest.raises(ImportErrors) as e:
+        import_table(f)
+    return str(e.value)
+
+
+def test_duplicate_ids_in_a_kind_are_an_error(tmp_path):
+    msg = _err(tmp_path, "d.json", '{"party":[' + AGENT + "," + AGENT + "]}")
+    assert "party: duplicate id 'KEYSTONE'" in msg
+
+
+def test_csv_row_with_extra_cells_is_rejected(tmp_path):
+    msg = _err(tmp_path, "x.csv", "table,id\nparty,P1,surplus\n")
+    assert "more cells than the header" in msg
+
+
+def test_json_tables_must_be_lists_of_objects(tmp_path):
+    assert "party: must be a list of objects" in _err(tmp_path, "a.json", '{"party": {"id": "x"}}')
+    assert "po: must be a list of objects" in _err(tmp_path, "b.json", '{"po": ["PO-1"]}')
+
+
+def test_semicolon_list_items_are_stripped(tmp_path):
+    f = tmp_path / "a.csv"
+    f.write_text(
+        "table,id,name,duration_days,predecessors,org,role,email,timezone,language\n"
+        "activity,A2,Set,5, A1 ; A0 ;,,,,,\n"
+        "party,KEYSTONE,K,,,K,agent,k@example.test,UTC,en\n")
+    assert import_table(f)["activity"][0]["predecessors"] == ["A1", "A0"]
+
+
+def test_unreadable_input_is_an_import_error_the_cli_reports_cleanly(tmp_path):
+    from typer.testing import CliRunner
+
+    from keystone_agent.cli import app
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    res = CliRunner().invoke(app, ["import", str(bad), "--out", str(tmp_path / "o.json")])
+    assert res.exit_code == 2 and "Traceback" not in res.output
+    binary = tmp_path / "bin.csv"
+    binary.write_bytes(b"\xff\xfe\x00table\x00")
+    res = CliRunner().invoke(app, ["import", str(binary), "--out", str(tmp_path / "o.json")])
+    assert res.exit_code == 2 and "Traceback" not in res.output
