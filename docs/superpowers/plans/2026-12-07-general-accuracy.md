@@ -76,3 +76,34 @@ Source: `docs/live-eval-2026-12-06.md` (15/25 and 18/25) and the model outputs i
 ## After (Opus)
 Review the diff, then a live eval on Groq of the failing goals plus a few passing ones:
 `uv run keystone eval-general --profile groq --mode live --only <ids> --out docs/general-eval-2026-12-07.md`.
+
+## Round 2 (from the live Groq eval, `docs/general-eval-2026-12-07.md`, 8/11 on gpt-oss-120b)
+
+Ledgers in `runs/general-eval/<goal>/ledger.db`.
+
+### T6 Schedule dates are grounded (ans-fat-date)
+The model answered right ("day 0 (2027-01-11)") but `check_report` dropped the line as
+`ungrounded:2027-01-11`: the schedule tool prints only day offsets, and an `activity` ref's text is just
+`<id> <name>`. Fix: (a) the general agent's `schedule` tool prints each start next to its offset, e.g.
+`early_start=day 0 (2027-01-11)`; (b) an `activity` ref's resolver text also holds those ISO dates. Use the
+codebase's existing day-offset -> date mapping (CPM / world calendar / scenario start). If there is none, or
+it is ambiguous (calendar vs working days), STOP and ask. Test: the exact line from the ledger, citing
+activity FAT-SWGR-2A, is kept; a line with a wrong date citing it is still dropped.
+
+### T7 Row quotes ignore JSON spacing (act-seismic)
+Quote `type": "seismic_certificate","status": "pending"` failed: the row has `", "` after the comma. In the
+T1 row check, compare with all whitespace removed on both sides (still a contiguous substring of that
+record's own row). Test with this exact quote on the real record it cited; a changed value still fails.
+
+### T8 A model-compiled report_items with nothing selected goes to the general agent (cant-clash)
+The LLM compiler returned `report_items` with `selector: {}` and `item_kind: null`, which matched all 11
+items and reported them as the answer to "Find deliveries that clash with crane slots." When the compile
+route is the model (`routed_by` model) and the spec is `report_items` with an empty selector and no
+item_kind, hand the job to the general agent instead (the same `engine_note {general}` path used today for
+specs nothing fits). Rule-routed jobs unchanged. Test: that spec from a fake compiler goes general; a
+model spec with a selector still runs report_items.
+
+### T9 An answer whose every line was dropped is not a silent "done"
+When a general report had lines and the claim check dropped all of them, also raise one escalation
+(reason `report_unverified`, about `job_scope`) listing the dropped line texts, so a person sees the
+unverified answer instead of an empty report. Test with a line citing nothing that resolves.
