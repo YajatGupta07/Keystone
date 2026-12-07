@@ -534,3 +534,16 @@ def test_a_report_after_searches_that_all_hit_is_unchanged(tmp_path):
         assert len(reports) == 1 and not state.refused
     finally:
         sim.close()
+
+
+def test_no_reply_escalation_stays_but_no_records_becomes_cannot_do(tmp_path):
+    sim = first_wake(tmp_path, scripted({"escalations": [esc("no_reply_from_vendor")]}))
+    try:
+        assert [e.reason for e in sim.engine.state(sim.job_id).escalations] == ["no_reply_from_vendor"]
+    finally:
+        sim.close()
+    sim = first_wake(tmp_path / "b", scripted({"escalations": [esc("no_records_found")]}))
+    try:
+        assert [e.reason for e in sim.engine.state(sim.job_id).escalations] == ["cannot_do"]
+    finally:
+        sim.close()

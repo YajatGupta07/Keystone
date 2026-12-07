@@ -270,7 +270,7 @@ _SILENCE_WORDS = re.compile(
 )
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # R87 T2: escalation reasons that only say "the data is not there"
-_MISSING_REASON = re.compile(r"^(missing|no|not_found|not_on_file|unavailable|lacks?|no_data)(_|$)")
+_MISSING_REASON = re.compile(r"^(missing|not_found|not_on_file|unavailable|lacks?|no_(data|records?|info|information|such))(_|$)")
 _NO_HITS = "no record or message contains"
 
 
