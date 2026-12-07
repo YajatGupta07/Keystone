@@ -41,3 +41,80 @@ Run it again without a goal to resume the same run (`runs/daemon`, or `--workdir
 SIGTERM stops it after the current tick. `--max-iterations N` stops after N ticks. A failing tick
 is logged (scrubbed) and retried next interval. It takes the single-writer lock, so `serve`
 cannot touch the same run at the same time.
+
+## Install
+
+`uv sync` in the repo (Python 3.12 is pinned), then `uv run keystone setup` for the first-run
+wizard (keys optional, default profile, connectors optional). Check with `uv run keystone demo`
+(replays a recording, needs no key).
+
+## Environment variables (names only; never put values in docs, tickets or logs)
+
+| Variable | Use |
+|---|---|
+| `KEYSTONE_HOME` | State directory (see above). |
+| `KEYSTONE_APPROVER` | Who the ledger records as approving. Unset: "unidentified". |
+| `KEYSTONE_HTTP_TOKEN` | Bearer token required by `serve --http` (unless `--insecure-local`). |
+| `KEYSTONE_PROFILE` | Default model profile. |
+| `GROQ_API_KEY`, `GEMINI_API_KEY` | Model keys (a trailing `S`, e.g. `GROQ_API_KEYS`, takes a comma-separated list). |
+
+## Starting it
+
+- `keystone serve` (stdio) or `keystone serve --http --port 8765` (127.0.0.1 only; needs the token):
+  the MCP server a person or agent client talks to.
+- `keystone daemon "<goal>" --seed seed.json`: the standing background job (above).
+- `keystone job "<goal>" --seed seed.json`: one run, stops at the first action that needs a person.
+
+## Approving Tier-2 actions
+
+Anything external or irreversible (sending mail, issuing a PO) waits in the ledger until a person
+approves it. Through the MCP server: `approvals` lists what waits (with a digest), `approve` /
+`reject` decide it. Set `KEYSTONE_APPROVER` so the ledger names you. If the world changed since
+the action was asked, the outcome is `stale` and nothing is sent; Keystone re-plans and asks again.
+Passing the digest from `approvals` makes a changed action fail instead of being approved blind.
+The daemon holds the run's lock, so to approve: stop the daemon, `keystone serve` against the same
+workdir, approve, restart the daemon (see "Not yet").
+
+## Where things live
+
+Under `$KEYSTONE_HOME` (or the repo default): `runs/<name>/ledger.db` (every decision and action,
+append-only), `runs/<name>/world.db`, `runs/archive/<UTC time>/<name>` (earlier runs moved aside
+when a new one starts; the newest `archive_keep` are kept), `logs/keystone.log` (rotating,
+secret-scrubbed), `cassettes/`, `config/connectors.toml` and tokens (owner-only).
+
+## Backup and export
+
+Stop the process (or copy while no writer holds `<run>.lock`) and copy the whole `$KEYSTONE_HOME`.
+`keystone export <run dir or scenario id> --out audit.jsonl [--format csv]` writes events, approvals
+(with approver) and sent messages for an auditor; it only reads.
+
+## Upgrading
+
+Databases carry a schema version (`PRAGMA user_version`, `dbversion.py`). A newer Keystone migrates
+an older file when it opens it. An older Keystone refuses a newer file ("upgrade Keystone"), and a
+SQLite file that is not Keystone's is refused. Back up first; there is no downgrade.
+
+## Common errors
+
+| Message | Fix |
+|---|---|
+| "another keystone process holds ...lock" | Another `job`/`serve`/`daemon` owns that run. Stop it, or use another `KEYSTONE_HOME` / `--workdir`. A crash never leaves a stale lock. |
+| `LLMUnavailable` (quota, 429, unreachable) | The provider refused or is down. Keystone retries on a schedule; set the other vendor's key (the profile falls back) or wait. Nothing was sent. |
+| `ReplayMiss` | `--mode replay` has no recording for this exact request. Use `--mode live` (needs a key) or `record`. |
+| `stale` approval / digest mismatch | The world changed after the action was asked. Re-read `approvals` and approve the new one. |
+| 401 from `serve --http` | The bearer token is missing or wrong (`Authorization: Bearer <token>`). |
+| "needs a model: set ..." | No key for the chosen profile; set the variable or run `keystone setup`. |
+
+## Google OAuth
+
+While the Google Cloud OAuth consent screen is in "Testing" status, Google expires the refresh
+token after 7 days: Gmail/Calendar then report `auth_error` and you must run the Google login
+again. Publish the app (or use an internal Workspace app) to avoid the weekly re-login.
+
+## Not yet
+
+- Approving while the daemon runs (needs one process that both polls and serves approvals).
+- The lock covers `job`, `serve` and `daemon`; `run`, `resume` and `serve-world` are not locked.
+- No service wrapper (systemd / Windows service); run the daemon under your own supervisor.
+- `import` covers the seed tables only (no policies or documents); no incremental re-import.
+- `KEYSTONE_HOME/config` is read when the process starts; changing the variable needs a restart.
