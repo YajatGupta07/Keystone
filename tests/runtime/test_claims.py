@@ -352,3 +352,10 @@ def test_schedule_dates_ground_an_activity_citation(ctx):
     bad = check_report(Report(lines=[line(f"{aid} starts on 2031-05-05.",
                                           EvidenceRef(kind="activity", id=aid))]), resolver, [], ids)
     assert bad.report.lines == []
+
+
+def test_row_quote_ignores_json_spacing_but_not_values(ctx):
+    """R87 T7: a quote that drops the space after a comma or colon still resolves."""
+    resolver, _ = ctx
+    assert resolver.resolves(rec("S-262300-01", 'quipment_id": "SWGR-2A","fab_lead_days":20'))
+    assert not resolver.resolves(rec("S-262300-01", 'quipment_id": "SWGR-2A","fab_lead_days":21'))

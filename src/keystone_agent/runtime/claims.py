@@ -99,6 +99,11 @@ def record_row_text(entity: str, rec: dict) -> str:
     return normalize_text(f"{entity} {rec['id']}: " + json.dumps(body, ensure_ascii=False, default=str))
 
 
+def _squash(text: str) -> str:
+    """R87 T7: all whitespace removed, so JSON spacing in a copied row quote does not matter."""
+    return "".join(text.split())
+
+
 def flatten_record(data: dict, include_history: bool = False) -> str:
     """Space-join ``str()`` of every scalar value, recursively (dict keys are not included).
     The ``history`` key is skipped unless ``include_history``."""
@@ -268,7 +273,7 @@ class EvidenceResolver:
                 data = self._record(ref.id)
                 return data is not None and (card_quote_matches(
                     quote, ref.id, data, self._outbound_times(ref.id, quote)
-                ) or field_quote_matches(quote, data) or bool(cut and cut in self._row_text(ref.id)))
+                ) or field_quote_matches(quote, data) or bool(cut and _squash(cut) in _squash(self._row_text(ref.id))))
             # the planner quotes the card's COMMS line (R63) or NEW FACTS line (R67)
             msg = self.world.mail_read(ref.id)
             return comms_quote_matches(quote, ref.id, self._msg_fact) or facts_quote_matches(
