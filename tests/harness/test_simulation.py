@@ -729,7 +729,7 @@ def test_quiet_resume_adds_no_events_and_inbound_mail_wakes_the_job(tmp_path):
         s.start_job()
     finally:
         s.close()
-    count = lambda x: len(x.ledger.events())  # noqa: E731
+    count = lambda x: len(x.ledger.events())
 
     def reopen():
         return Simulation.resume(tmp_path, gw(), gw(), scenario=load_scenario(A3), recover=False,
