@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,26 +21,36 @@ class LockHeld(RuntimeError):
     """Another Keystone process is already writing this state directory."""
 
 
+def _try_lock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 @contextmanager
-def single_writer(run_dir: Path) -> Iterator[None]:
+def single_writer(run_dir: Path, wait: float = 0) -> Iterator[None]:
+    """Hold the lock for the block; retry for up to ``wait`` seconds, then raise ``LockHeld``."""
     path = Path(run_dir).with_name(Path(run_dir).name + ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT)
     try:
-        try:
-            if sys.platform == "win32":
-                import msvcrt
-
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise LockHeld(
-                f"another keystone process holds {path}; stop it (or use a different "
-                "KEYSTONE_HOME / --workdir) and retry"
-            ) from None
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                _try_lock(fd)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise LockHeld(
+                        f"another keystone process holds {path}; stop it (or use a different "
+                        "KEYSTONE_HOME / --workdir) and retry"
+                    ) from None
+                time.sleep(0.25)
         yield
     finally:
         os.close(fd)  # closing the handle releases the lock on both platforms

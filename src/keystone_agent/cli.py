@@ -60,7 +60,8 @@ from keystone_agent.config import (
 )
 from keystone_agent.connectors import auth, build_adapters
 from keystone_agent.connectors.config import load_config as load_connector_config
-from keystone_agent.export import export_run
+from keystone_agent.daemon import utc_now
+from keystone_agent.export import export_run, records_for
 from keystone_agent.harness.runner import RunResult, grade, run_scenario
 from keystone_agent.harness.scenario import Scenario
 from keystone_agent.harness.simulation import REPO_ROOT, CrashHook, Simulation
@@ -506,7 +507,7 @@ def job(
         raise typer.BadParameter("clock must be sim or real")
     if clock == "real" and start is not None:
         raise typer.BadParameter("--clock real starts now; drop --start")
-    start = datetime.now().replace(second=0, microsecond=0).isoformat() if clock == "real" else (
+    start = utc_now().replace(second=0, microsecond=0).isoformat() if clock == "real" else (
         start or "2027-01-11T09:00:00")
     scenario = _job_scenario(goal, seed, start, days, auto_approve)
     cfg = _load(config, profile, mode)
@@ -528,10 +529,31 @@ def job(
             sim.close()
 
 
+_DAEMON_FILE = "daemon.json"  # what a daemon run was asked to do: goal, seeds, start and days
+
+
+def _daemon_scenario(run_dir: Path) -> Scenario:
+    """The run's scenario, rebuilt from ``daemon.json`` so start and end never move on a restart."""
+    try:
+        meta = json.loads((run_dir / _DAEMON_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise typer.BadParameter(f"{run_dir} is not a daemon run (no readable {_DAEMON_FILE})") from None
+    return _job_scenario(meta["goal"], [Path(x) for x in meta["seeds"]] or None, meta["start"],
+                         meta["days"], False)
+
+
+def _resume_daemon_run(run_dir: Path, planner, extractor) -> Simulation:
+    ccfg = load_connector_config()
+    return Simulation.resume(
+        run_dir, planner, extractor, scenario=_daemon_scenario(run_dir), repo_root=REPO_ROOT,
+        connectors=(ccfg, build_adapters(ccfg)) if ccfg else None)
+
+
 @app.command()
 def daemon(
     goal: Annotated[str | None, typer.Argument(help="The standing job (not needed to resume a run).")] = None,
     seed: Annotated[list[Path] | None, typer.Option(help="Seed JSON file(s), as for `job`.")] = None,
+    start: Annotated[str | None, typer.Option(help="Start time (ISO, UTC; default now).")] = None,
     interval: Annotated[float, typer.Option(help="Seconds between ticks.")] = 300,
     days: Annotated[int, typer.Option(help="How long the job may run, in days.")] = 365,
     max_iterations: Annotated[int | None, typer.Option(help="Stop after this many ticks (default: run until stopped).")] = None,
@@ -540,9 +562,10 @@ def daemon(
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
 ) -> None:
-    """Run one job in the background on the wall clock: each tick polls the real channels
-    (when connectors.toml exists) and wakes whatever is due. Resumes its run after a stop.
-    Ctrl-C or SIGTERM stops it cleanly. Tier-2 actions wait for a person (see docs/OPERATIONS.md)."""
+    """Run one job in the background on the wall clock. Each tick takes the run's lock, reopens
+    the run from disk, polls the real channels (when connectors.toml exists), wakes whatever is
+    due, and lets go, so `keystone approve` can work between ticks. Resumes its run after a
+    stop; start and end are kept from the first start. Ctrl-C stops it (SIGTERM too, on POSIX)."""
     import signal
     import threading
 
@@ -552,31 +575,106 @@ def daemon(
     if mode not in ("live", "record"):
         raise typer.BadParameter("mode must be live or record")
     run_dir = workdir if workdir is not None else _runs() / "daemon"
-    resuming = (run_dir / "run.json").is_file()
+    resuming = (run_dir / "run.json").is_file() and (run_dir / _DAEMON_FILE).is_file()
+    if resuming and (goal or seed or start):
+        raise typer.BadParameter("this run already exists: drop the goal/--seed/--start, or use a new --workdir")
     if not resuming and not goal:
         raise typer.BadParameter("a goal is needed to start a new daemon run")
-    scenario = _job_scenario(goal or "", seed, datetime.now().replace(second=0, microsecond=0).isoformat(),
-                             days, False)
     cfg = _load(config, profile, mode)
-    ccfg = load_connector_config()
     setup_logging()
     stop = threading.Event()
+    planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
+    with _locked(run_dir):  # a second daemon is refused here, at start-up
+        if not resuming:
+            began = start or utc_now().replace(second=0, microsecond=0).isoformat()
+            meta = {"goal": goal, "seeds": [str(p.resolve()) for p in seed or []], "start": began, "days": days}
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / _DAEMON_FILE).write_text(json.dumps(meta), encoding="utf-8")
+            ccfg = load_connector_config()
+            sim = Simulation(_daemon_scenario(run_dir), run_dir, planner, extractor, repo_root=REPO_ROOT,
+                             connectors=(ccfg, build_adapters(ccfg)) if ccfg else None)
+            try:
+                sim.start_job()
+            finally:
+                sim.close()
+
+    def tick() -> str:
+        with single_writer(run_dir):
+            sim = _resume_daemon_run(run_dir, planner, extractor)
+            try:
+                res = sim.step_until(utc_now())
+                return f"{res['stopped']}, {len(sim.awaiting_approvals())} approval(s) waiting"
+            finally:
+                sim.close()
+
     old = {sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
-    with _locked(run_dir), contextlib.ExitStack() as undo:
+    try:
+        ticks = run_loop(tick, interval, stop, max_iterations)
+    finally:
         for sig, handler in old.items():
-            undo.callback(signal.signal, sig, handler)
-        planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
-        kw = {"repo_root": REPO_ROOT, "connectors": (ccfg, build_adapters(ccfg)) if ccfg else None}
-        if resuming:
-            sim = Simulation.resume(run_dir, planner, extractor, scenario=scenario, **kw)
-        else:
-            sim = Simulation(scenario, run_dir, planner, extractor, **kw)
-            sim.start_job()
-        try:
-            ticks = run_loop(sim, interval, stop, max_iterations)
-        finally:
-            sim.close()
+            signal.signal(sig, handler)
     typer.echo(f"daemon stopped after {ticks} tick(s); run in {run_dir}")
+
+
+@app.command()
+def approvals(
+    workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/daemon).")] = None,
+) -> None:
+    """List the Tier-2 actions of a daemon run that still wait for a person. Reads only."""
+    run_dir = workdir if workdir is not None else _runs() / "daemon"
+    try:
+        recs = records_for(run_dir)
+    except RunMissing as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    pending = [r for r in recs if r["record"] == "approval" and r["decision"] == "pending"]
+    for r in pending:
+        typer.echo(f"{r['approval_id']}  {r['action_type']}  {r['key']}  asked {r['requested_at']}")
+    if not pending:
+        typer.echo("nothing waiting")
+
+
+@app.command()
+def approve(
+    approval_id: Annotated[str, typer.Argument(help="From `keystone approvals`.")],
+    workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/daemon).")] = None,
+    deny: Annotated[bool, typer.Option("--deny", help="Reject the action instead.")] = False,
+    note: Annotated[str, typer.Option(help="Why (recorded with a denial).")] = "denied from the command line",
+    wait: Annotated[float, typer.Option(help="Seconds to wait for a running daemon tick to let go.")] = 30,
+    mode: ModeOpt = "live",
+    config: ConfigOpt = None,
+    profile: ProfileOpt = None,
+) -> None:
+    """Approve (or --deny) one waiting Tier-2 action of a daemon run. The ledger records who:
+    $KEYSTONE_APPROVER, else the OS user; a different OS user is kept as claimed_by. The action
+    is carried out right away; the run continues at the daemon's next tick."""
+    from keystone_agent.host import clean_approver
+
+    run_dir = workdir if workdir is not None else _runs() / "daemon"
+    server = clean_approver(os.environ.get("KEYSTONE_APPROVER"))
+    user = clean_approver(getpass.getuser())
+    who = server or user or "unidentified"
+    claimed = user if server and user != server else None
+    cfg = _load(config, profile, mode)
+    planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
+    try:
+        with single_writer(run_dir, wait=wait):
+            sim = _resume_daemon_run(run_dir, planner, extractor)
+            try:
+                if approval_id not in sim.awaiting_approvals():
+                    typer.echo(f"approval {approval_id} is not waiting; see `keystone approvals`", err=True)
+                    raise typer.Exit(2)
+                if deny:
+                    sim.reject(approval_id, note, by=who, claimed_by=claimed)
+                    typer.echo(f"denied {approval_id} as {who}")
+                else:
+                    outcome = sim.approve(approval_id, by=who, claimed_by=claimed)
+                    typer.echo(f"approved {approval_id} as {who}: {outcome.status if outcome else 'restarted'}")
+            finally:
+                sim.close()
+    except LockHeld as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
 
 
 @app.command()
@@ -825,7 +923,7 @@ def bench_models(
     cases: Annotated[Path, typer.Option(help="Directory of bench case JSON files.")] = REPO_ROOT
     / "bench"
     / "prompts",
-    out_dir: Annotated[Path, typer.Option(help="Where the JSON results go.")] = Path("runs/bench"),
+    out_dir: Annotated[Path | None, typer.Option(help="Where the JSON results go (default runs/bench).")] = None,
 ) -> None:
     """Benchmark candidate models on extraction and decision cases."""
     api_key = None
@@ -863,6 +961,7 @@ def bench_models(
             f"{r.model:<24}{r.cases:>6}{r.valid_json_rate:>12.2f}{r.field_accuracy:>10.2f}"
             f"{r.p50_latency_ms:>10.0f}{r.unavailable:>9}"
         )
+    out_dir = out_dir or _runs() / "bench"
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{datetime.now().strftime('%Y%m%dT%H%M%S')}.json"
     path.write_text(json.dumps([r.model_dump() for r in rows], indent=2) + "\n", encoding="utf-8")

@@ -633,20 +633,51 @@ def test_cli_job_clock_real_starts_now_and_refuses_start(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.Scenario, "model_validate", lambda d: seen.update(d) or real(d))
     res = runner.invoke(app, [*base, "--clock", "real"])
     assert res.exit_code == 0, res.output
-    assert seen["start"][:10] == datetime.date.today().isoformat()
+    assert seen["start"][:10] == datetime.datetime.now(datetime.UTC).date().isoformat()
 
 
-def test_daemon_one_tick_then_resumes_and_a_second_process_is_locked_out(tmp_path):
+A3_GOAL = "Review the submittal log for Project Alpha, find submittals that threaten the schedule, chase the vendors, record promised dates, and escalate anything that stays silent."
+
+
+def test_daemon_resumes_with_the_same_start_and_end_and_refuses_a_second_holder(tmp_path):
     from keystone_agent.lock import single_writer
 
     wd = tmp_path / "d"
     base = ["daemon", "--workdir", str(wd), "--config", str(write_config(tmp_path)),
             "--interval", "0", "--max-iterations", "1"]
-    res = runner.invoke(app, [*base, "Summarise the factory test of SWGR-2A"])
+    res = runner.invoke(app, [*base, "Summarise the factory test of SWGR-2A", "--start", "2020-03-02T09:00:00"])
     assert res.exit_code == 0 and "stopped after 1 tick" in res.output, res.output
+    first = cli._daemon_scenario(wd)
     res = runner.invoke(app, base)  # no goal: resumes the run on disk
     assert res.exit_code == 0 and "stopped after 1 tick" in res.output, res.output
+    again = cli._daemon_scenario(wd)  # a restart does not slide the window
+    assert (again.start, again.end) == (first.start, first.end) == (
+        datetime.datetime(2020, 3, 2, 9), "day+365")
+    assert runner.invoke(app, [*base, "another goal"]).exit_code != 0  # run exists
     with single_writer(wd):
         res = runner.invoke(app, base)
     assert res.exit_code == 2 and "another keystone process" in res.output
     assert runner.invoke(app, ["daemon", "--workdir", str(tmp_path / "new")]).exit_code != 0  # no goal
+
+
+def test_daemon_tick_then_approve_on_the_same_workdir(tmp_path, monkeypatch):
+    from keystone_agent.lock import single_writer
+
+    monkeypatch.setenv("KEYSTONE_APPROVER", "Priya")
+    wd = tmp_path / "d"
+    cfg = ["--config", str(write_config(tmp_path))]
+    res = runner.invoke(app, ["daemon", A3_GOAL, "--workdir", str(wd), *cfg, "--start", "2027-01-11T09:00:00",
+                              "--interval", "0", "--max-iterations", "1"])
+    assert res.exit_code == 0, res.output
+    listed = runner.invoke(app, ["approvals", "--workdir", str(wd)])
+    ids = [line.split()[0] for line in listed.output.splitlines() if line.strip() != "nothing waiting"]
+    assert ids, listed.output
+    with single_writer(wd):  # a tick (or another approver) is mid-write: refused, nothing changes
+        busy = runner.invoke(app, ["approve", ids[0], "--workdir", str(wd), *cfg, "--wait", "0"])
+    assert busy.exit_code == 2 and "another keystone process" in busy.output
+    res = runner.invoke(app, ["approve", ids[0], "--workdir", str(wd), *cfg])
+    assert res.exit_code == 0 and "approved" in res.output and "as Priya" in res.output, res.output
+    assert ids[0] not in runner.invoke(app, ["approvals", "--workdir", str(wd)]).output
+    assert runner.invoke(app, ["approve", ids[0], "--workdir", str(wd), *cfg]).exit_code == 2  # not waiting now
+    res = runner.invoke(app, ["daemon", "--workdir", str(wd), *cfg, "--interval", "0", "--max-iterations", "1"])
+    assert res.exit_code == 0, res.output  # the next tick carries on

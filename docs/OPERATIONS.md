@@ -8,13 +8,14 @@
 `runs/` and `cassettes/` in the repo, `~/.config/keystone`, `~/.keystone/logs`. Prompts, scenarios
 and seeds always load from the package/repo.
 
-## One writer per state directory
+## One writer per run directory
 
-`keystone job` and `keystone serve` (and `daemon`) take an OS lock on `<run dir>.lock` (for example
-`runs/serve.lock`, next to the run directory) before they touch the ledger. A second process exits
-with code 2 and "another keystone process holds ...". The OS drops the lock when the process
-dies, so a crash leaves nothing to clean up. Use another `KEYSTONE_HOME` or `--workdir` to run two
-jobs side by side. Not locked yet: `run`, `resume`, `serve-world`.
+`keystone job`, `keystone serve`, `keystone daemon` and `keystone approve` take an OS lock on
+`<run dir>.lock` (for example `runs/daemon.lock`, next to the run directory) before they touch the
+ledger. `serve` locks its own work directory (`runs/serve`). A second process exits with code 2 and
+"another keystone process holds ...". The OS drops the lock when the process dies, so a crash leaves
+nothing to clean up. Use another `KEYSTONE_HOME` or `--workdir` to run two jobs side by side.
+Not locked yet: `run`, `resume`, `serve-world`.
 
 ## Importing your project
 
@@ -30,17 +31,23 @@ See `examples/project.csv` (fictional data).
 
 `keystone job` runs on a simulated clock: it starts at `--start` (default 2027-01-11T09:00) and
 steps `--days` forward as fast as the work allows. `--clock real` starts that clock at the current
-wall-clock time instead (exclusive with `--start`). The clock still steps, it does not wait; the
+wall-clock time (UTC) instead (exclusive with `--start`). The clock still steps, it does not wait; the
 `daemon` below is what wakes a job as real time passes.
 
 ## Daemon
 
 `keystone daemon "<goal>" --seed seed.json --interval 300` starts one standing job on the wall
-clock; every tick polls the real channels (when `connectors.toml` exists) and wakes what is due.
-Run it again without a goal to resume the same run (`runs/daemon`, or `--workdir`). Ctrl-C or
-SIGTERM stops it after the current tick. `--max-iterations N` stops after N ticks. A failing tick
-is logged (scrubbed) and retried next interval. It takes the single-writer lock, so `serve`
-cannot touch the same run at the same time.
+clock (UTC). Its run lives in `runs/daemon` (or `--workdir`), and `daemon.json` there keeps the goal,
+seeds, start and length (`--days`, default 365), so a restart keeps the same start and end. Run it
+again without a goal to resume. A new daemon on a run that another daemon owns is refused at start-up.
+
+Each tick takes the run's lock, reopens the run from disk, polls the real channels (when
+`connectors.toml` exists), wakes what is due, and lets go. Between ticks the run is free for
+`keystone approve`. A tick that finds the lock taken is skipped. A tick that fails is logged
+(scrubbed; one ERROR per streak) and retried with a doubling wait, capped at 1 hour.
+Ctrl-C stops it after the current tick (SIGTERM does too, on POSIX only; on Windows use Ctrl-C or
+stop the process). `--max-iterations N` stops after N ticks. Each tick reopens the run the way a
+restart does, so the ledger gets a `restart` event per tick and the job is woken each time.
 
 ## Install
 
@@ -62,18 +69,23 @@ wizard (keys optional, default profile, connectors optional). Check with `uv run
 
 - `keystone serve` (stdio) or `keystone serve --http --port 8765` (127.0.0.1 only; needs the token):
   the MCP server a person or agent client talks to.
-- `keystone daemon "<goal>" --seed seed.json`: the standing background job (above).
+- `keystone daemon "<goal>" --seed seed.json`: the standing background job (below).
 - `keystone job "<goal>" --seed seed.json`: one run, stops at the first action that needs a person.
 
 ## Approving Tier-2 actions
 
 Anything external or irreversible (sending mail, issuing a PO) waits in the ledger until a person
-approves it. Through the MCP server: `approvals` lists what waits (with a digest), `approve` /
-`reject` decide it. Set `KEYSTONE_APPROVER` so the ledger names you. If the world changed since
-the action was asked, the outcome is `stale` and nothing is sent; Keystone re-plans and asks again.
-Passing the digest from `approvals` makes a changed action fail instead of being approved blind.
-The daemon holds the run's lock, so to approve: stop the daemon, `keystone serve` against the same
-workdir, approve, restart the daemon (see "Not yet").
+approves it. For a daemon run:
+
+    keystone approvals [--workdir DIR]            # what waits (read only)
+    keystone approve <approval_id> [--workdir DIR] [--deny --note "why"]
+
+`approve` waits up to 30 s (`--wait`) for a running tick to let go of the lock, applies the decision,
+and the run continues at the daemon's next tick. The ledger records `KEYSTONE_APPROVER` as the
+approver (else the OS user); a different OS user is kept as `claimed_by`. An action whose world
+changed since it was asked comes back `stale`: nothing is sent and Keystone asks again.
+Through the MCP server (`keystone serve`) the same decisions are the `approvals`, `approve` and
+`reject` tools, with an optional digest that makes a changed action fail instead of being approved.
 
 ## Where things live
 
@@ -113,8 +125,9 @@ again. Publish the app (or use an internal Workspace app) to avoid the weekly re
 
 ## Not yet
 
-- Approving while the daemon runs (needs one process that both polls and serves approvals).
-- The lock covers `job`, `serve` and `daemon`; `run`, `resume` and `serve-world` are not locked.
+- `approve`/`approvals` work on daemon runs only, not on `keystone job` runs or `serve` runs.
+- A daemon tick wakes the job every time; a quiet job may cost a model call per tick (not measured).
+- The lock covers `job`, `serve`, `daemon` and `approve`; `run`, `resume` and `serve-world` are not locked.
 - No service wrapper (systemd / Windows service); run the daemon under your own supervisor.
 - `import` covers the seed tables only (no policies or documents); no incremental re-import.
 - `KEYSTONE_HOME/config` is read when the process starts; changing the variable needs a restart.
