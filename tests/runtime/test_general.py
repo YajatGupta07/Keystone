@@ -429,3 +429,56 @@ def test_load_run_reads_meetings_from_a_real_run_dir(tmp_path):
         assert 'card meeting' in render_story("G", data)
     finally:
         sim.close()
+
+
+def scripted(*turns: dict):
+    """Compile says unsupported; the general agent returns each turn in order (the last repeats)."""
+    n = {"i": 0}
+
+    def respond(messages):
+        if "Compile it into one JobSpec" in messages[0]["content"]:
+            return json.dumps({"primitive": "unsupported", "reason": "x"})
+        turn = turns[min(n["i"], len(turns) - 1)]
+        n["i"] += 1
+        return json.dumps({**EMPTY, **turn})
+
+    return respond
+
+
+def esc(reason: str) -> dict:
+    return {"about": "job_scope", "question": f"Who is {reason}?", "options": [], "evidence": [],
+            "confidence": 0.9, "reason": reason}
+
+
+def first_wake(tmp_path, responder, job="Tell me about the widgets"):
+    sim = make(tmp_path, responder, job=job)
+    sim.start_job()
+    return sim
+
+
+def test_missing_data_escalation_becomes_cannot_do(tmp_path):
+    # R87 T2: "missing-x" alone means the same as give_up, so the job is marked cannot_do
+    sim = first_wake(tmp_path, scripted({"escalations": [esc("missing-insurance-records")]}))
+    try:
+        state = sim.engine.state(sim.job_id)
+        assert state.status == "blocked_on_human" and state.refused
+        (e,) = state.escalations
+        assert e.reason == "cannot_do" and "Who is missing-insurance-records?" in e.question
+        events = sim.ledger.events(sim.job_id)
+        assert any(x.kind is EventKind.engine_note and "general_gave_up" in x.payload for x in events)
+        assert outbound(sim) == [] and not any(x.kind is EventKind.report for x in events)
+    finally:
+        sim.close()
+
+
+def test_mixed_escalations_and_actions_are_left_alone(tmp_path):
+    sim = first_wake(tmp_path, scripted({"escalations": [esc("missing-x"), esc("vendor_silent")]}))
+    try:
+        assert sorted(e.reason for e in sim.engine.state(sim.job_id).escalations) == ["missing-x", "vendor_silent"]
+    finally:
+        sim.close()
+    sim = first_wake(tmp_path / "b", scripted({"escalations": [esc("missing-x")], "actions": [email("s1")]}))
+    try:
+        assert "cannot_do" not in [e.reason for e in sim.engine.state(sim.job_id).escalations]
+    finally:
+        sim.close()

@@ -268,6 +268,8 @@ _SILENCE_WORDS = re.compile(
     re.IGNORECASE,
 )
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# R87 T2: escalation reasons that only say "the data is not there"
+_MISSING_REASON = re.compile(r"^(missing|no|not_found|not_on_file|unavailable|lacks?|no_data)(_|$)")
 _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
 _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
 _LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-owned
@@ -1620,20 +1622,12 @@ class Engine:
             })
         assert turn is not None
         if turn.give_up:
-            score = deterministic("cannot_do")
-            self._escalate(
-                ctx,
-                Escalation(
-                    about="job_scope",
-                    question=f"Keystone cannot finish this job: {' '.join(turn.give_up.split())} "
-                    "Give it the missing data or access, rephrase the job, or handle it by hand?",
-                    options=["add the missing data", "rephrase the job", "handle it by hand"],
-                    confidence=score.value,
-                    reason="cannot_do",
-                ),
-                score=score,
-            )
-            self._append(ctx, EventKind.engine_note, {"general_gave_up": {"why": turn.give_up, "llm": [asdict(record)]}})
+            self._general_give_up(ctx, turn.give_up, record)
+            return
+        if (not turn.actions and not turn.done and turn.escalations
+                and all(_MISSING_REASON.match(re.sub(r"[-\s]", "_", x.reason.lower())) for x in turn.escalations)):
+            # R87 T2: "missing-x" escalations alone are a give_up in all but name
+            self._general_give_up(ctx, " ".join(x.question for x in turn.escalations), record)
             return
         decision = Decision(actions=turn.actions, waits=turn.waits, escalations=turn.escalations,
                             plan_diff=None, done=turn.done, report=turn.report)
@@ -1668,6 +1662,22 @@ class Engine:
                 "report": checked.report.model_dump(mode="json"),
                 "claims_dropped": [d.model_dump() for d in checked.dropped],
             })
+
+    def _general_give_up(self, ctx: _Wake, why: str, record) -> None:
+        score = deterministic("cannot_do")
+        self._escalate(
+            ctx,
+            Escalation(
+                about="job_scope",
+                question=f"Keystone cannot finish this job: {' '.join(why.split())} "
+                "Give it the missing data or access, rephrase the job, or handle it by hand?",
+                options=["add the missing data", "rephrase the job", "handle it by hand"],
+                confidence=score.value,
+                reason="cannot_do",
+            ),
+            score=score,
+        )
+        self._append(ctx, EventKind.engine_note, {"general_gave_up": {"why": why, "llm": [asdict(record)]}})
 
     def _duplicate_send(self, job_id: str, action: Action) -> bool:
         """R78: an email to a party this job already emailed (or has in flight) with the same
