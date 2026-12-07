@@ -47,7 +47,7 @@ def test_literal_entity_text_in_body_still_matches_itself():
 
 
 def test_control_char_quote_fails_with_clear_reason_in_fat():
-    body = "El FAT de SWGR-2A se aprobó el 2027-07-30"
+    body = "El FAT de SWGR-2A se aprobo el 2027-07-30"  # ASCII letter in the mail: a control char cannot stand for it
     mangled = "El FAT de SWGR-2A se aprob\x15 el 2027-07-30"
     r = FatReading(message_id="M", equipment_id="SWGR-2A", result="passed", quote=mangled)
     ok, why = verify_fat(r, body, date(2027, 8, 1), {"SWGR-2A"})
