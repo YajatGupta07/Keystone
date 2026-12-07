@@ -320,6 +320,24 @@ def run(
     raise typer.Exit(0 if ok else 1)
 
 
+@app.command("import")
+def import_cmd(
+    file: Annotated[Path, typer.Argument(help="Project table: .csv (with a table column) or .json.")],
+    out: Annotated[Path, typer.Option(help="Seed JSON to write; pass it to `keystone job --seed`.")],
+) -> None:
+    """Turn your project table into a seed file, checked before anything runs."""
+    from keystone_agent.importer import ImportErrors, import_table
+
+    try:
+        seed = import_table(file)
+    except (ImportErrors, OSError, ValueError) as e:
+        typer.echo(f"{file}: cannot import: {e}", err=True)
+        raise typer.Exit(2) from None
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(seed, indent=2), encoding="utf-8")
+    typer.echo(f"wrote {out}: " + ", ".join(f"{len(v)} {k}" for k, v in seed.items() if isinstance(v, list)))
+
+
 @app.command("gen-world")
 def gen_world(
     seed: Annotated[int, typer.Option(help="Generator seed; the same seed gives the same world.")],

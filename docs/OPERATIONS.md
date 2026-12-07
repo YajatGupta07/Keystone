@@ -15,3 +15,13 @@ and seeds always load from the package/repo.
 with code 2 and "another keystone process holds ...". The OS drops the lock when the process
 dies, so a crash leaves nothing to clean up. Use another `KEYSTONE_HOME` or `--workdir` to run two
 jobs side by side. Not locked yet: `run`, `resume`, `serve-world`.
+
+## Importing your project
+
+`keystone import project.csv --out seed.json`, then `keystone job "<goal>" --seed seed.json`.
+CSV has a `table` column (`party`, `equipment`, `activity`, `submittal`, `po`, `package`, `spec`,
+`item`) and one column per field of that record; empty cells are unset, list fields use `;`.
+JSON uses the seed shape (`{"party": [...], ...}`). The import checks required fields, ISO dates
+(YYYY-MM-DD), email shape, unknown columns, and that submittal/PO vendor and equipment ids exist,
+and lists every problem. Include a `KEYSTONE` party (role `agent`): the agent's own mailbox.
+See `examples/project.csv` (fictional data).
