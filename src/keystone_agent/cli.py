@@ -55,6 +55,7 @@ from keystone_agent.config import (
     ProviderConfig,
     active_profile,
     load_config,
+    state_path,
 )
 from keystone_agent.connectors import auth, build_adapters
 from keystone_agent.connectors.config import load_config as load_connector_config
@@ -218,6 +219,10 @@ def _summary(scenario_id: str, mode: str, result: RunResult) -> list[str]:
     return lines
 
 
+def _runs() -> Path:
+    return state_path("runs", REPO_ROOT / "runs")
+
+
 def _archive_previous_run(workdir: Path, force: bool) -> None:
     """Move a previous run out of the way (never delete it: the ledger is the audit trail)."""
     try:
@@ -261,7 +266,7 @@ def run(
     cfg = _fake_config(config, mode) if fake else _load(config, profile, mode)
     if fake:
         typer.echo(FAKE_BANNER)
-    run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / scenario.id
+    run_dir = workdir if workdir is not None else _runs() / scenario.id
     _archive_previous_run(run_dir, force)
     planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
     sp = _specialists(specialists)
@@ -461,7 +466,7 @@ def job(
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
     cfg = _load(config, profile, mode)
-    run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / "job"
+    run_dir = workdir if workdir is not None else _runs() / "job"
     _archive_previous_run(run_dir, force)
     planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
     sim = Simulation(scenario, run_dir, planner, extractor, repo_root=REPO_ROOT)
@@ -492,7 +497,7 @@ def story(
         scenario = find_scenario(REPO_ROOT, scenario_id)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
-    run_dir = run_dir if run_dir is not None else REPO_ROOT / "runs" / scenario.id
+    run_dir = run_dir if run_dir is not None else _runs() / scenario.id
     try:
         page = render_story(scenario.id, load_run(run_dir))
     except RunMissing as e:
@@ -519,7 +524,7 @@ def export(
     run_dir = Path(target)
     if not run_dir.is_dir():
         try:
-            run_dir = REPO_ROOT / "runs" / find_scenario(REPO_ROOT, target).id
+            run_dir = _runs() / find_scenario(REPO_ROOT, target).id
         except ValueError as e:
             raise typer.BadParameter(str(e)) from e
     try:
@@ -560,7 +565,7 @@ def resume(
         scenario = find_scenario(REPO_ROOT, scenario_id)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
-    run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / scenario.id
+    run_dir = workdir if workdir is not None else _runs() / scenario.id
     if not (run_dir / "run.json").is_file():  # before the key check: nothing to resume
         typer.echo(f"no run to resume in {run_dir}", err=True)
         raise typer.Exit(2)
@@ -612,7 +617,7 @@ def _host(
     config: Path | None, mode: Mode, profile: str | None = None, approver: str | None = None
 ) -> Host:
     return Host(
-        _load(config, profile, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT,
+        _load(config, profile, mode), _runs() / "serve", mode, repo_root=REPO_ROOT,
         approver=approver,
     )
 
@@ -661,7 +666,7 @@ def serve(
     every scenario runs on the TEST-ONLY scripted policy."""
     if fake:
         typer.echo(FAKE_BANNER, err=True)  # stderr: stdout carries the stdio protocol
-        host = Host(_fake_config(config, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT,
+        host = Host(_fake_config(config, mode), _runs() / "serve", mode, repo_root=REPO_ROOT,
                     approver=approver)
     else:
         host = _host(config, mode, profile, approver)
@@ -689,7 +694,7 @@ def serve_world(
     """Serve the "alpha-world" MCP server: the simulated project's read tools.
     --http needs KEYSTONE_HTTP_TOKEN (bearer token) unless --insecure-local."""
     # no model is called here, so skip the live key check (mode "replay" in _load)
-    host = Host(_load(config, None, "replay"), REPO_ROOT / "runs" / "serve", "live", repo_root=REPO_ROOT)
+    host = Host(_load(config, None, "replay"), _runs() / "serve", "live", repo_root=REPO_ROOT)
     try:
         host.load_scenario(scenario if Path(scenario).is_file() else find_scenario(REPO_ROOT, scenario).id)
     except ValueError as e:
@@ -828,7 +833,7 @@ def eval_general(
     planner, extractor = build_gateways(cfg, "general-eval", mode, REPO_ROOT)  # type: ignore[arg-type]
     rows = []
     for case in cases:
-        row = general_eval.run_goal(case, REPO_ROOT / "runs" / "general-eval" / case.id, planner, extractor)
+        row = general_eval.run_goal(case, _runs() / "general-eval" / case.id, planner, extractor)
         res = "n/a" if row.passed is None else ("PASS" if row.passed else "FAIL")
         typer.echo(f"{case.id:18} {res:5} {row.route:22} {row.calls:>3} calls {row.wall_s:6.1f} s  {row.detail}")
         rows.append(row)

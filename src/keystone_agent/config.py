@@ -9,6 +9,14 @@ from pydantic import BaseModel, Field
 
 DEFAULT_CONFIG_NAME = "keystone.toml"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+HOME_ENV = "KEYSTONE_HOME"
+
+
+def state_path(sub: str, default: Path) -> Path:
+    """Where runtime state ``sub`` (runs, cassettes, config, logs) lives: ``$KEYSTONE_HOME/<sub>``
+    when that variable is set, else ``default`` (today's location, so unset changes nothing)."""
+    home = os.environ.get(HOME_ENV)
+    return Path(home) / sub if home else default
 
 
 class ProviderConfig(BaseModel):

@@ -28,7 +28,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
-from keystone_agent.config import PROFILES, Config, LLMConfig, ProviderConfig
+from keystone_agent.config import HOME_ENV, PROFILES, Config, LLMConfig, ProviderConfig, state_path
 from keystone_agent.connectors import build_adapters
 from keystone_agent.connectors.config import CHANNELS
 from keystone_agent.connectors.config import load_config as load_connector_config
@@ -92,7 +92,14 @@ def build_gateways(
                 "profile_from_env": False})
     if mode != "live":
         path = config.cassette_path(scenario_id)
-        cassette = Cassette(path if path.is_absolute() else Path(repo_root) / path)
+        path = path if path.is_absolute() else Path(repo_root) / path
+        if os.environ.get(HOME_ENV) and not config.cassette_path(scenario_id).is_absolute():
+            # record writes under $KEYSTONE_HOME; replay prefers a recording there
+            home = state_path("cassettes", path) / config.cassette_path(scenario_id).relative_to(
+                config.paths.cassette_dir)
+            if mode == "record" or home.is_file():
+                path = home
+        cassette = Cassette(path)
 
     def gateway(cfg: ProviderConfig) -> Gateway:
         responder = None
