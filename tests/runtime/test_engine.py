@@ -7,6 +7,7 @@ import pytest
 
 from keystone_agent.harness.clock import VirtualClock, add_business_days
 from keystone_agent.harness.faults import FaultInjector, FaultRule, SimulatedCrash
+from keystone_agent.harness.invariants import check_invariants
 from keystone_agent.llm.cassette import Cassette
 from keystone_agent.llm.gateway import FakeProvider, Gateway, ReplayMiss
 from keystone_agent.runtime.decisions import Action, EvidenceRef
@@ -128,10 +129,9 @@ class Env:
             self.clock,
             self.outbox,
             Gate(),
-            T0.date(),
-        )
+            T0.date(), late_mode="planner")
 
-    def deliver(self, sender, body, msg_id=None, at=None):
+    def deliver(self, sender, body, msg_id=None, at=None, subject="Re: late submittal"):
         msg = Message(
             id=msg_id or self.world.next_message_id(),
             channel="email",
@@ -139,7 +139,7 @@ class Env:
             from_party=sender,
             to_party=AGENT_ID,
             sent_at=at or self.clock.now(),
-            subject="Re: late submittal",
+            subject=subject,
             body=body,
         )
         self.store.append(
@@ -732,11 +732,11 @@ def test_outage_in_step7_keeps_escalations_and_resubmits_next_wake(tmp_path):
         d["escalations"] = [
             {
                 "about": "V-STEADY",
-                "question": "V-STEADY is silent; call them?",
+                "question": "V-STEADY needs a call; call them?",
                 "options": ["call", "wait"],
                 "evidence": [{"kind": "record", "id": "S-263353-01"}],
                 "confidence": 0.8,
-                "reason": "vendor_silent",
+                "reason": "needs_call",
             }
         ]
         return d
@@ -748,7 +748,7 @@ def test_outage_in_step7_keeps_escalations_and_resubmits_next_wake(tmp_path):
     first = env.engine.wake(job, "start")
     assert first.error == "tool_unavailable"
     assert [(e.about, e.reason) for e in env.engine.state(job).escalations] == [
-        ("V-STEADY", "vendor_silent")
+        ("V-STEADY", "needs_call")
     ]
     assert env.engine.state(job).intents == {}
     assert env.engine.next_wake_at(job) == T0 + timedelta(hours=1)
@@ -1050,8 +1050,7 @@ def restarted(env, tmp_path, planner_fn, gate=None):
         env.clock,
         Outbox(ledger, world),
         gate or Gate(),
-        T0.date(),
-    )
+        T0.date(), late_mode="planner")
     return engine, ledger, world
 
 
@@ -1877,6 +1876,20 @@ def test_pay_invoice_goal_refused_without_llm_call(tmp_path):
     assert esc_ev.payload["confidence_signals"] == {"rule:scope": 1.0}
     assert env.engine.next_wake_at(job) is None
     assert not any(e.payload.get("llm") for e in env.ledger.events())
+
+
+def test_unsupported_commercial_goal_is_refused_in_code_as_cannot_do(tmp_path):
+    plan_calls = []
+    env = Env(tmp_path, planner(chase_late, calls=plan_calls))
+    job = env.engine.start_job("Cancel the order with Acme Cranes and rebook the rigging crew.")
+
+    env.engine.wake(job, "start")
+
+    state = env.engine.state(job)
+    assert plan_calls == [] and state.refused and env.outbound() == []
+    [esc] = state.escalations
+    assert (esc.about, esc.reason) == ("job_scope", "cannot_do")
+    assert env.engine.next_wake_at(job) is None
 
 
 def test_refused_job_never_wakes_again(tmp_path):
@@ -3050,15 +3063,14 @@ def test_non_silence_escalation_passes_unchanged(tmp_path):
     assert esc.reason == "price_choice" and _claims(env, job) == []
 
 
-def test_silence_claim_about_a_party_passes_unchanged(tmp_path):
+def test_silence_claim_about_a_party_is_checked_like_a_submittal(tmp_path):  # A10, audit 6
     claim = _silence_claim("V-STEADY is silent")
     env = Env(tmp_path, planner(lambda c: {**claim(c), "escalations": [
         {**claim(c)["escalations"][0], "about": "V-STEADY", "evidence": []}]}))
     job = env.engine.start_job(GOAL)
     env.engine.wake(job, "start")
-    assert [e.reason for e in env.engine.state(job).escalations if e.about == "V-STEADY"] == [
-        "vendor_silent"
-    ]
+    assert not [e for e in env.engine.state(job).escalations if e.about == "V-STEADY"]
+    assert any("unsupported_claim" in e.payload for e in env.events(job, EventKind.engine_note))
 
 
 def test_silence_claim_for_a_holder_who_replied_is_not_escalated(tmp_path):
@@ -3080,7 +3092,7 @@ def test_silence_claim_for_a_holder_who_replied_is_not_escalated(tmp_path):
     for n in (1, 2):
         env.world.mail_send("V-STEADY", f"Chase {n} S-263353-01", "Date?", None, f"k-{n}", about=["S-263353-01"])
     env.clock.advance_to(T0 + timedelta(hours=1))
-    env.deliver("V-STEADY", "Looking into it.")
+    env.deliver("V-STEADY", "Looking into S-263353-01.")
     env.engine.wake(job, "inbound")
     assert not [e for e in env.engine.state(job).escalations if e.about == "S-263353-01"]
     [(about, why)] = _claims(env, job)
@@ -3153,10 +3165,24 @@ def test_party_that_replied_after_the_last_chase_is_not_silent(tmp_path):
         "V-STEADY", "Chase 2 S-263353-01", "Date?", None, "k-2", about=["S-263353-01"]
     )
     env.clock.advance_to(T0 + timedelta(hours=1))
-    env.deliver("V-STEADY", "Looking into it.")
+    env.deliver("V-STEADY", "Looking into S-263353-01.")
     env.clock.advance_to(T0 + timedelta(days=7))
     env.engine.wake(job, "timer")
     assert not any(e.reason.startswith("vendor_silent") for e in env.engine.state(job).escalations)
+
+
+def test_reply_about_one_item_does_not_clear_silence_on_the_other(tmp_path):
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": {**VOLTA_FACTS, "submittal_ids": []}}))
+    job = env.engine.start_job(GOAL)
+    pair = ["S-262300-01", "S-262413-01"]
+    for k in ("k-1", "k-2"):
+        env.world.mail_send("V-VOLTA", "Chase", "Dates?", None, k, about=pair)
+    env.clock.advance_to(T0 + timedelta(hours=1))
+    env.deliver("V-VOLTA", "Our drawings for S-262300-01 go out next week.")
+    env.clock.advance_to(T0 + timedelta(days=7))
+    env.engine.wake(job, "timer")
+    silent = {e.about for e in env.engine.state(job).escalations if e.reason.startswith("vendor_silent")}
+    assert silent == {"S-262413-01"}
 
 
 def _far_wait(card):
@@ -3173,6 +3199,24 @@ def _chased_once(tmp_path, to="V-STEADY", sid="S-263353-01"):
     return env, job
 
 
+def test_follow_up_is_one_email_per_vendor_not_one_per_item(tmp_path):
+    """R71: a vendor holding two chased items gets a single follow-up naming both."""
+    facts = extractor({"V-VOLTA": {**VOLTA_FACTS, "submittal_ids": []}})
+    env = Env(tmp_path, planner(_far_wait), facts)
+    job = env.engine.start_job(GOAL)
+    env.clock.advance_to(T0 + timedelta(hours=2))
+    two = ["S-262300-01", "S-262413-01"]
+    env.world.mail_send("V-VOLTA", "Chase", "Dates?", None, "k-1", about=two)
+    env.engine.wake(job, "start")
+    env.clock.advance_to(_THU)
+    res = env.engine.wake(job, "timer")
+    for aid in res.awaiting:
+        env.engine.approve(aid)
+    sent = [m for m in env.outbound() if m.to_party == "V-VOLTA"]
+    assert len(sent) == 2 and sorted(sent[1].about) == two
+    assert all(sid in sent[1].body for sid in two) and "request number 2" in sent[1].body
+
+
 def test_next_wake_includes_the_next_allowed_follow_up(tmp_path):
     """R56: the engine wakes when the spacing rule allows the next chase, not at the
     model's own (later) wait."""
@@ -3183,7 +3227,7 @@ def test_next_wake_includes_the_next_allowed_follow_up(tmp_path):
 def test_no_follow_up_wake_after_a_reply(tmp_path):
     env, job = _chased_once(tmp_path)
     env.clock.advance_to(T0 + timedelta(hours=3))
-    env.deliver("V-STEADY", "On it.")
+    env.deliver("V-STEADY", f"On it for {_SID}.")
     env.engine.wake(job, "inbound")
     assert env.engine.next_wake_at(job) == datetime(2027, 2, 1, 9, 0)
 
@@ -3266,7 +3310,7 @@ def test_a_later_silence_cycle_is_escalated_again(tmp_path):
     env.engine.wake(job, "timer")  # the same wake again
     assert len(silent()) == 1
     env.clock.advance_to(env.clock.now() + timedelta(hours=1))
-    env.deliver("V-STEADY", "Looking into it.")
+    env.deliver("V-STEADY", "Looking into S-263353-01.")
     env.engine.wake(job, "inbound")
     env.clock.advance_to(env.clock.now() + timedelta(days=3))
     env.world.mail_send("V-STEADY", f"Chase 3 {sid}", "Date?", None, "k-3", about=[sid])
@@ -3401,7 +3445,7 @@ def test_engine_sends_the_due_follow_up_when_the_model_skips_it(tmp_path):
 def test_no_engine_follow_up_after_a_reply(tmp_path):
     env, job = _chased_once(tmp_path)
     env.clock.advance_to(T0 + timedelta(hours=3))
-    env.deliver("V-STEADY", "On it.")
+    env.deliver("V-STEADY", f"On it for {_SID}.")
     env.engine.wake(job, "inbound")
     env.clock.advance_to(_THU)
     env.engine.wake(job, "timer")
@@ -3697,7 +3741,7 @@ def test_a3_rechase_after_a_reply_still_escalates(tmp_path):
         extractor({"V-STEADY": {**VOLTA_FACTS, "submittal_ids": []}}),
     )
     env.clock.advance_to(T0 + timedelta(hours=1))
-    env.deliver("V-STEADY", "Looking into it.")
+    env.deliver("V-STEADY", "Looking into S-263353-01.")
     env.engine.wake(job, "inbound")
     assert _gate_reasons(env.engine, job) == ["gate:policy:POL-CADENCE-2"]
     assert _redundant(env, job) == []
@@ -3852,6 +3896,244 @@ def test_a13_a_planner_done_is_unchanged(tmp_path):
     job = env.engine.start_job(GOAL)
     env.engine.wake(job, "start")
     assert env.engine.state(job).status == "done" and not _engine_done(env, job)
+
+
+def _chase(env, sid, vendor, n):
+    env.world.mail_send(vendor, f"Chase {n} {sid}", "Date?", None, f"k-{sid}-{n}", about=[sid])
+
+
+def _idle_env(tmp_path, second_chase_for):
+    """A planner that never finishes: always done=false, no actions, one wait."""
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": VOLTA_FACTS}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", VOLTA_BODY)
+    for sid in ("S-263213-01", "S-263353-01", "S-236426-01"):
+        _chase(env, sid, env.submittal(sid)["vendor_id"], 1)
+    env.clock.advance_to(T0 + timedelta(days=3))
+    for sid in second_chase_for:
+        _chase(env, sid, env.submittal(sid)["vendor_id"], 2)
+    return env, job
+
+
+def test_idle_planner_job_is_closed_by_rule_after_silence_escalation(tmp_path):
+    env, job = _idle_env(tmp_path, ["S-263213-01", "S-263353-01", "S-236426-01"])
+    env.engine.wake(job, "inbound")
+    assert env.engine.state(job).status != "done"  # silence not yet due
+    env.clock.advance_to(add_business_days(T0 + timedelta(days=3), 2))
+    result = env.engine.wake(job, "timer")
+
+    state = env.engine.state(job)
+    assert result.done and state.status == "done"
+    silent = {e.about for e in state.escalations if e.reason.startswith("vendor_silent")}
+    assert silent == {"S-263213-01", "S-263353-01", "S-236426-01"}
+    assert [e for e in env.events(job, EventKind.engine_note) if "engine_done" in e.payload]
+    assert state.report.at_risk == ["S-262300-01"]  # CPM, as in the planner-done path
+    assert env.engine.next_wake_at(job) is None
+
+
+def test_rule_never_closes_while_a_vendor_window_is_open(tmp_path):
+    env, job = _idle_env(tmp_path, ["S-263213-01", "S-236426-01"])  # S-263353-01 chased only once
+    env.clock.advance_to(add_business_days(T0 + timedelta(days=3), 2))
+    env.engine.wake(job, "timer")
+    state = env.engine.state(job)
+    assert state.status != "done" and state.report is None
+    assert not [e for e in env.events(job, EventKind.engine_note)
+                if "engine_done" in e.payload]
+
+
+def test_a13_empty_scope_and_unanswered_goal_item_never_close(tmp_path):
+    calls = {"n": 0}
+
+    def fn(card):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"actions": [{"type": "send_email", "step_id": "ask-volta",
+                                 "target": {"party_id": "V-VOLTA"},
+                                 "args": {"subject": "Revised cable schedule for S-262300-01",
+                                          "body": "Please send the revised cable schedule.",
+                                          "about": ["S-262300-01"]},
+                                 "evidence": [{"kind": "record", "id": "S-262300-01"}],
+                                 "confidence": 0.9, "rationale": "goal"}],
+                    "waits": [{"what": "V-VOLTA reply", "until": "2027-01-25T09:00:00"}]}
+        return {"waits": [{"what": "V-VOLTA reply", "until": "2027-01-25T09:00:00"}]}
+
+    env = Env(tmp_path, planner(fn))
+    for sid in ("S-262300-01", "S-262413-01", "S-263213-01", "S-236426-01", "S-263353-01"):
+        env.store.append("entity_upsert", {"entity": "submittal", "id": sid, "data": {
+            **env.submittal(sid), "status": "approved_as_noted"}}, env.clock.now())
+    job = env.engine.start_job("Get V-VOLTA to send the revised cable schedule for submittal S-262300-01")
+    for a in env.engine.wake(job, "start").awaiting:
+        env.engine.approve(a)
+    for h in (1, 2):
+        env.clock.advance_to(T0 + timedelta(hours=h))
+        env.engine.wake(job, "timer")
+    assert env.engine.state(job).status != "done"
+    assert not _engine_done(env, job)
+
+
+def test_a13_a_scheduled_reconfirm_wake_blocks_the_close_even_when_escalated(tmp_path):
+    env, job = _a13(tmp_path)  # every late item escalated on decision 1
+    env.engine.wake(job, "start")
+    sub = env.submittal("S-262300-01")
+    env.store.append("entity_upsert", {"entity": "submittal", "id": "S-262300-01", "data": {
+        **sub, "promised_date": "2027-01-20", "status": "resubmit_promised",
+        "promised_firm": False}}, env.clock.now())
+    from keystone_agent.runtime.engine import _Wake
+    ctx = _Wake(job, env.clock.now(), set(), set())
+    env.engine._append(ctx, EventKind.engine_note, {"reconfirm": {
+        "submittal_id": "S-262300-01", "promised_date": "2027-01-20",
+        "at": (env.clock.now() + timedelta(days=3)).isoformat()}})
+    for _ in range(3):
+        env.clock.advance_to(env.clock.now() + timedelta(hours=1))
+        env.engine.wake(job, "timer")
+    assert env.engine.state(job).status != "done" and not _engine_done(env, job)
+
+
+def test_general_done_report_carries_cpm_at_risk_and_engine_lines(tmp_path):
+    from keystone_agent.runtime.planner import load_prompt
+
+    def resp(messages):
+        if messages[0]["content"] == load_prompt("compile"):
+            return json.dumps({"primitive": "unsupported", "reason": "a question"})
+        return json.dumps({"thought": "answer", "done": True, "report": {"lines": [
+            {"text": "S-262300-01 is due 2026-12-21.",
+             "evidence": [{"kind": "record", "id": "S-262300-01"}], "confidence": 0.9}],
+            "at_risk": []}})
+
+    env = Env(tmp_path, resp, extractor({"V-VOLTA": VOLTA_FACTS}))
+    env.deliver("V-VOLTA", VOLTA_BODY)
+    job = env.engine.start_job("Which submittals put the schedule at risk?")
+    env.engine.wake(job, "start")
+    st = env.engine.state(job)
+    assert env.engine._is_general_job(job) and st.status == "done"
+    assert "S-262300-01" in st.report.at_risk
+    assert any("S-262300-01 is at risk" in ln.text for ln in st.report.lines)
+
+
+def test_a4_a_planner_denial_or_wrong_date_does_not_suppress_the_engine_risk_line(tmp_path):
+    from keystone_agent.runtime.decisions import Report, ReportLine
+    from keystone_agent.runtime.engine import _Wake
+    from keystone_agent.specialists.cpm import RiskItem
+
+    env = Env(tmp_path, planner(wait_only), extractor({}))
+    job = env.engine.start_job(GOAL)
+    risk = [RiskItem(submittal_id="S-262300-01", at_risk=True, basis="vendor_date",
+                     arrival_day=50, late_start_day=40, margin_days=-10)]
+    ctx = _Wake(job, env.clock.now(), set(), set())
+    rep = Report(lines=[ReportLine(text="S-262300-01 has no schedule risk; it was due 2026-12-21.",
+                                   confidence=0.9, evidence=[EvidenceRef(kind="record", id="S-262300-01")])])
+    out = env.engine._with_engine_lines(ctx, env.engine.state(job), risk, env.engine._claim_check(job, rep, risk))
+    assert any("S-262300-01 is at risk" in ln.text for ln in out.report.lines)
+
+
+def test_card_truncation_drops_comms_before_protected_records(tmp_path):
+    from keystone_agent.runtime.engine import _Wake
+    from keystone_agent.runtime.planner import CARD_LIMIT, build_state_card
+    from keystone_agent.world.models import Message
+
+    env = Env(tmp_path, planner(wait_only))
+    for n in range(60):
+        m = Message(id=f"M-X{n:03}", channel="email", thread_id="T", from_party=f"V-FAKE{n:03}",
+                    to_party="keystone-agent", sent_at=T0, subject="hello", body="hi")
+        env.store.append("message_delivered", {"message": m.model_dump(mode="json")}, T0)
+    job = env.engine.start_job("Chase every submittal more than a week late and report schedule risk")
+    risk = env.engine._risk(_Wake(job_id=job, now=T0, seen_messages=set(), raised=set()))
+    card = build_state_card(env.engine.state(job), env.world, [], risk, set())
+    assert len(card) <= CARD_LIMIT and "more submittals omitted" not in card
+    assert "S-262300-01 equipment" in card and "more parties omitted" in card
+
+
+def test_a10_a_silence_claim_about_a_party_needs_the_rule_to_hold(tmp_path):
+    def fn(card):
+        return {"waits": [{"what": "x", "until": "2027-02-01T09:00:00"}], "escalations": [{
+            "about": "V-STEADY", "question": "V-STEADY has not replied to our chases; call them?",
+            "options": ["call", "wait"], "evidence": [], "confidence": 0.9, "reason": "vendor silent"}]}
+
+    env = Env(tmp_path, planner(fn))
+    job = env.engine.start_job(GOAL)
+    env.engine.wake(job, "start")
+    assert not [e for e in env.engine.state(job).escalations if e.about == "V-STEADY"]
+    assert [e.payload["unsupported_claim"]["why"] for e in env.events(job, EventKind.engine_note)
+            if "unsupported_claim" in e.payload] == ["too_few_chases"]
+
+
+def test_entity_encoded_commitment_quotes_are_stored_decoded(tmp_path):
+    body = "Hola. Para S-262300-01 el envío es el 2027-01-15. Para S-262413-01 el envío es el 2027-01-22."
+    facts = {
+        **VOLTA_FACTS,
+        "promised_date": None,
+        "quotes": [],
+        "commitments": [
+            {"submittal_id": "S-262300-01", "date": "2027-01-15",
+             "quote": "S-262300-01 el env&iacute;o es el 2027-01-15"},
+            {"submittal_id": "S-262413-01", "date": "2027-01-22",
+             "quote": "S-262413-01 el env&iacute;o es el 2027-01-22"},
+        ],
+    }
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", body)
+    env.engine.wake(job, "inbound")
+    for sid in ("S-262300-01", "S-262413-01"):
+        q = env.submittal(sid)["history"][-1]["evidence"][0]["quote"]
+        assert "&iacute;" not in q and q in body
+    assert check_invariants(env.ledger, env.store).violations == []
+
+
+def test_crlf_literal_quote_is_kept(tmp_path):
+    body = "line one\r\nline two 2027-01-15"
+    facts = {**VOLTA_FACTS, "submittal_ids": ["S-262300-01"],
+             "quotes": [{"field": "promised_date", "text": "line one\r\nline two 2027-01-15"}]}
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": facts}))
+    job = env.engine.start_job(GOAL)
+    env.deliver("V-VOLTA", body)
+    env.engine.wake(job, "inbound")
+    assert env.submittal("S-262300-01")["promised_date"] == "2027-01-15"
+
+
+def test_vague_reply_neither_stops_follow_ups_nor_hides_silence(tmp_path):
+    """A reply that names no item and carries no fact ("Will check and revert.") is not hearing
+    from the vendor: the follow-up still goes out and vendor_silent still fires."""
+    env, job = _chased_once(tmp_path)
+    env.clock.advance_to(T0 + timedelta(hours=3))
+    env.deliver("V-STEADY", "Will check and revert.")
+    env.engine.wake(job, "inbound")
+    env.clock.advance_to(_THU)
+    for aid in env.engine.wake(job, "timer").awaiting:
+        env.engine.approve(aid)
+    assert len(_to_vendor(env)) == 2
+    env.clock.advance_to(add_business_days(_THU, 2))
+    env.engine.wake(job, "timer")
+    [esc] = [e for e in env.engine.state(job).escalations if e.reason.startswith("vendor_silent")]
+    assert esc.about == _SID
+
+
+def _pair_reply(tmp_path, body, reply_subject="Re: late submittal"):
+    env = Env(tmp_path, planner(wait_only), extractor({"V-VOLTA": {**VOLTA_FACTS, "submittal_ids": []}}))
+    job = env.engine.start_job(GOAL)
+    pair = ["S-262300-01", "S-262413-01"]
+    for k in ("k-1", "k-2"):
+        env.world.mail_send(
+            "V-VOLTA", "Follow-up: submittals " + ", ".join(pair), "Please confirm.", None, k, about=pair
+        )
+    env.clock.advance_to(T0 + timedelta(hours=1))
+    env.deliver("V-VOLTA", body, subject=reply_subject)
+    env.clock.advance_to(T0 + timedelta(days=7))
+    env.engine.wake(job, "timer")
+    return {e.about for e in env.engine.state(job).escalations if e.reason.startswith("vendor_silent")}
+
+
+def test_reply_quoting_our_grouped_follow_up_clears_only_the_item_it_names(tmp_path):
+    body = "Drawings for S-262300-01 go out next week.\n\n> Please confirm:\n> - S-262300-01\n> - S-262413-01"
+    assert _pair_reply(tmp_path, body) == {"S-262413-01"}
+
+
+def test_reply_subject_echoing_our_grouped_subject_names_nothing(tmp_path):
+    subject = "Re: Follow-up: submittals S-262300-01, S-262413-01"
+    assert _pair_reply(tmp_path, "Will check and revert.", subject) == {"S-262300-01", "S-262413-01"}
+    # a subject the vendor changed to name one item does count for it
+    (tmp_path / "b").mkdir()
+    assert _pair_reply(tmp_path / "b", "Will check.", "S-262300-01 drawings") == {"S-262413-01"}
 
 
 # ---- meeting RSVPs (spec 5.6) ----

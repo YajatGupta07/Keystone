@@ -201,6 +201,25 @@ report, because it asks for status.
 6. Push every action through the guard, computed confidence, the gate and the outbox. Then raise
    the escalations, and claim-check the report when done.
 
+**A, hybrid mode (default, `late_submittals_mode = "hybrid"` in `keystone.toml`).** Live evals showed
+the open planner failing unseen late-submittal worlds, so code now conducts (`runtime/late.py`,
+`Engine._run_late`) and the model only picks from fixed options:
+1. Code pins the scope once: submittals more than 7 days late whose risk is not cleared (narrowed to
+   ids the goal names). Holders (vendor, or the reviewer who has the ball) of those items are the
+   only parties ever contacted.
+2. Code owns the cadence: first chase, one follow-up per holder after the spacing rule (R71), then
+   the silence escalation (R53/R58). Replies go through the same extractor and verification path.
+3. For each due action ONE small call (planner model) sees only that holder's items and returns
+   `send`, `wait` (at most twice per action) or `flag_pm` (escalation `planner_flag`), plus an
+   optional note sentence. Invalid or unavailable output means `send`. The note is dropped unless it
+   has no digits, links, money, contact or bank text. The ledger keeps code's proposal and the model's
+   choice (`late_choice` calls). Every email is templated and still needs Tier-2 approval.
+4. Code ends the job when every item is answered or escalated and nothing is in flight; if work is
+   left with nothing in flight and no wake coming, it escalates `late_stalled` and reports.
+`late_submittals_mode = "planner"` (or a scenario's own `late_submittals_mode`) keeps the old path.
+The A3 scenario pins `planner` because its Groq cassette was recorded there; re-record A3 in
+hybrid, then remove the pin.
+
 **B. FAT watch and cascade** (`H1-fat-cascade`). The vendor reports a factory test result. One
 small quarantined model call reads it, and code verifies the quote. Then a fixed chain of
 deterministic specialists runs:
@@ -413,7 +432,7 @@ losing context).
 ---
 
 ## Part 9. How it is tested
-- **1257 tests** (`uv run pytest -q -W error`), all offline: fake model, cassettes, mock HTTP.
+- **1753 tests** (`uv run pytest -q -W error`), all offline: fake model, cassettes, mock HTTP.
   Ruff is clean. No test touches the network or a real model (hard rule 9).
 - **29 scenarios:**
   - A3 / A3b / A3c: submittals and ball-in-court.
@@ -586,7 +605,7 @@ Say these before a judge finds them. Grouped by how much they matter.
 ```bash
 cd ~/Desktop/kaya/Keystone
 uv sync
-uv run pytest -q -W error                     # 1257 passed
+uv run pytest -q -W error                     # 1753 passed
 uv run keystone demo                          # A3 replay, 7/7, no key
 # keys live in ~/.zshrc (GROQ_API_KEY, GROQ_API_KEYS, GEMINI_API_KEY); never committed or pasted
 uv run keystone job "Which vendor supplies GEN-2A, and what is its PO number?" --profile gemini

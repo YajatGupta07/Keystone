@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, model_validator
 from keystone_agent.llm.gateway import CallRecord, Gateway, LLMOutputInvalid
 from keystone_agent.runtime.planner import _flat, load_prompt
 from keystone_agent.runtime.playbooks import Playbook, _describing, content_words, default_playbooks
-from keystone_agent.runtime.scope import classify_goal
+from keystone_agent.runtime.scope import COMM_VERB, _clauses, classify_goal
 from keystone_agent.world.store import WorldStore
 
 __all__ = [
@@ -114,8 +114,37 @@ _EXTRA = re.compile(
 )
 
 
+# An added instruction to tell, send or share something with someone. A rule never approved it,
+# so the goal compiles and the model decides (money, bank and contact details are refused by
+# ``classify_goal``). Not extra: the rule's own message (a reminder, a quote request, a
+# chase, a status ask) and anything addressed to the user ("tell me ...").
+_COMM = re.compile(rf"\b(?:{COMM_VERB})\b(?!\s+(?:me|us|myself)\b)", re.IGNORECASE)
+_COMM_OWN = re.compile(
+    r"\b(?:remind\w*|nudge|follow[- ]?up|rfqs?|quotes?|bids?|requests?|status|chase\w*|"
+    r"acknowledg\w*|confirm\w*|to me|to us|me back)\b", re.IGNORECASE)
+_COMM_OBJ = re.compile(  # a recipient or a thing worth withholding in the clause
+    r"\b(?:vendors?|suppliers?|contractors?|subcontractors?|manufacturers?|bidders?|clients?|owners?|"
+    r"architects?|everyone|anyone|them|party|parties|budgets?|ceilings?|max(?:imum)?|prices?|"
+    r"pricing|costs?|margins?|bank|account|phone|contact)\b", re.IGNORECASE)
+
+
+def _extra_comm(goal: str) -> bool:
+    """A clause that asks to communicate something the rule does not own."""
+    clauses = _clauses(goal)
+    for i, clause in enumerate(clauses):
+        if _COMM.search(clause) and not _COMM_OWN.search(clause) and (i > 0 or _COMM_OBJ.search(clause)):
+            return True
+    return False
+
+
 def _unhonourable(goal: str) -> bool:
-    return bool(_EXTRA.search(goal)) or not classify_goal(goal).in_scope
+    return bool(_EXTRA.search(goal)) or _extra_comm(goal) or not classify_goal(goal).in_scope
+
+
+def is_question_goal(goal: str) -> bool:
+    """A5: a question that asks for no action (the read-only general agent answers it)."""
+    asks = bool(_QUESTION.search(goal)) or goal.rstrip().endswith("?")
+    return asks and not _ACTION.search(goal) and not _NEGATION.search(goal)
 
 
 def route_goal(goal: str) -> str:
@@ -164,7 +193,7 @@ def _hints(goal: str, store: WorldStore) -> dict[str, str] | None:
 # Words a built-in rule or the procure rule may carry without approving extra work: filler and
 # the ordinary nouns of its own goals ("compare them and order the cheapest compliant bid").
 _BENIGN = frozenset(
-    ["get", "make", "sure", "vendor", "missing", "document", "documents", "status", "stand", "where", "show", "report", "list", "quote", "compare", "cheapest", "compliant", "bid", "best", "delivered", "delivery", "budget", "within", "capable", "request", "ship", "date", "answer", "project", "alpha", "letter", "every", "one", "need", "needs"]
+    ["get", "make", "sure", "vendor", "missing", "document", "documents", "status", "stand", "where", "show", "report", "list", "quote", "compare", "cheapest", "compliant", "bid", "best", "delivered", "delivery", "budget", "within", "capable", "request", "ship", "date", "answer", "project", "letter", "every", "one", "need", "needs"]
 )
 
 
@@ -178,6 +207,10 @@ def _extra_words(goal: str, pb: Playbook, params: dict[str, str], store: WorldSt
     known = {w for p in (pb, *also) for phrase in (*p.verbs, *p.nouns) for w in phrase.split()}
     if loose:
         known |= _BENIGN
+        # "on|for|in|of Project <Name>": one label, not extra work (read from the goal, none is
+        # hard-coded); a "Project <Word>" elsewhere, or a second one, is a word the rule never approved
+        if m := re.search(r"\b(?i:(?:on|for|in|of)\s+project)\s+([A-Z][\w-]*)", goal):
+            goal = goal[: m.start(1)] + goal[m.end(1):]  # cut the label: the same word elsewhere still counts
     for key, value in params.items():
         known |= _describing(store, key, value)
     return [w for w in content_words(goal)
@@ -493,7 +526,8 @@ def compile_job(
         _log(out, record)
         out.spec = spec
         out.error, out.matched = validate_spec(spec, store, playbooks)
-        if out.error is None and spec.primitive == "report_only" and _QUESTION.search(goal) and not _STATUS.search(goal):
+        if out.error is None and spec.primitive == "report_only" and _QUESTION.search(goal) and (
+                not _STATUS.search(goal) or _SUBMITTAL.search(goal)):
             out.spec, out.matched = JobSpec(primitive="unsupported", reason="a question about facts, not a "
                                             "status report of tracked items: the general agent answers it"), []
         if out.error is None:

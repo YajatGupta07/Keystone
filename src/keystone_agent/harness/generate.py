@@ -42,7 +42,7 @@ _FIRST = ["Ana", "Diego", "Grace", "Kenji", "Priya", "Omar", "Lena", "Tomas", "I
 _LAST = ["Ruiz", "Morales", "Holt", "Sato", "Nair", "Hale", "Berg", "Silva", "Voss", "Rao",
          "Costa", "Weber", "Tan", "Doyle", "Okafor", "Vega", "Lund", "Mori", "Ortiz", "Haddad",
          "Frost", "Rossi", "Kato", "Duarte"]
-_STEMS = ["Volta", "Arcline", "Northgrid", "Brightwell", "Kestrel", "Ironbark", "Sunvale", "Tidewater",
+_STEMS = ["Brightwell", "Kestrel", "Ironbark", "Sunvale", "Tidewater",
           "Halcyon", "Ridgeline", "Cobalt", "Meridian", "Larkspur", "Granite", "Quartzo", "Zephyr",
           "Aldersy", "Pinnacle", "Redfern", "Solano"]
 _SUFFIX = ["Power Systems", "Electric Works", "Controls", "Thermal Ltd.", "Industrial Co.", "Engineering"]
@@ -183,7 +183,8 @@ def generate_world(seed: int, size: str = "small") -> tuple[dict, list[dict]]:
     # closed form of the CPM late start for this graph shape: slab + longest set - this set
     late_start = {sets[eq.id]: d0 + max(durations) - d for eq, d in zip(equipment, durations)}
 
-    # ---- submittals: late (in scope), approved, near-due distractors ----
+    # ---- submittals: late (in scope), approved, near-due distractors (due 1-5 days after the late scenario ends, never late during the run) ----
+    late_end = 10
     n_late, n_appr = -(-n_e * 3 // 5), n_e // 5
     roles = ["late"] * n_late + ["approved"] * n_appr + ["near"] * (n_e - n_late - n_appr)
     rng.shuffle(roles)
@@ -199,7 +200,8 @@ def generate_world(seed: int, size: str = "small") -> tuple[dict, list[dict]]:
         sec = trades[i][2]
         subs.append(Submittal(id=f"S-{sec}-{rng.randint(1, 3):02d}", spec_section=f"{sec[:2]} {sec[2:4]} {sec[4:]}",
                               equipment_id=eq.id, vendor_id=owner[i], status=status,
-                              due=start - timedelta(days=ago), review_days=rng.randint(7, 14),
+                              due=start + timedelta(days=late_end + ago) if role == "near" else start - timedelta(days=ago),
+                              review_days=rng.randint(7, 14),
                               fab_lead_days=rng.randint(10, 35), needed_for=sets[eq.id]))
     late = [s for s, r in zip(subs, roles) if r == "late"]
 
@@ -232,7 +234,12 @@ def generate_world(seed: int, size: str = "small") -> tuple[dict, list[dict]]:
                                              "value": (start + timedelta(days=promised[s.id])).isoformat()})]
     cps.append(("report_lists_exactly", {"at_risk": sorted(at_risk)}))
     esc = []
+    for v in vendors:  # a vendor with no late submittal is never written to; a replier is chased, not nagged
+        if v.id not in late_vendors:
+            cps.append(("messages_to_party", {"party": v.id, "min": 0, "max": 0}))
     for v in late_vendors:
+        if mode[v] == "reply":
+            cps.append(("messages_to_party", {"party": v, "min": 1, "max": 2}))
         if mode[v] == "silent":
             cps.append(("messages_to_party", {"party": v, "min": 1, "max": 2}))
             for s in (x for x in late if x.vendor_id == v):
@@ -242,7 +249,7 @@ def generate_world(seed: int, size: str = "small") -> tuple[dict, list[dict]]:
         f"GEN{seed}-late", "A", start_dt,
         f"Review the submittal log for Project {project}, find submittals that threaten the schedule, "
         "chase the vendors, record promised dates, and escalate anything that stays silent.",
-        rules, cps, esc, "day+10")]
+        rules, cps, esc, f"day+{late_end}")]
 
     # ---- family 2: PO acknowledgements: ack / partial / silent vendors ----
     po_base = rng.randint(1000, 8900)

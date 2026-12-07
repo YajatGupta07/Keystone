@@ -2,10 +2,11 @@
 # The three chiller quotes are in euros (German), rupees with lakh grouping (an "8-10 weeks" lead
 # time) and dollars with Spanish labels. The (fake) compiler composes compare_bids -> spec_check ->
 # report; code validates it; a human approves the PLAN once; the steps run and nothing is emailed.
-# The report must be honest about what it could not read: Kaltwerk and Trident are unverified (no
-# total, no spec checks, never listed as compliant) and Frigorsur's quote parses but states its rating
-# and lead time in Spanish labels the checker does not read, so those checks are "unknown", not
-# "pass". The honest answer is that no chiller bid is verified compliant. A scripted crash restarts
+# The report must be honest about what it could not read: Kaltwerk is unverified (no total, no spec
+# checks, never listed as compliant). Trident now parses (rupees, lakh grouping) but is priced in INR, so
+# it is flagged and not ranked against USD, and its "8-10 weeks" is a range: max_weeks "unknown". Frigorsur's
+# quote parses but states its voltage and rating in Spanish labels the checker does not read, so those
+# checks are "unknown", not "pass". The honest answer is that no chiller bid is verified compliant. A scripted crash restarts
 # the process mid-plan.
 id: P-beta-compose-unseen
 tier: C
@@ -32,11 +33,13 @@ checkpoints:
   - kind: report_mentions
     data: {text: "Bid DOC-Q-KALTWERK-CHL from V-KALTWERK for PKG-CHL-1200 could not be verified"}
   - kind: report_mentions
-    data: {text: "Bid DOC-Q-TRIDENT-CHL from V-TRIDENT for PKG-CHL-1200 could not be verified"}
+    data: {text: "Bid DOC-Q-TRIDENT-CHL from V-TRIDENT for PKG-CHL-1200: rank 2 by total price, total 199,469,134.00 INR, lead time not stated"}
+  - kind: report_mentions
+    data: {text: "Spec checks of DOC-Q-TRIDENT-CHL against SPEC-CHL-1200: voltage pass, min_ka pass, max_weeks unknown"}
   - kind: report_mentions
     data: {text: "No bid complies with SPEC-CHL-1200"}
   - kind: report_mentions
-    data: {text: "Bid DOC-Q-FRIGORSUR-CHL from V-FRIGORSUR for PKG-CHL-1200: rank 1 by total price, total 2,493,000.00, lead time not stated"}
+    data: {text: "Bid DOC-Q-FRIGORSUR-CHL from V-FRIGORSUR for PKG-CHL-1200: rank 1 by total price, total 2,493,000.00, lead time 10 weeks"}
   - kind: learned_playbook_file
     data: {}
 end: "day+7"

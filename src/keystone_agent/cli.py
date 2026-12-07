@@ -47,9 +47,18 @@ import typer
 from mcp.server import MCPServer
 
 from keystone_agent import setup as ks_setup
-from keystone_agent.config import PROFILE_ENV, PROFILES, Config, active_profile, load_config
+from keystone_agent.config import (
+    PROFILE_ENV,
+    PROFILES,
+    Config,
+    LLMConfig,
+    ProviderConfig,
+    active_profile,
+    load_config,
+)
 from keystone_agent.connectors import auth, build_adapters
 from keystone_agent.connectors.config import load_config as load_connector_config
+from keystone_agent.export import export_run
 from keystone_agent.harness.runner import RunResult, grade, run_scenario
 from keystone_agent.harness.scenario import Scenario
 from keystone_agent.harness.simulation import REPO_ROOT, CrashHook, Simulation
@@ -57,9 +66,11 @@ from keystone_agent.host import Host, Mode, build_gateways, find_scenario
 from keystone_agent.llm import bench, routing_eval
 from keystone_agent.llm.cassette import CassetteCorrupt
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
+from keystone_agent.logs import setup_logging
 from keystone_agent.mcp.keystone_server import build_keystone_server
 from keystone_agent.mcp.specialists_server import build_specialists_server
 from keystone_agent.mcp.world_server import build_world_server
+from keystone_agent.runarchive import archive_run
 from keystone_agent.runtime.ledger import EventKind
 from keystone_agent.runtime.specialists_client import McpSpecialists
 from keystone_agent.story import HINT, RunMissing, load_run, render_story
@@ -70,12 +81,30 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,  # tracebacks must never print API keys
 )
 
+def _show_version(value: bool) -> None:
+    if value:
+        from importlib.metadata import version
+
+        typer.echo(f"keystone {version('keystone-agent')}")
+        raise typer.Exit()
 
 
 @app.callback()
-def _load_saved_keys() -> None:
-    """Every command starts by filling unset variables from ./.env and ~/.config/keystone/keys.env."""
+def _utf8_streams(
+    version: Annotated[
+        bool, typer.Option("--version", callback=_show_version, is_eager=True,
+                           help="Show the version and exit.")
+    ] = False,
+) -> None:
+    """Goals and quotes hold non-ASCII text; a redirected stdout on Windows (cp1252) would crash."""
     ks_setup.load_env()
+    setup_logging()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError, OSError):
+            pass  # a captured or already-closed stream
+
 
 
 _PROFILE_NAMES = " or ".join(PROFILES)
@@ -139,6 +168,22 @@ def _load(config: Path | None, profile: str | None, mode: str = "live") -> Confi
     return cfg
 
 
+FAKE_BANNER = "TEST-ONLY scripted policy — not a real model"
+FakeOpt = Annotated[
+    bool, typer.Option("--fake", help="TEST-ONLY scripted policy instead of a model (no network, no key).")
+]
+
+
+def _fake_config(config: Path | None, mode: str) -> Config:
+    """The config with both model roles replaced by the TEST-ONLY scripted policy (live mode, no
+    cassette, no key). Never a real model choice: callers print ``FAKE_BANNER``."""
+    if mode != "live":
+        raise typer.BadParameter("--fake has no recording: use it with --mode live", param_hint="--fake")
+    cfg = _load(config, None, "replay")  # replay: no key check, nothing is called
+    fake = ProviderConfig(kind="fake", base_url="fake://test-only", model="test-only-scripted-policy")
+    return cfg.model_copy(update={"llm": LLMConfig(planner=fake, extractor=fake), "profile": None})
+
+
 def _unreachable_local(cfg: Config, error: Exception) -> list[str]:
     """The local (Ollama-style) endpoints a connection failure points at, for a hint."""
     if "ConnectError" not in str(error):
@@ -173,11 +218,21 @@ def _summary(scenario_id: str, mode: str, result: RunResult) -> list[str]:
     return lines
 
 
-def _remove_run_files(workdir: Path) -> None:
-    """Delete a previous run's databases so every run starts from the seed."""
-    for name in ("world.db", "ledger.db"):
-        for suffix in ("", "-wal", "-shm", "-journal"):
-            (workdir / f"{name}{suffix}").unlink(missing_ok=True)
+def _archive_previous_run(workdir: Path, force: bool) -> None:
+    """Move a previous run out of the way (never delete it: the ledger is the audit trail)."""
+    try:
+        archived = archive_run(workdir, force=force)
+    except ValueError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    if archived:
+        typer.echo(f"previous run archived to {archived}", err=True)
+    workdir.mkdir(parents=True, exist_ok=True)
+
+
+ForceOpt = Annotated[
+    bool, typer.Option("--force", help="Archive the previous run even if it has unconfirmed intents.")
+]
 
 
 @app.command()
@@ -193,17 +248,21 @@ def run(
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
     specialists: SpecialistsOpt = "inproc",
+    force: ForceOpt = False,
+    fake: FakeOpt = False,
 ) -> None:
-    """Run a scenario to its end on the virtual clock and grade it."""
+    """Run a scenario to its end on the virtual clock and grade it. --fake runs any scenario
+    offline with the TEST-ONLY scripted policy (it cannot play every scenario)."""
     try:
         CrashHook(crash_at)  # validate the spec before any work
         scenario = find_scenario(REPO_ROOT, scenario_id)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
-    cfg = _load(config, profile, mode)
+    cfg = _fake_config(config, mode) if fake else _load(config, profile, mode)
+    if fake:
+        typer.echo(FAKE_BANNER)
     run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / scenario.id
-    run_dir.mkdir(parents=True, exist_ok=True)
-    _remove_run_files(run_dir)
+    _archive_previous_run(run_dir, force)
     planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
     sp = _specialists(specialists)
     try:
@@ -237,7 +296,7 @@ def run(
     finally:
         if sp is not None:
             sp.close()
-    for line in _summary(scenario.id, mode, result):
+    for line in _summary(scenario.id, "fake, test-only" if fake else mode, result):
         typer.echo(line)
     ok = not result.checkpoints.failed and result.invariants.ok
     raise typer.Exit(0 if ok else 1)
@@ -290,6 +349,8 @@ def eval_generated(
         seed_ids = _seed_list(seeds)
     except ValueError as e:
         raise typer.BadParameter(str(e), param_hint="--seeds") from e
+    if not seed_ids:
+        raise typer.BadParameter("no seeds in that range (low-high, e.g. 1-20)", param_hint="--seeds")
     cfg = None if fake else _load(config, profile, mode)
     rate: dict[str, list[int]] = {}
     problems: list[str] = []
@@ -384,6 +445,7 @@ def job(
     workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/job).")] = None,
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
+    force: ForceOpt = False,
 ) -> None:
     """Run any job against a project seed (Project Alpha, or your own JSON) and print what it
     did. Without --auto-approve it stops at the first action that needs a person."""
@@ -400,8 +462,7 @@ def job(
         raise typer.BadParameter(str(e)) from e
     cfg = _load(config, profile, mode)
     run_dir = workdir if workdir is not None else REPO_ROOT / "runs" / "job"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    _remove_run_files(run_dir)
+    _archive_previous_run(run_dir, force)
     planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
     sim = Simulation(scenario, run_dir, planner, extractor, repo_root=REPO_ROOT)
     try:
@@ -443,6 +504,30 @@ def story(
     typer.echo(f"wrote {path}")
     if open_it:
         webbrowser.open(path.resolve().as_uri())
+
+
+@app.command()
+def export(
+    target: Annotated[str, typer.Argument(help="A run directory, or a scenario id (runs/<id>).")],
+    out: Annotated[Path, typer.Option(help="Output file.")],
+    fmt: Annotated[str, typer.Option("--format", help="jsonl or csv.")] = "jsonl",
+) -> None:
+    """Dump a finished run's ledger events, approvals (with approver) and sent messages for an
+    auditor. Reads only."""
+    if fmt not in ("jsonl", "csv"):
+        raise typer.BadParameter("format must be jsonl or csv")
+    run_dir = Path(target)
+    if not run_dir.is_dir():
+        try:
+            run_dir = REPO_ROOT / "runs" / find_scenario(REPO_ROOT, target).id
+        except ValueError as e:
+            raise typer.BadParameter(str(e)) from e
+    try:
+        count = export_run(run_dir, fmt, out)
+    except RunMissing as e:
+        typer.echo(f"{e}; {HINT.format(scenario=target, profile=active_profile())}", err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"wrote {count} records to {out}")
 
 
 @app.command()
@@ -523,10 +608,39 @@ def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer
     }
 
 
-def _host(config: Path | None, mode: Mode, profile: str | None = None) -> Host:
+def _host(
+    config: Path | None, mode: Mode, profile: str | None = None, approver: str | None = None
+) -> Host:
     return Host(
-        _load(config, profile, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT
+        _load(config, profile, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT,
+        approver=approver,
     )
+
+
+InsecureOpt = Annotated[
+    bool, typer.Option("--insecure-local", help="Serve --http with no bearer token (local only).")
+]
+
+
+def _serve_http(server: MCPServer, port: int, insecure_local: bool) -> None:
+    """Serve streamable HTTP on 127.0.0.1, behind the KEYSTONE_HTTP_TOKEN bearer token."""
+    import anyio
+    import uvicorn
+
+    from keystone_agent.httpauth import BearerAuth
+
+    token = os.environ.get("KEYSTONE_HTTP_TOKEN", "")
+    if not token and not insecure_local:
+        typer.echo(
+            "refusing to serve HTTP without a token: set KEYSTONE_HTTP_TOKEN (clients send "
+            "'Authorization: Bearer <token>'), or pass --insecure-local", err=True)
+        raise typer.Exit(2)
+    asgi = server.streamable_http_app(host="127.0.0.1")
+    if token:
+        asgi.add_middleware(BearerAuth, token=token)
+    uv = uvicorn.Server(uvicorn.Config(
+        asgi, host="127.0.0.1", port=port, log_level=server.settings.log_level.lower()))
+    anyio.run(uv.serve)
 
 
 @app.command()
@@ -536,13 +650,25 @@ def serve(
     mode: ModeOpt = "live",
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
+    approver: Annotated[
+        str | None, typer.Option(envvar="KEYSTONE_APPROVER", help="Who is recorded as approving.")
+    ] = None,
+    insecure_local: InsecureOpt = False,
+    fake: FakeOpt = False,
 ) -> None:
-    """Serve the "keystone" MCP server (stdio by default). See the module docs for Claude Desktop."""
-    host = _host(config, mode, profile)
+    """Serve the "keystone" MCP server (stdio by default). See the module docs for Claude Desktop.
+    --http needs KEYSTONE_HTTP_TOKEN (bearer token) unless --insecure-local. --fake needs no key:
+    every scenario runs on the TEST-ONLY scripted policy."""
+    if fake:
+        typer.echo(FAKE_BANNER, err=True)  # stderr: stdout carries the stdio protocol
+        host = Host(_fake_config(config, mode), REPO_ROOT / "runs" / "serve", mode, repo_root=REPO_ROOT,
+                    approver=approver)
+    else:
+        host = _host(config, mode, profile, approver)
     server = build_servers(host)["keystone"]
     try:
         if http:
-            server.run("streamable-http", host="127.0.0.1", port=port)
+            _serve_http(server, port, insecure_local)
         else:
             server.run("stdio")
     finally:
@@ -558,18 +684,20 @@ def serve_world(
     http: Annotated[bool, typer.Option(help="Serve streamable HTTP instead of stdio.")] = False,
     port: Annotated[int, typer.Option(help="Port for --http (bound to 127.0.0.1).")] = 8766,
     config: ConfigOpt = None,
+    insecure_local: InsecureOpt = False,
 ) -> None:
-    """Serve the "alpha-world" MCP server: the simulated project's read tools."""
+    """Serve the "alpha-world" MCP server: the simulated project's read tools.
+    --http needs KEYSTONE_HTTP_TOKEN (bearer token) unless --insecure-local."""
     # no model is called here, so skip the live key check (mode "replay" in _load)
     host = Host(_load(config, None, "replay"), REPO_ROOT / "runs" / "serve", "live", repo_root=REPO_ROOT)
     try:
-        host.load_scenario(find_scenario(REPO_ROOT, scenario).id)
+        host.load_scenario(scenario if Path(scenario).is_file() else find_scenario(REPO_ROOT, scenario).id)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
     server = build_servers(host, allow_writes=world_writes)["alpha-world"]
     try:
         if http:
-            server.run("streamable-http", host="127.0.0.1", port=port)
+            _serve_http(server, port, insecure_local)
         else:
             server.run("stdio")
     finally:
@@ -694,6 +822,9 @@ def eval_general(
     if only:
         wanted = {s.strip() for s in only.split(",")}
         cases = [c for c in cases if c.id in wanted]
+    if not cases:
+        typer.echo("no goals selected (check --only and --goals); nothing run, no report written", err=True)
+        raise typer.Exit(1)
     planner, extractor = build_gateways(cfg, "general-eval", mode, REPO_ROOT)  # type: ignore[arg-type]
     rows = []
     for case in cases:
@@ -705,8 +836,10 @@ def eval_general(
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
     typer.echo(f"wrote {out}")
-    if rows and all(r.passed is None for r in rows):
+    if all(r.passed is None for r in rows):
         typer.echo("warning: no model answered; is the provider reachable?", err=True)
+        raise typer.Exit(1)
+    if any(r.passed is not True for r in rows):  # a failed goal (or one the model never reached) is not a pass
         raise typer.Exit(1)
 
 
@@ -720,19 +853,19 @@ app.add_typer(connectors_app, name="connectors")
 def connect_google(
     client_secrets: Annotated[Path, typer.Option(help="OAuth client JSON from Google Cloud.")],
 ) -> None:
-    """Run the browser OAuth flow and store the token (mode 0600)."""
-    auth.google_login(client_secrets)
-    typer.echo("google: connected")
+    """Run the browser OAuth flow and store the token (owner-only: mode 0600 / user-only ACL)."""
+    protected = auth.google_login(client_secrets)
+    typer.echo(f"google: connected ({auth.protection_note(protected)})")
 
 
 @connect_app.command("slack")
 def connect_slack() -> None:
-    """Read the Slack bot token from a hidden prompt and store it (mode 0600)."""
+    """Read the Slack bot token from a hidden prompt and store it (owner-only)."""
     token = getpass.getpass("Slack bot token: ").strip()
     if not token:
         raise typer.BadParameter("empty token")
-    auth.slack_save(token)
-    typer.echo("slack: token stored")
+    protected = auth.slack_save(token)
+    typer.echo(f"slack: token stored ({auth.protection_note(protected)})")
     if os.environ.get("SLACK_BOT_TOKEN"):
         typer.echo("warning: env SLACK_BOT_TOKEN overrides the stored file")
 

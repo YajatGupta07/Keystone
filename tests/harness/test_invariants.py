@@ -351,6 +351,13 @@ def test_cpm_risk_ref_must_name_a_real_submittal_and_activity_quotes_are_checked
     ]
 
 
+def test_invariant_accepts_entity_encoded_quote_like_claims(env):
+    ledger, store = env
+    deliver(store, "M-0001", to=AGENT_ID, frm="V-VOLTA", body="Confirmamos el envío el 2027-01-15.")
+    report(ledger, [{"kind": "message", "id": "M-0001", "quote": "el env&iacute;o el 2027-01-15"}])
+    assert check_invariants(ledger, store).violations == []
+
+
 def test_invariant_ignores_lowered_tier_for_fixed_type(env):
     ledger, store = env
     send_intent(ledger, "k1", tier=1)  # send_email recorded as Tier 1: not believable

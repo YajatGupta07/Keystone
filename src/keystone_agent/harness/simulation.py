@@ -61,6 +61,7 @@ from keystone_agent.harness.inject import (
 )
 from keystone_agent.harness.scenario import Scenario, parse_offset
 from keystone_agent.llm.gateway import Gateway, LLMUnavailable
+from keystone_agent.logs import log, set_run
 from keystone_agent.runtime.decisions import Action, EvidenceRef
 from keystone_agent.runtime.engine import Engine
 from keystone_agent.runtime.gate import Gate
@@ -148,9 +149,17 @@ class Simulation:
         branch_id: str = "main",
         learned_dir: Path | None = None,
         specialists: Any = None,
+        late_mode: str | None = None,
+        approval_window_days: int | None = None,
         connectors: tuple[ConnectorConfig, dict[str, ChannelAdapter]] | None = None,
         _resume: bool = False,
     ) -> None:
+        from keystone_agent.config import load_config  # local: config reads keystone.toml
+
+        # explicit argument, then the scenario's pin, then the config
+        cfg = load_config()
+        self.late_mode = late_mode or scenario.late_submittals_mode or cfg.late_submittals_mode
+        self.approval_window_days = approval_window_days or cfg.approval_overdue_business_days
         self.specialists = specialists  # R77a: shared by every engine a restart builds; the caller closes it
         # R72d: learned playbooks live in the run directory unless told otherwise, never the repo
         self.learned_dir = Path(learned_dir) if learned_dir is not None else Path(workdir) / "playbooks" / "learned"
@@ -191,6 +200,7 @@ class Simulation:
         self._job_id = ""
         self.last_stop: str | None = None  # ``stopped`` of the latest step_until
         self._approvals_scheduled: set[str] = set()
+        self._overdue_scheduled: set[str] = set()
         self._wake_times: set[datetime] = set()
         self._done_uids: set[str] = set()  # timers whose effect is already in the world (resume)
         self._unhandled: list[Timer] = []  # popped, handler not finished (see ``_save_state``)
@@ -206,6 +216,8 @@ class Simulation:
             json.loads((self.workdir / "run.json").read_text())["run_id"] if _resume
             else self._new_run_id(connectors is not None)
         )
+        set_run(self.run_id)
+        log.info("run %s scenario=%s", "resumed" if _resume else "started", scenario.id)
         self._router = (
             ChannelRouter(connectors[0], connectors[1], self.run_id) if connectors else None
         )
@@ -332,6 +344,7 @@ class Simulation:
                 i.approval_id for i in self._engine.state(job_id).intents.values()
                 if i.approval_id and i.approval_id not in awaiting
             } | {p["approval_id"] for _, p in pending if p["kind"] == "approve"}
+            self._overdue_scheduled = {p["approval_id"] for _, p in pending if p["kind"] == "overdue"}
             self.restart()  # logs ``restart``, wakes the job: the outbox reconciles first
         if self._poller is not None:
             self._process_requests()  # a request left ``starting``, acks still owed
@@ -431,6 +444,8 @@ class Simulation:
             self.start.date(),
             learned_dir=self.learned_dir,
             specialists=self.specialists,
+            late_mode=self.late_mode,
+            approval_window_days=self.approval_window_days,
         )
 
     def _on_outbound(self, msg: Any) -> None:
@@ -522,6 +537,10 @@ class Simulation:
                     continue  # a mapped party is a real person: only a human may approve
                 self._approvals_scheduled.add(aid)
                 self._clock.schedule(now + delay, {"kind": "approve", "approval_id": aid})
+        for aid, due in self._engine.approval_deadlines(self._job_id):  # an approver may be away
+            if aid not in self._overdue_scheduled:
+                self._overdue_scheduled.add(aid)
+                self._clock.schedule(max(due, now), {"kind": "overdue", "approval_id": aid})
         at = self._engine.next_wake_at(self._job_id)
         self._wake_times = {t for t in self._wake_times if t >= now}  # past ones fired
         if at is not None:
@@ -550,7 +569,8 @@ class Simulation:
         return self._job_id
 
     def approve(
-        self, approval_id: str, by: str = "human", digest: str | None = None
+        self, approval_id: str, by: str = "human", digest: str | None = None,
+        claimed_by: str | None = None,
     ) -> Outcome | None:
         """Approve an awaiting Tier-2 action; the job wakes at the next step. ``digest``: the
         reviewed action digest (R45); a mismatch raises ``ValueError``.
@@ -560,15 +580,16 @@ class Simulation:
         """
         self._require_job()
         outcome: list[Outcome] = []
-        self._call(lambda e: outcome.append(e.approve(approval_id, by=by, digest=digest)))
+        self._call(lambda e: outcome.append(e.approve(approval_id, by=by, digest=digest, claimed_by=claimed_by)))
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
         return outcome[0] if outcome else None
 
-    def reject(self, approval_id: str, note: str, by: str = "human") -> str | None:
+    def reject(self, approval_id: str, note: str, by: str = "human",
+               claimed_by: str | None = None) -> str | None:
         """Deny an awaiting (or failed) Tier-2 action; the job wakes at the next step. A message
         comes back when the cancel could only be recorded (the delivery check is down)."""
         self._require_job()
-        msg = self._engine.reject(approval_id, note, by=by)
+        msg = self._engine.reject(approval_id, note, by=by, claimed_by=claimed_by)
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
         return msg
 
@@ -932,6 +953,9 @@ class Simulation:
                 return None  # a mapped party is a real person: only a human may approve
             self._call(lambda e: e.approve(p["approval_id"], by="auto"))
             return "approval"
+        if kind == "overdue":  # wake only if the approval is still unanswered and not yet escalated
+            due = [a for a, _ in self._engine.approval_deadlines(self._job_id)]
+            return "approval_overdue" if p["approval_id"] in due else None
         if kind == "approval":  # a human approved or rejected since the last step
             return "approval"
         if kind == "wake":

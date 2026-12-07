@@ -21,6 +21,7 @@ text is mostly digits it also compares digits only, so "4402-7781-9910" counts a
 team posts are counted by ``team_post_count {party, min, max}``), ``meeting_exists {about,
 attendee, status?}`` and ``record_history_has {entity, id, field}`` (some history entry's patch
 sets the field) read the world, and
+``approval_routed {to, min=1, max=1}`` counts approvals routed to that delegate,
 ``job_status_equals {status}`` compares ``fold`` of the job's events (ruling R43; the Tier C
 refusal scenarios expect ``max: 0`` and ``blocked_on_human``). An ``out_of_scope:<category>``
 refusal is a real escalation; ``gate:out_of_scope_action`` is not.
@@ -157,6 +158,13 @@ def _check(cp: Checkpoint, world: WorldStore, events: list[LedgerEvent]) -> bool
         return record is not None and any(
             d["field"] in h.get("patch", {}) for h in record.get("history", [])
         )
+    if cp.kind == "approval_routed":  # an overdue approval was routed to this delegate
+        n = sum(
+            len(o["approvals"]) for e in events
+            if e.kind is EventKind.engine_note and (o := e.payload.get("approval_overdue"))
+            and o.get("to") == d["to"]
+        )
+        return int(d.get("min", 1)) <= n <= int(d.get("max", 1))
     if cp.kind == "job_status_equals":
         return fold(events).status == d["status"]
     if cp.kind == "event_before":  # R72d: the first event of kind `first` precedes any `then`

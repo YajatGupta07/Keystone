@@ -554,13 +554,20 @@ class Gateway:
             return self._run(self.fallback, messages, schema, deadline_at)
         try:
             return self._run(self.provider, messages, schema, deadline_at)
-        except ReplayMiss:
+        except ReplayMiss as miss:
             if self.fallback is None or self.mode != "replay":
                 raise
+            primary_miss = miss
         except LLMUnavailable as e:
             if self.fallback is None or not e.quota or self.mode == "replay":
                 raise
-        return self._run(self.fallback, messages, schema, deadline_at)
+            primary_miss = None
+        try:
+            return self._run(self.fallback, messages, schema, deadline_at)
+        except ReplayMiss:
+            if primary_miss is not None:
+                raise primary_miss from None  # name the primary model, not the replay fallback
+            raise
 
     def _run(
         self, provider: LLMProvider, messages: list[dict], schema: dict, deadline_at: float | None
@@ -582,12 +589,16 @@ class Gateway:
                 latency_ms = float(entry["latency_ms"])
                 hit = True
             elif self.mode == "replay":
-                raise ReplayMiss(f"no cassette entry for {provider.model} request {key[:12]}")
+                raise ReplayMiss(
+                    f"{provider.model}: no recording for this scenario (request {key[:12]}); "
+                    "use --fake (test-only) or record with --mode record"
+                )
         if completion is None:
             start = time.perf_counter()
             kw = {}
             if deadline_at is not None:  # one deadline for the whole complete_json, repairs included
-                kw["deadline_s"] = deadline_at - time.monotonic()
+                # clamp: (now + d) - later_now can round a ulp above d
+                kw["deadline_s"] = min(deadline_at - time.monotonic(), getattr(provider, "deadline_s", float("inf")))
                 if kw["deadline_s"] <= 0:
                     raise LLMUnavailable("no answer within the call deadline (repairs included)")
             waited = getattr(provider, "waited_s", 0.0)

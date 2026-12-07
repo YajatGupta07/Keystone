@@ -1,9 +1,12 @@
+import json
 import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from keystone_agent import setup as ks
@@ -14,6 +17,12 @@ REPO = Path(__file__).resolve().parents[1]
 GROQ = "gsk_" + "a1B2" * 6
 GROQ2 = "gsk_" + "z9Y8" * 6
 GEM = "AIza" + "Q" * 35
+
+
+def _assert_mode(path, want):
+    """POSIX permission bits mean nothing on Windows (see the ACL tests for that side)."""
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == want
 
 
 def _keys_file():
@@ -75,11 +84,11 @@ def test_setup_writes_keys_0600_profile_and_prints_no_key():
         "KEYSTONE_PROFILE": "groq+gemini",
         "KEYSTONE_SETUP_DONE": "1",
     }
-    assert stat.S_IMODE(_keys_file().stat().st_mode) == 0o600
-    assert stat.S_IMODE(ks.KEYS_DIR.stat().st_mode) == 0o700
+    _assert_mode(_keys_file(), 0o600)
+    _assert_mode(ks.KEYS_DIR, 0o700)
     for secret in (GROQ, GROQ2, GEM):
         assert secret not in r.output
-    assert "claude_desktop_config" in r.output and str(REPO) in r.output
+    assert "claude_desktop_config" in r.output and json.dumps(str(REPO))[1:-1] in r.output  # JSON-escaped
 
 
 def test_setup_profile_choice():
@@ -164,6 +173,7 @@ def test_start_sh_syntax_ok():
     assert os.access(REPO / "start.sh", os.X_OK)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX symlinks and bash")
 def test_start_sh_refuses_without_uv(tmp_path):
     bash = shutil.which("bash")
     # a PATH of one dir that holds only the tools the script may need, never uv
@@ -185,7 +195,7 @@ def test_setup_works_without_fchmod(monkeypatch):
     r = _setup("\n\n\n")
     assert r.exit_code == 0, r.output
     assert _saved()[ks.DONE] == "1"
-    assert stat.S_IMODE(_keys_file().stat().st_mode) == 0o600
+    _assert_mode(_keys_file(), 0o600)
 
 
 def test_doctor_does_not_read_real_connector_dir():

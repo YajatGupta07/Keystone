@@ -186,7 +186,7 @@ def test_rate_limit_blocks_third_chase_citing_rule_id(tmp_path, store):
 
     ledger = Ledger(tmp_path / "ledger.db")
     engine = Engine(ledger, world, gw(responder), gw(responder), clock,
-                    Outbox(ledger, world), Gate(), MON.date())
+                    Outbox(ledger, world), Gate(), MON.date(), late_mode="planner")
     job = engine.start_job("Chase every submittal more than a week late")
 
     direct = Gate().check(chase(), JobState(job_id=job), world)
@@ -425,7 +425,7 @@ def _engine(tmp_path, store, now, actions_by_goal):
 
     ledger = Ledger(tmp_path / "ledger.db")
     engine = Engine(ledger, world, gw(responder), gw(responder), clock,
-                    Outbox(ledger, world), Gate(), MON.date())
+                    Outbox(ledger, world), Gate(), MON.date(), late_mode="planner")
     return engine, ledger, world
 
 
@@ -528,7 +528,7 @@ def _a14(tmp_path, store, action, vendor="V-STEADY", sid=SID, later=None):
 
     gw = Gateway(FakeProvider(responder), "live", None, {})
     ledger = Ledger(tmp_path / "ledger.db")
-    engine = Engine(ledger, world, gw, gw, clock, Outbox(ledger, world), Gate(), MON.date())
+    engine = Engine(ledger, world, gw, gw, clock, Outbox(ledger, world), Gate(), MON.date(), late_mode="planner")
     job = engine.start_job("Chase every submittal more than a week late")
     engine.wake(job, "start")
     if later:

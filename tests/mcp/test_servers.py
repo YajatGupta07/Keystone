@@ -377,7 +377,7 @@ async def test_override_scope_tool_lets_a_refused_job_plan(host):
     trail = host.trail(job_id)
     overrides = [e for e in trail if e["kind"] == "engine_note" and "scope_override" in e["payload"]]
     assert [o["payload"]["scope_override"] for o in overrides] == [
-        {"by": "human", "note": "AP approved"}
+        {"by": "unidentified", "note": "AP approved"}
     ]
 
 
@@ -421,12 +421,13 @@ async def test_sim_inject_refuses_unknown_party_as_a_tool_error(host):
     async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         await call(c, "start_job")
+        before = await call(c, "sim_status")
         bad = await c.call_tool(
             "sim_inject", {"kind": "vendor_reply", "party_id": "V-GHOST", "body": "hi"}
         )
         assert bad.is_error
         assert "unknown party 'V-GHOST'" in bad.content[0].text
-        assert (await call(c, "sim_status"))["pending_timers"] >= 0  # still healthy
+        assert await call(c, "sim_status") == before  # the refused injection changed nothing
 
 
 @pytest.mark.anyio
@@ -441,7 +442,7 @@ async def test_sim_inject_in_replay_mode_is_a_readable_replay_miss(tmp_path):
     h = Host(fake_config(tmp_path), tmp_path / "runs", mode="replay", repo_root=REPO)
     try:
         async with Client(build_keystone_server(h)) as c:
-            await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+            await call(c, "sim_load_scenario", {"scenario_id": "A3", "force": True})
             await call(c, "start_job")  # in the cassette
             await call(
                 c,
@@ -848,7 +849,11 @@ REASONS = {
     "gate:policy:POL-CADENCE-1": "policy_block",
     "procure_ambiguous": "scope_refusal",
     "goal_constraint_unclear": "scope_refusal",
+    "planner_flag": None,  # the late-submittal choice step: a question
+    "late_stalled": None,  # a question: nothing left Keystone may do
     "reviewer_silent": None,  # planner escalations are questions, not refusals
+    "late_delivery": None,  # a question: the confirmed ship date misses the need-by
+    "approval_overdue": None,  # a question: a Tier-2 approval waited past the policy window
 }
 
 
@@ -903,7 +908,7 @@ async def test_compose_plan_approve_flow_playbooks_and_explain(host):
         learned = [p for p in (await call(c, "list_playbooks"))["playbooks"] if p["status"] == "learned"]
         assert [p["route"] for p in learned] == ["compose"] and learned[0]["steps"][0]["specialist"] == "compare_bids"
         note = (await call(c, "explain", {"ref": a["approval_id"]}))["notes"]
-        assert any("composed plan [compare_bids, spec_check, report]" in n and "granted by human" in n for n in note)
+        assert any("composed plan [compare_bids, spec_check, report]" in n and "granted by unidentified" in n for n in note)
 
 
 @pytest.mark.anyio
@@ -1034,6 +1039,7 @@ JOB_POST = InboundItem(
 def live(monkeypatch):
     """Config present, adapters fake, credentials stubbed: no file, network or token touched."""
     adapters = {c: FakeAdapter(c) for c in ("gmail", "slack")}
+    monkeypatch.setattr(Host, "fake", False)  # the scripted policy is refused on real channels
     monkeypatch.setattr(host_module, "load_connector_config", lambda: LIVE_CFG)
     monkeypatch.setattr(host_module, "build_adapters", lambda cfg: adapters)
     monkeypatch.setattr(auth, "google_status", lambda: "valid")
@@ -1043,6 +1049,7 @@ def live(monkeypatch):
 
 @pytest.mark.anyio
 async def test_live_load_without_config_is_tool_error(host, monkeypatch):
+    monkeypatch.setattr(Host, "fake", False)
     monkeypatch.setattr(host_module, "load_connector_config", lambda: None)
     async with Client(build_keystone_server(host)) as c:
         result = await c.call_tool("sim_load_scenario", {"scenario_id": "A3", "live_channels": True})
@@ -1097,7 +1104,7 @@ async def test_live_advance_without_job_polls_instead_of_refusing(host, live):
         assert (await call(c, "sim_advance", {"hours": 2}))["job_id"] is None
         live["slack"].inbound = [JOB_POST]
         assert (await call(c, "sim_advance", {"hours": 1}))["job_id"] == "J-0001"
-        await call(c, "sim_load_scenario", {"scenario_id": "A3"})  # simulated: still refuses
+        await call(c, "sim_load_scenario", {"scenario_id": "A3", "force": True})  # simulated: still refuses
         assert (await c.call_tool("sim_advance", {"hours": 1})).is_error
 
 

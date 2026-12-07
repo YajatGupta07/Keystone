@@ -1,3 +1,5 @@
+> Historical snapshot (2026-12-01). Current: docs/KEYSTONE-EXPLAINED.md.
+
 # Keystone: architecture and use cases
 
 Start with docs/KEYSTONE-FOR-EVERYONE.md (the complete plain-language guide)
@@ -32,7 +34,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 | End | Report: each line cites a record or message; lines that claim something their evidence doesn't contain are dropped; the at-risk list comes from CPM, never the model | `claims.py` |
 | Any time | Kill the process mid-send and restart: **0 duplicate emails**, same final state | ledger + outbox + reconcile |
 
-### 1.3 The other use cases (23 scenarios, every situation in the 1.3 brief)
+### 1.3 The other use cases (23 scenarios at the time, now 40; every situation in the 1.3 brief)
 | Situation | Scenario | What Keystone does |
 |---|---|---|
 | Late reply | `A3-late-submittals` | Chases, waits, chases again within site rules, escalates the silent one |
@@ -117,7 +119,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-~15,500 lines of Python, 1045 tests (`pytest -q -W error`), 23 scenarios.
+~15,500 lines of Python, 1045 tests (`pytest -q -W error`), 23 scenarios (2026-12-01). Now: 1753 tests, 40 scenarios (28 Alpha + 12 Beta).
 
 ---
 
@@ -311,7 +313,7 @@ The simulated project's systems of record (mail, submittals, schedule, contacts)
 | live | Groq or Ollama | yes (Groq) / local (Ollama) | development, real-model scoring |
 | record | live + saves every call | yes | making the demo cassette |
 | replay | cassette | **none** | `keystone demo` for judges without a key |
-| tests | FakeProvider (test-only scripted model) | none | 794 tests |
+| tests | FakeProvider (test-only scripted model) | none | 794 tests at the time (now 1753) |
 
 Runs on Windows/macOS/Linux with `uv` (Python 3.12 pinned). Each run gets `runs/<scenario>/{world.db, ledger.db}`. Keep demo runs outside OneDrive (SQLite WAL files and sync don't mix).
 

@@ -1,6 +1,8 @@
 # Scenario A3: late submittals (synthetic data only).
 id: A3
 tier: A
+# pinned: the Groq cassette was recorded on the open-planner path; re-record in hybrid, then remove
+late_submittals_mode: planner
 seed_file: data/alpha/base.json
 start: 2027-01-11T09:00:00
 job: >-

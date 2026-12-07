@@ -51,6 +51,9 @@ def load_seed(store: WorldStore, path: Path, sim_time: datetime) -> dict[str, in
         entity: [model.model_validate(item) for item in raw.get(entity, [])]
         for entity, model in _MODELS.items()
     }
+    pkg_cur = {p.id: p.currency for p in validated["package"]}
+    for s in validated["spec"]:  # the spec's own currency wins, else its package's (else USD, by spec_currency)
+        s.currency = s.currency or pkg_cur.get(s.package)
     for entity, objs in validated.items():
         for obj in objs:
             store.append(

@@ -787,6 +787,14 @@ def test_fallback_call_is_recorded_under_its_own_model_and_replays(tmp_path):
     assert out.n == 2 and rec.model == "backup" and rec.cassette_hit and fb2.calls == []
 
 
+def test_replay_miss_names_the_primary_model_not_the_fallback(tmp_path):
+    g = Gateway(Quota(), "replay", Cassette(tmp_path / "c.jsonl"), {}, fallback=_fb())
+    with pytest.raises(ReplayMiss) as e:
+        g.complete_json("r", MSGS, Out)
+    assert "primary" in str(e.value) and "backup" not in str(e.value)
+    assert "no recording for this scenario" in str(e.value) and "--fake" in str(e.value)
+
+
 def test_profile_and_missing_fallback_key(monkeypatch, capsys):
     from keystone_agent.config import PROFILES, load_config
     from keystone_agent.llm.gateway import make_fallback

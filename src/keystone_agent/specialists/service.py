@@ -65,9 +65,10 @@ def find_vendors(parties: list[dict], equipment_class: str) -> VendorsOut:
     return VendorsOut(vendors=[h.vendor_id for h in hits])
 
 
-def compare_bids(package: str, docs: list[dict]) -> BidsOut:
-    """Rank a package's quote documents by computed total (parsed and verified, never trusted)."""
-    return BidsOut(bids=_p.compare_bids(_Records(doc=docs), package))
+def compare_bids(package: str, docs: list[dict], currency: str = "USD") -> BidsOut:
+    """Rank a package's quote documents by computed total (parsed and verified, never trusted).
+    Only quotes in ``currency`` are ranked; another currency is flagged, never converted."""
+    return BidsOut(bids=_p.compare_bids(_Records(doc=docs), package, currency))
 
 
 def spec_check(doc: dict, spec: dict) -> ChecksOut:
@@ -78,7 +79,7 @@ def spec_check(doc: dict, spec: dict) -> ChecksOut:
 def reconcile(package: str, docs: list[dict], spec: dict, today: str) -> Reconciled:
     """Pick the bid to order and list the disagreements (both sides cited)."""
     store = _Records(doc=docs)
-    rows = _p.compare_bids(store, package)
+    rows = _p.compare_bids(store, package, _p.spec_currency(spec))
     parses, checks = checked_bids(store, rows, spec)
     return _reconcile(rows, parses, checks, spec, date.fromisoformat(today))
 
