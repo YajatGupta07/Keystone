@@ -192,9 +192,31 @@ def has_control_chars(quote: str) -> bool:
 def resolve_quote(quote: str, norm_text: str) -> str:
     """The normalised model quote to look up in ``norm_text``. Models sometimes HTML-escape
     non-ASCII letters (``env&iacute;o``); the mail is plain text, so the decoded form is used
-    when the literal one is absent. Decode only: nothing is ever loosened or wildcarded."""
+    when the literal one is absent. Last resort: a control char (a mangled accented letter) is
+    resolved only to ONE non-ASCII letter, and only if the mail holds exactly one such match;
+    the result is then verbatim mail text. Anything else is returned unchanged (callers reject)."""
     raw = normalize_text(quote)
-    return raw if raw in norm_text else normalize_text(html.unescape(quote))
+    if raw in norm_text:
+        return raw
+    decoded = normalize_text(html.unescape(quote))
+    if decoded in norm_text or not has_control_chars(decoded):
+        return decoded
+    parts = _CONTROL.split(decoded)
+    if sum(map(len, parts)) < 8:  # too little real text to anchor a match
+        return decoded
+    pattern = re.compile(r"[^\x00-\x7f]".join(map(re.escape, parts)))
+    hits = {m.group() for m in pattern.finditer(norm_text)
+            if all(c.isalpha() for c in _mangled(m, parts))}
+    return hits.pop() if len(hits) == 1 else decoded
+
+
+def _mangled(m: re.Match, parts: list[str]):
+    """The characters of match ``m`` that stand where the quote had control chars."""
+    s, pos = m.group(), 0
+    for p in parts[:-1]:
+        pos += len(p)
+        yield s[pos]
+        pos += 1
 
 
 _YEAR_AFTER = re.compile(r",?\s*(?:de\s+|del\s+)?(\d{4})(?!\d)", re.IGNORECASE)

@@ -167,6 +167,18 @@ def test_a_reply_naming_another_purchase_order_is_not_this_items_answer(store):
 def test_chase_quote_entity_decoded_and_control_chars_reported(store):
     body = "PO-2601 confirmamos el envío el 2027-02-03"
     assert ok(po(store), "2027-02-03", "PO-2601 confirmamos el env&iacute;o el 2027-02-03", body) == (True, "ok")
-    good, why = ok(po(store), "2027-02-03", "PO-2601 confirmamos el env\x15o el 2027-02-03", body)
+    # a mangled accented letter resolves to the one real letter in the mail (verbatim quote)
+    assert ok(po(store), "2027-02-03", "PO-2601 confirmamos el env\x10o el 2027-02-03", body) == (True, "ok")
+    # control char where the mail has an ASCII letter: still rejected
+    good, why = ok(po(store), "2027-02-03", "PO-2601 confirmamos el env\x15o el 2027-02-03", "PO-2601 confirmamos el envio el 2027-02-03")
     assert not good and "control characters" in why
     assert ok(po(store), "2027-02-03", "PO-2601 confirmamos el envao el 2027-02-03", body)[1] == "quote is not in the email"
+
+
+def test_mangled_letter_is_resolved_only_when_unique_and_anchored(store):
+    q = "PO-2601 confirmamos el env\x10o el 2027-02-03"
+    amb = "PO-2601 confirmamos el envío el 2027-02-03. PO-2601 confirmamos el enváo el 2027-02-03"
+    good, why = ok(po(store), "2027-02-03", q, amb)
+    assert not good and "control characters" in why
+    good, why = ok(po(store), "2027-02-03", "\x10\x10\x10\x10", "envío envío")
+    assert not good and "control characters" in why
