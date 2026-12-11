@@ -319,3 +319,17 @@ def test_report_only_composition_is_a_clean_refusal_not_a_crash_or_a_hang(tmp_pa
         assert sim.engine.next_wake_at(sim.job_id) is None
     finally:
         sim.close()
+
+
+def test_shortest_lead_time_counts_bids_quoted_in_days(store, monkeypatch):
+    from keystone_agent.runtime import compose
+    from keystone_agent.specialists.procure import compare_bids as real
+
+    def fake(*a, **kw):
+        rows = real(*a, **kw)
+        rows[0] = rows[0].model_copy(update={"lead_weeks": None, "lead_days": 10.0})
+        return rows
+
+    monkeypatch.setattr(compose, "compare_bids", fake)
+    texts = [ln["text"] for ln in compose.package_lines(store, "PKG-SWGR-480", {"compare_bids"})]
+    assert any(t.startswith("Shortest lead time") and "(10 days)" in t for t in texts)

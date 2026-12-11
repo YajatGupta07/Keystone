@@ -124,9 +124,16 @@ class RecordPatch(BaseModel):
 
 
 class Scenario(BaseModel):
-    id: str
+    id: str  # becomes a directory name under the workdir, so it is checked below
     tier: Literal["A", "B", "C", "G", "H"]
     seed_file: str
+
+    @field_validator("id")
+    @classmethod
+    def _safe_id(cls, v: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", v) or ".." in v or v == ".":
+            raise ValueError(f"unsafe scenario id {v!r}")
+        return v
     # R69: extra entities upserted over the seed (a scenario's own equipment, activities...),
     # so the shared base seed (and the A3 state card built from it) stays untouched
     seed_overlay: str | list[str] | None = None  # R72b: a list stacks overlays in order

@@ -601,3 +601,17 @@ def test_team_post_does_not_count_toward_send_email_rate_limit(store):
     assert verdict(r.policy, "POL-S-9").verdict == "pass"
     _team_post(store, "M-0002", MON + timedelta(days=1))
     assert check_policy_history(store) == []
+
+
+def test_a_po_email_does_not_count_toward_the_gate_rate_limit(store):
+    from keystone_agent.world.models import Po
+
+    add_policy(store, {"kind": "rate_limit", "id": "POL-S-9", "text": "One mail to Steady a week.",
+                       "party": "V-STEADY", "count_by": "party", "n": 1, "window_days": 7})
+    sent(store, "M-0001", MON + timedelta(hours=2), key="k-po")
+    po = Po(id="PO-9", vendor_id="V-STEADY", equipment_id="PKG-1", issued=MON.date(),
+            idempotency_key="k-po")
+    store.append("entity_upsert", {"entity": "po", "id": "PO-9", "data": po.model_dump(mode="json")},
+                 MON)
+    r = Gate().check(chase(), JobState(job_id="J1"), service(store, MON + timedelta(days=2)))
+    assert verdict(r.policy, "POL-S-9").verdict == "pass"

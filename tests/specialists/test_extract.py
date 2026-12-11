@@ -679,3 +679,38 @@ def test_promise_only_in_our_own_quoted_mail_is_not_the_vendors():
     )
     out = verify_quotes(facts, body, ["S-262300-01", "S-262413-01"])
     assert out.promised_date is None and out.commitments == [] and out.quotes == []
+
+
+def _kept(body, quote, d, ids=("S-1",), commitments=None, known=("S-1", "S-10")):
+    f = _facts(quote, quote, d).model_copy(
+        update={"submittal_ids": list(ids), "commitments": commitments or [], "promised_date": None if commitments else d}
+    )
+    return verify_quotes(f, body, list(known))
+
+
+def test_wrong_year_promise_dropped():
+    body = "We will resubmit S-1 on January 15, 2026."
+    assert _kept(body, "January 15", date(2027, 1, 15)).promised_date is None
+    assert _kept(body, "January 15, 2026", date(2026, 1, 15)).promised_date == date(2026, 1, 15)
+
+
+def test_wrong_year_commitment_dropped():
+    from keystone_agent.specialists.extract import SubmittalCommitment
+
+    body = "We will resubmit S-1 on January 15, 2026."
+    c = SubmittalCommitment(submittal_id="S-1", date=date(2027, 1, 15), quote="S-1 on January 15")
+    assert _kept(body, "January 15", date(2027, 1, 15), commitments=[c]).commitments == []
+
+
+def test_id_is_word_bounded():
+    from keystone_agent.specialists.extract import SubmittalCommitment
+
+    body = "We will resubmit S-10 on January 15, 2027."
+    c = SubmittalCommitment(submittal_id="S-1", date=date(2027, 1, 15), quote="S-10 on January 15, 2027")
+    f = _kept(body, "January 15, 2027", date(2027, 1, 15), commitments=[c])
+    assert f.commitments == []
+
+
+def test_not_possible_is_conditional():
+    assert commitment_hedges("Resubmittal by 2027-01-15 is not possible.")[0] == "conditional"
+

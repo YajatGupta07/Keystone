@@ -20,6 +20,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel
 
 from keystone_agent.mcp._errors import tool_call
@@ -120,6 +121,8 @@ def build_world_server(
     async def records_query(entity: str, filters: dict | None = None) -> RecordList:
         """List records of an entity whose fields equal every value in ``filters``
         (e.g. {"vendor_id": "V-VOLTA"})."""
+        if filters and "entity" in filters:  # would collide with the entity parameter
+            raise ToolError("filters may not use the key 'entity'")
         return RecordList(
             records=tool_call(lambda: current().records_query(entity, **(filters or {})))
         )

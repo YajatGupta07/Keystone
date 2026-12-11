@@ -617,3 +617,8 @@ def test_resubmitting_a_cancel_pending_send_is_blocked_then_closes_rejected(tmp_
     ad.fail_lookup = None
     _wake_later(rig, engine, job)
     assert _status(engine, aid) == "rejected" and not ad.delivered
+
+
+def test_team_falls_back_to_gmail_when_slack_disabled():
+    cfg = ConnectorConfig(enabled={"gmail"}, parties=CONFIG.parties)
+    assert ChannelRouter(cfg, {}, "x").route("team", ["P-PM"]) == "gmail"

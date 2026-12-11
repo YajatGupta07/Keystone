@@ -285,7 +285,7 @@ def check_report(
             (
                 tok
                 for tok in grounding_tokens(line.text, entity_ids)
-                if tok not in ids and not any(tok in t for t in texts)
+                if tok not in ids and not any(re.search(rf"(?<![\w-]){re.escape(tok)}(?:(?![\w-])|(?=T\d))", t) for t in texts)
             ),
             None,
         )

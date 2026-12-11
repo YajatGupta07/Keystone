@@ -5006,7 +5006,7 @@ class Engine:
         missing = [i for i in about if isinstance(i, str) and i not in text]
         if not missing:
             return action
-        body = action.args.get("body", "").rstrip()
+        body = str(action.args.get("body") or "").rstrip()
         body = f"{body}\n\nRegarding submittal(s): {', '.join(missing)}"
         return action.model_copy(update={"args": {**action.args, "body": body}})
 

@@ -705,3 +705,23 @@ def test_quiet_daemon_ticks_add_no_ledger_events_and_call_no_model(tmp_path):
     four = ticks(4)  # ...and the three quiet ticks after it add nothing
     assert one[0] > start[0] and four[0] - one[0] == one[0] - start[0]
     assert four[1] == one[1] == start[1]  # no model call
+
+
+def test_cli_run_and_resume_take_the_writer_lock(tmp_path):
+    from keystone_agent.lock import single_writer
+
+    workdir = tmp_path / "w"
+    with single_writer(workdir):
+        for cmd in ("run", "resume"):
+            result = runner.invoke(app, [cmd, "A3", "--workdir", str(workdir),
+                                         "--config", str(write_config(tmp_path))])
+            assert result.exit_code == 2, (cmd, result.output)
+
+
+def test_serve_world_uses_its_own_locked_workdir(tmp_path, monkeypatch):
+    monkeypatch.setenv("KEYSTONE_HOME", str(tmp_path))
+    from keystone_agent.lock import single_writer
+
+    with single_writer(cli._runs() / "serve-world"):
+        result = runner.invoke(app, ["serve-world", "--config", str(write_config(tmp_path))])
+    assert result.exit_code == 2

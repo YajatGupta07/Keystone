@@ -91,3 +91,25 @@ def test_negated_date_is_not_a_firm_promise(s):
     from keystone_agent.specialists.extract import commitment_hedges
 
     assert commitment_hedges(s)[0] == "conditional"
+
+
+def test_currencyless_table_row_is_stray():
+    assert stray_amounts("| Breakers | 10 | 1,200.00 | 12,000.00 |")
+    assert not stray_amounts("| Item | Qty | Price | Total |")
+
+
+@pytest.mark.parametrize(
+    "t", ["approx. 8 weeks", "about 8 weeks", "8 weeks (estimated)", "8 semanas aprox", "~8 weeks"]
+)
+def test_hedged_lead_time_not_exact(t):
+    assert parse_lead_time(t).value is None
+
+
+@pytest.mark.parametrize("t", ["1 week", "1 Woche", "1 semana"])
+def test_plain_week_is_a_duration(t):
+    assert parse_lead_time(t).value == 1
+
+
+@pytest.mark.parametrize("row", ["| Breakers | 10 | 8 weeks |", "| 26 24 13 | Switchboard |", "| Item | 2027-03-01 |"])
+def test_table_row_without_money_is_not_stray(row):
+    assert stray_amounts(row) == []

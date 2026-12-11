@@ -109,13 +109,19 @@ def package_lines(store: WorldStore, pkg_id: str, names: set[str]) -> list[dict]
                     "confidence": 1.0,
                 })
         if "compare_bids" in names:
-            timed = [r for r in rows if r.computed_total is not None and r.lead_weeks is not None]
+            def weeks(r):
+                return r.lead_weeks if r.lead_weeks is not None else r.lead_days / 7
+
+            timed = [r for r in rows if r.computed_total is not None
+                     and (r.lead_weeks is not None or r.lead_days is not None)]
             if timed:
-                best = min(r.lead_weeks for r in timed)
-                fast = [r for r in timed if r.lead_weeks == best]
+                best = min(weeks(r) for r in timed)
+                fast = [r for r in timed if weeks(r) == best]
+                own = ", ".join(
+                    f"{r.doc_id} ({r.lead_weeks:g} weeks)" if r.lead_weeks is not None
+                    else f"{r.doc_id} ({r.lead_days:g} days)" for r in fast)
                 lines.append({
-                    "text": f"Shortest lead time for {pkg_id}: {', '.join(r.doc_id for r in fast)} "
-                    f"({best:g} weeks)",
+                    "text": f"Shortest lead time for {pkg_id}: {own}",
                     "evidence": [_rec(r.doc_id, r.lead_quote) for r in fast], "confidence": 1.0,
                 })
         if "spec_check" in names:

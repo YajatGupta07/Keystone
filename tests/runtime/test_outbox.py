@@ -547,3 +547,14 @@ def test_meeting_key_same_instant_in_any_offset():
     assert k("J", "s", "schedule_meeting", {}, z) == k("J", "s", "schedule_meeting", {}, ist)
     bad1, bad2 = ({**base, "start": x} for x in ("soon", "later"))
     assert k("J", "s", "schedule_meeting", {}, bad1) != k("J", "s", "schedule_meeting", {}, bad2)
+
+
+def test_idempotency_key_tolerates_null_or_non_str_list_fields():
+    k = idempotency_key
+    for args in ({"about": None, "subject": "s"}, {"about": ["S-1", 3, None], "subject": "s"}):
+        k("J", "s", "send_email", {}, args)
+        k("J", "s", "post_team_update", {}, args)
+        k("J", "s", "schedule_meeting", {}, {**args, "attendees": None})
+    assert k("J", "s", "send_email", {}, {"about": ["B", "A"], "subject": "s"}) == k(
+        "J", "s", "send_email", {}, {"about": ["A", "B"], "subject": "s"}
+    )

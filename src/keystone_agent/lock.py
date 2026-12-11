@@ -35,7 +35,8 @@ def _try_lock(fd: int) -> None:
 @contextmanager
 def single_writer(run_dir: Path, wait: float = 0) -> Iterator[None]:
     """Hold the lock for the block; retry for up to ``wait`` seconds, then raise ``LockHeld``."""
-    path = Path(run_dir).with_name(Path(run_dir).name + ".lock")
+    run_dir = Path(run_dir).resolve()  # "." has no name to suffix
+    path = run_dir.with_name(run_dir.name + ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT)
     try:

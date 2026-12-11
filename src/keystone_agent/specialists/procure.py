@@ -306,7 +306,8 @@ def stray_amounts(text: str) -> list[str]:
     silently (R75 review)."""
     return [
         ln.strip() for ln in text.splitlines()
-        if (find_money(ln) or STRAY_MONEY.search(ln)) and not (_is_line(ln) or _TOTAL.fullmatch(ln))
+        if (find_money(ln) or STRAY_MONEY.search(ln) or (ln.lstrip().startswith("|") and re.search(r"\d,\d{3}|\d\.\d{2}(?!\d)", ln)))
+        and not (_is_line(ln) or _TOTAL.fullmatch(ln))
     ]
 
 

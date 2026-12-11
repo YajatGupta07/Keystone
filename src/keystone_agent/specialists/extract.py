@@ -299,7 +299,7 @@ _NOT_HEDGES = re.compile(
 _CONDITIONAL = re.compile(
     r"\bsubject\s+to\b|\bpending\b|\bonce\b|\bif\b|\bprovided\b|\bassuming\b"
     r"|\bbarring\b|\bunless\b|\bdepending\b|\bweather\s+permitting\b"
-    r"|\bsujeto\s+a\b|\bsiempre\s+que\b"
+    r"|\bnot\s+(?:possible|feasible|able)\b|\bsujeto\s+a\b|\bsiempre\s+que\b"
     # a negated date ("We cannot make March 15.") is not a promise of it: conditional, so never recorded
     r"|\b(?:cannot|can't|can\s+not)\s+(?!guarantee)\w+|\bunable\b|\bno\s+longer\b|\bwill\s+not\b|\bwon't\b"
     r"|\bno\s+(?:podemos|podremos|puedo|podr[ée]|vamos\s+a)\b|\bya\s+no\b|\bimposible\b"
@@ -416,6 +416,11 @@ def _grade_commitment(
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
 
+def _has_id(sid: str, text: str) -> bool:
+    """``sid`` as a whole token of ``text`` ("S-1" is not in "S-10")."""
+    return re.search(rf"(?<![\w-]){re.escape(sid)}(?![\w-])", text) is not None
+
+
 def _strength(c: SubmittalCommitment, body: str) -> Commitment:
     """R51: the R48 grade of one commitment: the model's tag, raised by the lexicon on its
     quote and on each sentence stating its date that names its id (a condition in the
@@ -425,7 +430,7 @@ def _strength(c: SubmittalCommitment, body: str) -> Commitment:
     sid = normalize_text(c.submittal_id)
     texts: list[tuple[str, bool]] = [(quote, False)]
     for previous, sentence in _date_contexts(body, c.date):
-        if quote in sentence or sid in sentence:
+        if quote in sentence or _has_id(sid, sentence):
             texts.append((sentence, False))
             if previous is not None:
                 texts.append((previous, True))  # conditional cues only
@@ -442,7 +447,7 @@ def _verify_commitments(
     facts: ReplyFacts, norm_body: str, body: str, known: set[str]
 ) -> tuple[list[SubmittalCommitment], bool]:
     """R51: the commitments the email supports, and whether any was dropped."""
-    named = {sid for sid in known if normalize_text(sid) in norm_body}
+    named = {sid for sid in known if _has_id(normalize_text(sid), norm_body)}
     kept: list[SubmittalCommitment] = []
     for c in facts.commitments:
         quote = resolve_quote(c.quote, norm_body)
@@ -453,8 +458,9 @@ def _verify_commitments(
             and quote in norm_body
             and quote_contains_date(quote, c.date)
             and len(quote_dates(quote)) < 2  # "Jan 15 or Jan 22" is not a promise
-            and (normalize_text(c.submittal_id) in quote or named == {c.submittal_id})
+            and (_has_id(normalize_text(c.submittal_id), quote) or named == {c.submittal_id})
             and (not years or c.date.year in years)
+            and any(quote in s for s in date_sentences(body, c.date))  # right year, whole sentence
         ):
             kept.append(c.model_copy(update={"strength": _strength(c, body), "quote": quote}))
     return kept, len(kept) < len(facts.commitments)
@@ -488,7 +494,11 @@ def verify_quotes(facts: ReplyFacts, body: str, known_submittal_ids: list[str]) 
     commitments, dropped = _verify_commitments(facts, norm_body, body, known)
     if promised is not None:
         evidence = [q.text for q in quotes if q.field == "promised_date"]
-        if not any(quote_contains_date(normalize_text(t), promised) for t in evidence):
+        sentences = date_sentences(body, promised)  # empty: the body states another year
+        if (
+            not any(quote_contains_date(normalize_text(t), promised) for t in evidence)
+            or not sentences
+        ):
             promised = None
             dropped = True
     if dropped:

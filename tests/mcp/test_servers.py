@@ -1142,3 +1142,13 @@ async def test_sim_status_exposes_unobserved_messages(host):
     async with Client(build_keystone_server(host)) as c:
         await call(c, "sim_load_scenario", {"scenario_id": "A3"})
         assert (await call(c, "sim_status"))["unobserved_messages"] == []
+
+
+@pytest.mark.anyio
+async def test_records_query_filter_named_entity_is_a_tool_error(host):
+    host.load_scenario("A3")
+    async with Client(build_world_server(lambda: host.world)) as w:
+        result = await w.call_tool(
+            "records_query", {"entity": "submittal", "filters": {"entity": "x"}}
+        )
+    assert result.is_error and "entity" in result.content[0].text

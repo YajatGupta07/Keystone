@@ -281,44 +281,45 @@ def run(
     if fake:
         typer.echo(FAKE_BANNER)
     run_dir = workdir if workdir is not None else _runs() / scenario.id
-    _archive_previous_run(run_dir, force)
-    planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
-    sp = _specialists(specialists)
-    try:
-        result = run_scenario(
-            scenario,
-            workdir=run_dir,
-            planner=planner,
-            extractor=extractor,
-            crash_at=crash_at,
-            repo_root=REPO_ROOT,
-            specialists=sp,
-        )
-    except ReplayMiss as e:  # R67 F2b: not a missing key
-        typer.echo(
-            f"cassette missing or out of date for {scenario.id}: "
-            f"re-record with --mode record"
-            + (f" --profile {cfg.profile}" if cfg.profile else f" --config {config}" if config else ""),
-            err=True,
-        )
-        typer.echo(str(e), err=True)
-        raise typer.Exit(2) from None
-    except LLMUnavailable as e:
-        typer.echo(NEEDS_KEY, err=True)
-        typer.echo(str(e), err=True)
-        for url in _unreachable_local(cfg, e):
-            typer.echo(f"no local Ollama at {url}; use --profile {_PROFILE_NAMES}", err=True)
-        raise typer.Exit(2) from None
-    except CassetteCorrupt as e:
-        typer.echo(f"the cassette is damaged: {e}", err=True)
-        raise typer.Exit(2) from None
-    finally:
-        if sp is not None:
-            sp.close()
-    for line in _summary(scenario.id, "fake, test-only" if fake else mode, result):
-        typer.echo(line)
-    ok = not result.checkpoints.failed and result.invariants.ok
-    raise typer.Exit(0 if ok else 1)
+    with _locked(run_dir):
+        _archive_previous_run(run_dir, force)
+        planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
+        sp = _specialists(specialists)
+        try:
+            result = run_scenario(
+                scenario,
+                workdir=run_dir,
+                planner=planner,
+                extractor=extractor,
+                crash_at=crash_at,
+                repo_root=REPO_ROOT,
+                specialists=sp,
+            )
+        except ReplayMiss as e:  # R67 F2b: not a missing key
+            typer.echo(
+                f"cassette missing or out of date for {scenario.id}: "
+                f"re-record with --mode record"
+                + (f" --profile {cfg.profile}" if cfg.profile else f" --config {config}" if config else ""),
+                err=True,
+            )
+            typer.echo(str(e), err=True)
+            raise typer.Exit(2) from None
+        except LLMUnavailable as e:
+            typer.echo(NEEDS_KEY, err=True)
+            typer.echo(str(e), err=True)
+            for url in _unreachable_local(cfg, e):
+                typer.echo(f"no local Ollama at {url}; use --profile {_PROFILE_NAMES}", err=True)
+            raise typer.Exit(2) from None
+        except CassetteCorrupt as e:
+            typer.echo(f"the cassette is damaged: {e}", err=True)
+            raise typer.Exit(2) from None
+        finally:
+            if sp is not None:
+                sp.close()
+        for line in _summary(scenario.id, "fake, test-only" if fake else mode, result):
+            typer.echo(line)
+        ok = not result.checkpoints.failed and result.invariants.ok
+        raise typer.Exit(0 if ok else 1)
 
 
 @app.command("import")
@@ -763,43 +764,44 @@ def resume(
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
     run_dir = workdir if workdir is not None else _runs() / scenario.id
-    if not (run_dir / "run.json").is_file():  # before the key check: nothing to resume
-        typer.echo(f"no run to resume in {run_dir}", err=True)
-        raise typer.Exit(2)
-    cfg = _load(config, profile, mode)
-    planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
-    connectors = None
-    if json.loads((run_dir / "run.json").read_text()).get("live_channels"):
-        ccfg = load_connector_config()  # a live run resumes on the same real channels
-        if ccfg is not None:
-            connectors = (ccfg, build_adapters(ccfg))
-    sim = None
-    try:  # the restart wake inside resume() calls the model, so it is covered too
-        sim = Simulation.resume(
-            run_dir, planner, extractor, scenario=scenario, repo_root=REPO_ROOT,
-            connectors=connectors,
-        )
-        sim.step_until()
-        result = grade(sim)
-    except ValueError as e:
-        typer.echo(str(e), err=True)
-        raise typer.Exit(2) from None
-    except ReplayMiss as e:
-        typer.echo(f"cassette missing or out of date for {scenario.id}: {e}", err=True)
-        raise typer.Exit(2) from None
-    except LLMUnavailable as e:
-        typer.echo(NEEDS_KEY, err=True)
-        typer.echo(str(e), err=True)
-        raise typer.Exit(2) from None
-    except CassetteCorrupt as e:
-        typer.echo(f"the cassette is damaged: {e}", err=True)
-        raise typer.Exit(2) from None
-    finally:
-        if sim is not None:
-            sim.close()
-    for line in _summary(scenario.id, mode, result):
-        typer.echo(line)
-    raise typer.Exit(0 if not result.checkpoints.failed and result.invariants.ok else 1)
+    with _locked(run_dir):
+        if not (run_dir / "run.json").is_file():  # before the key check: nothing to resume
+            typer.echo(f"no run to resume in {run_dir}", err=True)
+            raise typer.Exit(2)
+        cfg = _load(config, profile, mode)
+        planner, extractor = build_gateways(cfg, scenario.id, mode, REPO_ROOT)
+        connectors = None
+        if json.loads((run_dir / "run.json").read_text()).get("live_channels"):
+            ccfg = load_connector_config()  # a live run resumes on the same real channels
+            if ccfg is not None:
+                connectors = (ccfg, build_adapters(ccfg))
+        sim = None
+        try:  # the restart wake inside resume() calls the model, so it is covered too
+            sim = Simulation.resume(
+                run_dir, planner, extractor, scenario=scenario, repo_root=REPO_ROOT,
+                connectors=connectors,
+            )
+            sim.step_until()
+            result = grade(sim)
+        except ValueError as e:
+            typer.echo(str(e), err=True)
+            raise typer.Exit(2) from None
+        except ReplayMiss as e:
+            typer.echo(f"cassette missing or out of date for {scenario.id}: {e}", err=True)
+            raise typer.Exit(2) from None
+        except LLMUnavailable as e:
+            typer.echo(NEEDS_KEY, err=True)
+            typer.echo(str(e), err=True)
+            raise typer.Exit(2) from None
+        except CassetteCorrupt as e:
+            typer.echo(f"the cassette is damaged: {e}", err=True)
+            raise typer.Exit(2) from None
+        finally:
+            if sim is not None:
+                sim.close()
+        for line in _summary(scenario.id, mode, result):
+            typer.echo(line)
+        raise typer.Exit(0 if not result.checkpoints.failed and result.invariants.ok else 1)
 
 
 def build_servers(host: Host, allow_writes: bool = False) -> dict[str, MCPServer]:
@@ -892,7 +894,16 @@ def serve_world(
     """Serve the "alpha-world" MCP server: the simulated project's read tools.
     --http needs KEYSTONE_HTTP_TOKEN (bearer token) unless --insecure-local."""
     # no model is called here, so skip the live key check (mode "replay" in _load)
-    host = Host(_load(config, None, "replay"), _runs() / "serve", "live", repo_root=REPO_ROOT)
+    # own workdir: sharing "serve" would archive a live `keystone serve` run
+    workdir = _runs() / "serve-world"
+    with _locked(workdir):
+        host = Host(_load(config, None, "replay"), workdir, "live", repo_root=REPO_ROOT)
+        _serve_world(host, scenario, world_writes, http, port, insecure_local)
+
+
+def _serve_world(
+    host: Host, scenario: str, world_writes: bool, http: bool, port: int, insecure_local: bool
+) -> None:
     try:
         host.load_scenario(scenario if Path(scenario).is_file() else find_scenario(REPO_ROOT, scenario).id)
     except ValueError as e:

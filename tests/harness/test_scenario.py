@@ -28,3 +28,16 @@ def test_load_a3_scenario():
     assert sc.expected_escalations[0].about == "S-263353-01"
     assert sc.events == [] and sc.end == "day+10"
     assert (Path(__file__).resolve().parents[2] / sc.seed_file).exists()
+
+
+def test_unsafe_scenario_id_rejected():
+    import pytest
+    import yaml
+    from pydantic import ValidationError
+
+    from keystone_agent.harness.scenario import Scenario
+
+    raw = yaml.safe_load(A3.read_text(encoding="utf-8"))
+    raw["id"] = "../../x"
+    with pytest.raises(ValidationError, match="unsafe scenario id"):
+        Scenario.model_validate(raw)

@@ -314,3 +314,26 @@ def test_a_record_ref_resolves_an_activity_id(ctx, tmp_path):
     assert resolver.resolves(rec(act)) and not resolver.resolves(rec("NOPE"))
     hashes = cited_content_sha256(resolver.world.store, [rec(act), rec("NOPE")])
     assert hashes[f"record:{act}"] is not None and hashes["record:NOPE"] is None
+
+
+def test_id_is_not_grounded_by_a_longer_id_in_the_evidence_text(ctx):
+    resolver, ids = ctx
+    out = check_report(
+        Report(lines=[line("S-26230 is late", rec("S-262300-01"))]), resolver, [], ids | {"S-26230"}
+    )
+    assert out.report.lines == [] and out.dropped[0].reason == "ungrounded:S-26230"
+
+
+def test_a_date_is_grounded_by_an_iso_datetime_in_the_evidence_text():
+    """Meeting starts and message times are stored as ``2027-01-15T09:00:00``; the date alone
+    still grounds on them (review of the whole-token match)."""
+
+    class Stub:
+        def resolves(self, ref):
+            return True
+
+        def text_of(self, ref):
+            return "MTG-1 start: 2027-01-15T09:00:00"
+
+    out = check_report(Report(lines=[line("MTG-1 is on 2027-01-15", rec("MTG-1"))]), Stub(), [], {"MTG-1"})
+    assert [ln.text for ln in out.report.lines] == ["MTG-1 is on 2027-01-15"]

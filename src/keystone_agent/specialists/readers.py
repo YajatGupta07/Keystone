@@ -221,7 +221,7 @@ class LeadTime(NamedTuple):
 # a calendar week ("week 32", "32nd week", "32. Woche", "semana 32", "第32週", "KW 32") is a date, not a duration
 _CAL_WEEK = re.compile(
     r"(?<![A-Za-zÀ-ÿ])(?:week|woche|semana|semaine|settimana|wk|kw|cw)\s*(?:no\.?\s*)?\d"
-    r"|\d+(?:st|nd|rd|th|\.|º|ª|ème)?\s*(?:week|woche|semana|semaine|settimana)(?![A-Za-zÀ-ÿ])"
+    r"|\d+(?:st|nd|rd|th|\.|º|ª|ème)\s*(?:week|woche|semana|semaine|settimana)(?![A-Za-zÀ-ÿ])"
     r"|第\s*\d+\s*週", re.IGNORECASE)
 # "6+ weeks", "at least / more than / over / minimum 6 weeks", "6 weeks or more" are lower bounds, never
 # exact. "up to / within / no more than N" promises at most N, which is not a quoted delivery time: a
@@ -229,7 +229,7 @@ _CAL_WEEK = re.compile(
 _BOUND = re.compile(
     r"\d\s*\+|(?<![A-Za-zÀ-ÿ])(?:more\s+than|at\s+least|minimum|min\.?|over|exceeding|up\s*to|within|no\s+more\s+than"
     r"|maximum|max\.?|or\s+(?:more|longer|less|fewer)|mindestens|bis\s+zu|innerhalb|h[öo]chstens|m[áa]s\s+de|al\s+menos|m[íi]nimo"
-    r"|hasta|dentro\s+de|plus\s+de|au\s+moins|au\s+maximum|jusqu|sous|oltre|almeno|entro|mais\s+de|pelo\s+menos)(?![A-Za-zÀ-ÿ])"
+    r"|approx\w*|about|around|circa|ca\.|estimated|aprox\w*|~|hasta|dentro\s+de|plus\s+de|au\s+moins|au\s+maximum|jusqu|sous|oltre|almeno|entro|mais\s+de|pelo\s+menos)(?![A-Za-zÀ-ÿ])"
     r"|以上|超|以内|以下|より多|未満", re.IGNORECASE)
 
 

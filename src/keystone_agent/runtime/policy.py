@@ -199,6 +199,7 @@ def _priors(
     known = _known_ids(store)
     prior: list[tuple[set[str], str, str, str | None]] = []
     sent_keys: set[str] = set()
+    po_keys = {p["idempotency_key"] for p in store.query("po") if p.get("idempotency_key")}
     if rule.action == "send_email":
         for m in store.query("message"):
             if m["from_party"] != AGENT_ID or m["to_party"] != party:
@@ -209,6 +210,8 @@ def _priors(
                 sent_keys.add(m["idempotency_key"])
             if m.get("idempotency_key") == key:
                 continue  # this very action, already sent (crash before confirm)
+            if m.get("idempotency_key") in po_keys:
+                continue  # R99: an issue_po mail is no send_email chase
             if not _in_window(datetime.fromisoformat(m["sent_at"]), now, rule):
                 continue
             prior.append((_message_items(m, known), m["id"], m["id"], m.get("idempotency_key")))

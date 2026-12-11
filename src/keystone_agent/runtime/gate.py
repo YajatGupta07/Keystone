@@ -103,17 +103,22 @@ def _meeting_start_key(start: object) -> object:
         return start  # not parsable: the gate blocks it anyway
 
 
+def _strs(x: object) -> list[str]:
+    """A model-supplied list field, coerced: a null or non-list is empty, items are strings."""
+    return sorted(map(str, x)) if isinstance(x, list) else []
+
+
 def idempotency_key(job_id: str, step_id: str, action_type: str, target: dict, args: dict) -> str:
     keyed_args = args
     if action_type == "send_email":
-        keyed_args = {"subject": args.get("subject"), "about": sorted(args.get("about", []))}
+        keyed_args = {"subject": args.get("subject"), "about": _strs(args.get("about"))}
     elif action_type == "post_team_update":
         text = str(args.get("text", ""))[:200]
-        keyed_args = {"about": sorted(args.get("about", [])), "text": text}
+        keyed_args = {"about": _strs(args.get("about")), "text": text}
     elif action_type == "schedule_meeting":
         keyed_args = {
             "title": args.get("title"), "start": _meeting_start_key(args.get("start")),
-            "attendees": sorted(args.get("attendees", [])), "about": sorted(args.get("about", [])),
+            "attendees": _strs(args.get("attendees")), "about": _strs(args.get("about")),
         }
     material = {
         "job_id": job_id,
