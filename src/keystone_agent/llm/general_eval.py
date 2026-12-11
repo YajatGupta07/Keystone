@@ -96,7 +96,7 @@ def _route(sim: Simulation) -> str:
 
 
 def _outbound(sim: Simulation) -> list[dict]:
-    return [m for m in sim.store.query("message") if m["from_party"] == AGENT_ID]
+    return [m for m in sim.store.query("message") if m["from_party"] == AGENT_ID and m["channel"] == "email"]
 
 
 def _names(action, ids: list[str]) -> bool:

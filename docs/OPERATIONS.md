@@ -12,10 +12,10 @@ and seeds always load from the package/repo.
 
 `keystone job`, `keystone serve`, `keystone daemon` and `keystone approve` take an OS lock on
 `<run dir>.lock` (for example `runs/daemon.lock`, next to the run directory) before they touch the
-ledger. `serve` locks its own work directory (`runs/serve`). A second process exits with code 2 and
+ledger. `serve` locks its own work directory (`runs/serve`), and `serve-world` locks `runs/serve-world`. A second process exits with code 2 and
 "another keystone process holds ...". The OS drops the lock when the process dies, so a crash leaves
 nothing to clean up. Use another `KEYSTONE_HOME` or `--workdir` to run two jobs side by side.
-Not locked yet: `run`, `resume`, `serve-world`.
+`run` and `resume` take the same lock (R118).
 
 ## Importing your project
 
@@ -127,7 +127,7 @@ again. Publish the app (or use an internal Workspace app) to avoid the weekly re
 ## Not yet
 
 - `approve`/`approvals` work on daemon runs only, not on `keystone job` runs or `serve` runs.
-- The lock covers `job`, `serve`, `daemon` and `approve`; `run`, `resume` and `serve-world` are not locked.
+- The lock covers `job`, `run`, `resume`, `serve`, `serve-world`, `daemon` and `approve`.
 - No service wrapper (systemd / Windows service); run the daemon under your own supervisor.
 - `import` covers the seed tables only (no policies or documents); no incremental re-import.
 - `KEYSTONE_HOME/config` is read when the process starts; changing the variable needs a restart.

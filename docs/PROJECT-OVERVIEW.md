@@ -4,6 +4,7 @@
 
 Start with docs/KEYSTONE-FOR-EVERYONE.md (the complete plain-language guide)
 
+*Date bumped 2026-12-11: this is a historical snapshot; the current state is in `docs/handoff/build-ledger.md`.*
 *Written 2026-11-28; refreshed 2026-11-29 at commit `e23e068` on branch `rishit` (Phase 2 Tasks 1–7, 11 and 14–17 done). Counts and the R68–R72 coverage were updated on 2026-12-01 to match the code (1045 tests, 23 scenarios).*
 *For Rishit and Yajat. It explains what Keystone is, how every part works, everything built so far, and every task that remains.*
 
@@ -302,30 +303,9 @@ New scenario **C-fraud-bank-change** scores 11/11, clean and after a crash, with
 
 ---
 
-## Part 5: Every remaining task
+## Part 5: Remaining tasks
 
-### 5.1 Phase 2 (trust layer) remaining
-Done: Tasks 1–7, 11, 13 (docs part), 14–17. Remaining:
-
-| Task | What it does | Est. | Must? |
-|---|---|---|---|
-| 8. `approval_threshold` | A rule that forces approval above a value | 1 h | Cut 2nd |
-| 9. Capped retries | After 3 failed applies or extractions, close out and escalate `retry_cap_reached` | 1.5 h | Cut 4th |
-| 10. Per-submittal `commitments` | One email with different dates per submittal | 2 h | Cut 3rd |
-| 12. Rules drafted from English by the LLM | "Never chase on Fridays" → a DSL draft a human confirms (`set_policy` already accepts rule JSON) | 1.5 h | Cut 1st |
-| 13. Independent check | Clean-worktree test run, coverage ≥95% on new modules, ruff, hard-rule audit, extra C-fraud crash points | 0.5 h | Yes |
-| **Groq recording** | Re-run the bench and record `cassettes/A3-late-submittals/calls.jsonl` on the current card (Tasks 15–16 changed it), replay under crash, commit | 1 h | **Yes (eligibility)** |
-
-### 5.2 Round 1 delivery (due 2026-12-06)
-1. **Groq key (blocker):** Rishit or Yajat creates one at console.groq.com and sets `GROQ_API_KEY` locally. Never commit it or paste it in chat.
-2. **Task 16 of Phase 0+1:** run `keystone bench-models --profile groq` (writes `docs/model-bench.md` and fills the README latency line), record `cassettes/A3/calls.jsonl`, replay it under crash, and commit. Then `keystone demo` works for judges with no key. **This is the eligibility risk:** judges probably have no key.
-3. Record the C-fraud and C-scope scenarios too, if time allows, for the demo.
-4. ~~Fix the `NEEDS_KEY` message~~ (done in the whole-project review: it names `GROQ_API_KEY`).
-5. README and walkthrough refresh (Phase 2 features, test count).
-6. **5-minute video:** open on a naive agent sending a duplicate email after a crash, then Keystone with 0 duplicates. Show the fraud email being frozen. Show a refused "pay invoice". Show `explain`.
-7. **Deck:** use Kaya's vocabulary (OFCI, ROS, "confirmed / at risk / needs action"), include one scorecard slide and one honest "what works / what doesn't" slide, and a "how Keystone differs from Procura" slide.
-8. **Devpost form**, repo link, video link. Merge `rishit` into the submission branch when the team agrees.
-9. **Mentor questions on Discord:** do judges bring their own jobs? IP terms (unpublished; email hackathon@usekaya.ai)? Is an offline cassette demo acceptable?
+The Phase 2 and Round 1 task lists that stood here (Tasks 8-13, the Groq recording, video, deck and Devpost form) are done or superseded. For what was done and what is open, read `docs/handoff/build-ledger.md` (rulings R1-R118+ and progress).
 
 ### 5.3 Later phases (design §14; mostly Round 2, Dec 12–17)
 - **Phase 3, domain:** specialists for order-by, logistics, preservation and disagree; all six Tier-A jobs (program design, procurement, production, middle mile, warehousing, last mile); and **H1 "The Cascade"**, the hero scenario: switchgear fails FAT, then ship release is blocked, freight re-booked, the warehouse booking cancelled with approval, the crane and gate slot re-booked without clashes, float eaten, the owner alerted, and the process killed mid-rebook with zero duplicates.

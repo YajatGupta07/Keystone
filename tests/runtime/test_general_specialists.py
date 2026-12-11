@@ -155,3 +155,18 @@ def test_a_composed_plan_escalates_a_lying_specialist_and_reports_nothing_on_it(
     esc = [e for e in r.final_state.escalations if e.reason == "disagreement:specialist_output"]
     assert len(esc) == 1 and "plan waits" in esc[0].question
     assert r.final_state.report is None
+
+
+def test_the_composed_report_is_built_from_the_interface_not_in_process(tmp_path, monkeypatch):
+    from keystone_agent.runtime import compose
+
+    def boom(*a, **kw):
+        raise AssertionError("the report computed a specialist fact in process")
+
+    for fn in ("find_vendors", "compare_bids", "checked_bids"):
+        monkeypatch.setattr(compose, fn, boom)
+    sp = Count()
+    r = _compose(tmp_path, sp)
+    assert r.final_state.report is not None and r.final_state.report.lines
+    assert sp.n == {"compare_bids": 2, "spec_check": 3}  # the report asked nothing more
+    assert any(ln.text.startswith("Spec checks of") for ln in r.final_state.report.lines)

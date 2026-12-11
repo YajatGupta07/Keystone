@@ -3,6 +3,7 @@ name = "keystone-agent"
 version = "0.1.0"
 description = "Durable procurement agent for construction subcontract buying"
 readme = "README.md"
+license = "MIT"
 authors = [
     { name = "Yajat Gupta", email = "yajatgupta07@gmail.com" }
 ]

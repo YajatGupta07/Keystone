@@ -52,5 +52,5 @@ def run_loop(
             if failures == 1:
                 log.exception("tick %d failed; backing off (further failures in this streak are not logged)", ticks)
         if max_iterations is None or ticks < max_iterations:
-            _wait(stop, min(interval * 2**failures, MAX_BACKOFF_S) if failures else interval)
+            _wait(stop, min(interval * 2**min(failures, 20), MAX_BACKOFF_S) if failures else interval)
     return ticks

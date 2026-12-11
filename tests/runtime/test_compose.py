@@ -333,3 +333,54 @@ def test_shortest_lead_time_counts_bids_quoted_in_days(store, monkeypatch):
     monkeypatch.setattr(compose, "compare_bids", fake)
     texts = [ln["text"] for ln in compose.package_lines(store, "PKG-SWGR-480", {"compare_bids"})]
     assert any(t.startswith("Shortest lead time") and "(10 days)" in t for t in texts)
+
+
+def test_report_selector_matching_unchased_items_does_not_hang(tmp_path, monkeypatch):
+    import keystone_agent.runtime.engine as eng
+    from keystone_agent.runtime.jobspec import CompileResult
+
+    def resolve(gw, store, goal, pbs):
+        spec = comp(("compare_bids", PKG), ("report", {"holder": "V-VOLTA"}))
+        error, matched = validate_spec(spec, store, pbs)
+        assert error is None
+        return CompileResult(spec=spec, matched=matched)
+
+    monkeypatch.setattr(eng, "resolve_job", resolve)
+    sim, _ = make(tmp_path)
+    try:
+        sim.start_job()
+        (aid,) = sim.awaiting_approvals()
+        sim.approve(aid)
+        sim.step_until()
+        state = sim.engine.state(sim.job_id)
+        assert state.status == "done" and state.report is not None  # no chase step: nothing to wait for
+    finally:
+        sim.close()
+
+
+def test_item_job_without_a_spacing_rule_still_follows_up_and_goes_silent(tmp_path, monkeypatch):
+    import keystone_agent.runtime.engine as eng
+    from keystone_agent.runtime.jobspec import CompileResult
+
+    def resolve(gw, store, goal, pbs):
+        spec = comp(("chase", {"holder": "V-VOLTA"}), ("report", {}))
+        error, matched = validate_spec(spec, store, pbs)
+        assert error is None
+        return CompileResult(spec=spec, matched=matched)
+
+    monkeypatch.setattr(eng, "resolve_job", resolve)
+    sim, _ = make(tmp_path, scenario=SC.model_copy(update={"end": "day+40", "npc_rules": [], "events": []}))
+    try:
+        sim.store.append("entity_patch", {"entity": "policy", "id": "POL-CADENCE-2", "patch": {"status": "rejected"}},
+                         T0, cause="test")  # no n=1 spacing rule in force
+        sim.start_job()
+        for _ in range(30):
+            for aid in sim.awaiting_approvals():
+                sim.approve(aid)
+            if sim.step_until(until_quiet=True)["stopped"] != "awaiting_human":
+                break
+        state = sim.engine.state(sim.job_id)
+        assert any("request number 2" in m["body"] for m in sim.store.query("message"))
+        assert any(e.reason.startswith("item_silent") for e in state.escalations)
+    finally:
+        sim.close()

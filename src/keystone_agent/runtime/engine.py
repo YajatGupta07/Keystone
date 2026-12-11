@@ -739,14 +739,14 @@ class Engine:
         candidates += [d for d in self._quote_deadlines(job_id) if not wakes or d > wakes[-1]]  # R75b
         scope = self._item_scope(job_id)  # R68/R69: an item job's holders are its open items
         holders = (  # R60: one scan of the store for both checks
-            self._open_holders() if scope is None else self._item_holders(job_id, scope)
+            self._open_holders() if scope is None else self._item_holders(job_id, scope, since_reopen=True)
         )
         candidates += [  # R53: the moment a twice-chased item becomes "silent"
             due for _, _, _, due in self._silent_items(holders) if not wakes or due > wakes[-1]
         ]
         late = self._is_late_job(job_id)
         candidates += [  # R56: the next follow-up the spacing rule allows
-            due for due in self._follow_up_wakes(holders, late) if not wakes or due > wakes[-1]
+            due for due in self._follow_up_wakes(holders, late or scope is not None) if not wakes or due > wakes[-1]
         ]
         if late:  # a deferral the model chose (never more than MAX_DEFERRALS per action)
             candidates += [
@@ -1219,6 +1219,10 @@ class Engine:
         joined = "+".join(sids)
         step = {"first_chase": f"chase-{joined}-1", "follow_up": f"follow-up-{joined}-{due.n}",
                 "reviewer_nudge": f"nudge-{due.holder}-{joined}", "reconfirm": f"reconfirm-{joined}"}[due.kind]
+        if due.kind == "reconfirm" and any(
+                i.action.step_id == step for i in self.state(ctx.job_id).intents.values()):
+            # a later tentative date from the vendor: its own step, so it is not the settled first one's key
+            step += "@" + "+".join(str(self.world.records_get("submittal", s)["promised_date"]) for s in sids)
         self._submit(ctx, self._rekey_stale(ctx.job_id, Action(
             type="send_email", step_id=step, target={"party_id": due.holder},
             args={"subject": subject, "body": body, "about": sids},
@@ -1309,8 +1313,10 @@ class Engine:
                 continue
             if sub.get("promised_date") and sid not in why:
                 continue  # A4's engine line states the promise
+            promised = (f"promised {sub['promised_date']}" + ("" if sub.get("promised_firm") else " (tentative)")
+                        if sub.get("promised_date") else "no promised date")
             text = (f"{sid}: submitted by the vendor." if sub.get("status") == "submitted"
-                    else f"{sid}: no promised date; escalated to the PM ({why[sid]}).") if (
+                    else f"{sid}: {promised}; escalated to the PM ({why[sid]}).") if (
                 sub.get("status") == "submitted" or sid in why) else None
             if text:
                 lines.append(ReportLine(text=text, evidence=[EvidenceRef(kind="record", id=sid)], confidence=conf))
@@ -1754,11 +1760,13 @@ class Engine:
                 )
 
     def _item_holders(
-        self, job_id: str, matched: list[str]
+        self, job_id: str, matched: list[str], since_reopen: bool = False
     ) -> list[tuple[str, str, str, list[datetime], datetime | None]]:
         """``_open_holders`` for items: (item, holder, holder, our chase times to the holder
         about it, when the holder last answered it) for every open matched item. A reply that
-        gave no answer ("to follow") is not hearing from the holder."""
+        gave no answer ("to follow") is not hearing from the holder. ``since_reopen`` (silence and
+        cadence) shows no chases for a reopened item not yet chased since; others keep the full
+        list, which also numbers requests."""
         msgs = self.world.store.query("message")
         store = self.world.store
         heard: dict[tuple[str, str], datetime] = {}
@@ -1785,12 +1793,20 @@ class Engine:
                 and m["to_party"] == holder
                 and about & set(m.get("about") or [])
             ]
-            out.append((iid, holder, holder, chases, heard.get((holder, iid))))
+            # R69: an answer from before a reopen is stale. Old chases still count: they keep the
+            # request numbers (and so the idempotency keys) of new chases unique.
+            reopened = _reopened_at(item)
+            last_in = heard.get((holder, iid))
+            if reopened is not None and last_in is not None and last_in <= reopened:
+                last_in = None
+            if since_reopen and reopened is not None and not any(c > reopened for c in chases):
+                chases = []  # nothing sent since the reopen: no silence, a chase is due (the gate may still cap it)
+            out.append((iid, holder, holder, chases, last_in))
         return out
 
     def _silence_items(self, ctx: _Wake, matched: list[str]) -> None:
         """Escalate (once per cycle) every open item whose holder stayed silent past its due."""
-        holders = self._item_holders(ctx.job_id, matched)
+        holders = self._item_holders(ctx.job_id, matched, since_reopen=True)
         for iid, holder, cycle, due in self._silent_items(holders, vendor_reason="item_silent"):
             if due > ctx.now:
                 continue
@@ -1833,10 +1849,13 @@ class Engine:
         """Send the next templated chase of every open item that is due one. Cadence and cap
         come from the active rate_limit rules (as R56); the gate checks them again."""
         spacing, cap = self._cadence()
+        spacing = spacing or DEFAULT_SPACING  # no rule in force: still follow up (as the late path does)
         intents = self.state(ctx.job_id).intents
         busy = _OPEN | {"failed", "rejected"}  # one request in flight (or refused) per item
         items = {i["id"]: i for i in self._items(matched)}
-        for iid, holder, _, chases, last_in in sorted(self._item_holders(ctx.job_id, matched)):
+        sent = {h[0]: len(h[3]) for h in self._item_holders(ctx.job_id, matched)}  # numbering: all chases
+        # cadence, cap and "heard since" look at this cycle only: chases after the last reopen
+        for iid, holder, _, chases, last_in in sorted(self._item_holders(ctx.job_id, matched, since_reopen=True)):
             if any(
                 r.status in busy and iid in (r.action.args.get("about") or [])
                 for r in intents.values()
@@ -1846,7 +1865,7 @@ class Engine:
             if chases:
                 if cap is not None and len(chases) >= cap:
                     continue
-                if spacing is None or (last_in is not None and last_in > max(chases)):
+                if last_in is not None and last_in > max(chases):
                     continue
                 if self._chase_due(max(chases), spacing) > ctx.now:
                     continue
@@ -1854,7 +1873,7 @@ class Engine:
                 party = self.world.contacts_get(holder).model_dump()
             except UnknownParty:
                 continue
-            action = self._rekey_stale(ctx.job_id, chase_action(items[iid], party, len(chases) + 1))
+            action = self._rekey_stale(ctx.job_id, chase_action(items[iid], party, sent[iid] + 1))
             self._submit(ctx, action)
 
     def _report_items(self, ctx: _Wake, spec: JobSpec, matched: list[str]) -> None:
@@ -2076,12 +2095,20 @@ class Engine:
         subject = " ".join(str(action.args.get("subject", "")).split()).casefold()
         party = action.target.get("party_id")
         key = self._key(job_id, action)
+        events = self.ledger.events(job_id)
+        closed = self._closed(job_id, events)
+        last_error = {e.payload["key"]: e.payload["error"] for e in events if e.kind is EventKind.effect_failed}
+
+        def live(i) -> bool:  # an outage-failed send is still retried (``_retry_outage_failures``)
+            return i.status not in ("rejected", "stale", "failed") or (
+                i.status == "failed" and last_error.get(i.key) in RETRYABLE_ERRORS and i.key not in closed)
+
         return any(
             i.key != key
             and i.action.type == "send_email"
             and i.action.target.get("party_id") == party
             and " ".join(str(i.action.args.get("subject", "")).split()).casefold() == subject
-            and i.status not in ("rejected", "stale", "failed")
+            and live(i)
             for i in self.state(job_id).intents.values()
         )
 
@@ -2187,7 +2214,9 @@ class Engine:
     def _compose_report(self, ctx: _Wake, spec: JobSpec, plan: LedgerEvent) -> None:
         """The last step: save the plan if it was just approved, then the claim-checked report."""
         job = ctx.job_id
-        items = [i["id"] for s in spec.steps or [] for i in self._items(step_item_ids(s, self.world.store))]
+        # only items some chase / collect_doc step works on can be waited for (a report selector may match others)
+        items = [i["id"] for s in spec.steps or [] if s.specialist in ("chase", "collect_doc")
+                 for i in self._items(step_item_ids(s, self.world.store))]
         if any(i["status"] == "open" for i in self._items(items)):
             return
         if plan.payload.get("routed_by") == "model":
@@ -2196,9 +2225,23 @@ class Engine:
             r["id"] for entity in ("submittal", "party", "equipment", "po", "item", "package", "spec", "doc")
             for r in self.world.records_query(entity)
         }
+        # the report's package facts are the steps' own outputs (logged, else read through the interface)
+        cid, outs = f"CAS-{plan.seq}", {}
+        for n, step in enumerate(spec.steps or []):
+            if step.specialist in ("find_vendors", "compare_bids", "spec_check"):
+                pkg = step.slots["package"]
+                logged = next((e.payload["output"] for e in self._events(ctx)
+                               if e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
+                               and e.payload["name"] == step.specialist and e.payload.get("key") == str(n)), None)
+                try:
+                    outs.setdefault(pkg, {})[step.specialist] = (
+                        logged or self._read_specialist(step.specialist, pkg)[1])
+                except _SpecialistProblem as p:
+                    self._specialist_escalation(ctx, pkg, p, plan=True)
+                    return  # no report on an unchecked fact; a later wake asks again
         resolver = EvidenceResolver(self.world, self.ledger, job, set())
         checked = check_report(
-            Report.model_validate({"lines": report_lines(spec, self.world.store)}), resolver, [],
+            Report.model_validate({"lines": report_lines(spec, self.world.store, outs)}), resolver, [],
             entity_ids, self._withheld(job),
         )
         self._append(ctx, EventKind.report, {
@@ -2909,7 +2952,13 @@ class Engine:
         The FAT job chases its own items in ``_run_fat``."""
         if self._is_fat_job(ctx.job_id):
             return
-        ids = [i["id"] for i in self._items(self._delivery_ids()) if i["status"] == "open"]
+        # only the job whose cascade reopened an item chases it (the others would duplicate it)
+        mine = {
+            r.action.target.get("id") for r in self.state(ctx.job_id).intents.values()
+            if r.action.type == "update_record" and r.action.target.get("entity") == "item"
+            and r.action.args.get("patch", {}).get("status") == "open"
+        }
+        ids = [i["id"] for i in self._items(self._delivery_ids()) if i["status"] == "open" and i["id"] in mine]
         if ids:
             self._chase_items(ctx, ids)
 

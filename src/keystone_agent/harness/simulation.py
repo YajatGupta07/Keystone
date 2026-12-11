@@ -223,52 +223,57 @@ class Simulation:
         )
         self._poller: Poller | None = None
         self._mapped = frozenset(self._router.config.parties) if self._router else frozenset()
-        self._open()
-        if _resume:  # the world and ledger are on disk; ``resume`` restores the rest
-            return
-        load_seed(self._store, self.repo_root / scenario.seed_file, self.start)
-        overlays = scenario.seed_overlay or []  # R69, R72b: stacked in order
-        for overlay in [overlays] if isinstance(overlays, str) else overlays:
-            load_seed(self._store, self.repo_root / overlay, self.start)
-        for policy in scenario.policies:  # R44: scenario rules, after the seed's
-            self._store.append(
-                "entity_upsert",
-                {"entity": "policy", "id": policy["id"], "data": policy},
-                self.start,
-                cause="scenario",
-            )
-        for party in scenario.parties:  # R46: e.g. a delegate on file
-            self._store.append(
-                "entity_upsert",
-                {"entity": "party", "id": party["id"], "data": party},
-                self.start,
-                cause="scenario",
-            )
-        for rp in scenario.record_patches:  # R46: e.g. a submittal's required_docs
-            if self._store.get(rp.entity, rp.id) is None:
-                raise ValueError(f"record_patches: unknown {rp.entity} {rp.id!r}")
-            self._store.append(
-                "entity_patch",
-                {"entity": rp.entity, "id": rp.id, "patch": rp.patch},
-                self.start,
-                cause="scenario",
-            )
-        for i, rsvp in enumerate(scenario.rsvps):
-            if rsvp.party_id in self._mapped:  # a real party RSVPs for itself
-                continue
-            self._clock.schedule(
-                parse_offset(rsvp.at, self.start), {"kind": "rsvp", "index": i, "tries": 0}
-            )
-        for ev in scenario.events:
-            if self._router is not None and ev.kind == "inject":
-                continue  # a live run's inbound traffic is real: no scripted injections
-            if ev.kind == "inject":  # R46: a scripted injection; its ids must exist now
-                validate_against_world(parse_event(ev.data), self._store)
-            if ev.kind != "fault":
-                self._clock.schedule(
-                    parse_offset(ev.at, self.start), {"kind": ev.kind, "data": dict(ev.data)}
+        try:  # a failed start (bad seed) must not leave the databases open
+            self._open()
+            if _resume:  # the world and ledger are on disk; ``resume`` restores the rest
+                return
+            load_seed(self._store, self.repo_root / scenario.seed_file, self.start)
+            overlays = scenario.seed_overlay or []  # R69, R72b: stacked in order
+            for overlay in [overlays] if isinstance(overlays, str) else overlays:
+                load_seed(self._store, self.repo_root / overlay, self.start)
+            for policy in scenario.policies:  # R44: scenario rules, after the seed's
+                self._store.append(
+                    "entity_upsert",
+                    {"entity": "policy", "id": policy["id"], "data": policy},
+                    self.start,
+                    cause="scenario",
                 )
-        self._save_state()
+            for party in scenario.parties:  # R46: e.g. a delegate on file
+                self._store.append(
+                    "entity_upsert",
+                    {"entity": "party", "id": party["id"], "data": party},
+                    self.start,
+                    cause="scenario",
+                )
+            for rp in scenario.record_patches:  # R46: e.g. a submittal's required_docs
+                if self._store.get(rp.entity, rp.id) is None:
+                    raise ValueError(f"record_patches: unknown {rp.entity} {rp.id!r}")
+                self._store.append(
+                    "entity_patch",
+                    {"entity": rp.entity, "id": rp.id, "patch": rp.patch},
+                    self.start,
+                    cause="scenario",
+                )
+            for i, rsvp in enumerate(scenario.rsvps):
+                if rsvp.party_id in self._mapped:  # a real party RSVPs for itself
+                    continue
+                self._clock.schedule(
+                    parse_offset(rsvp.at, self.start), {"kind": "rsvp", "index": i, "tries": 0}
+                )
+            for ev in scenario.events:
+                if self._router is not None and ev.kind == "inject":
+                    continue  # a live run's inbound traffic is real: no scripted injections
+                if ev.kind == "inject":  # R46: a scripted injection; its ids must exist now
+                    validate_against_world(parse_event(ev.data), self._store)
+                if ev.kind != "fault":
+                    self._clock.schedule(
+                        parse_offset(ev.at, self.start), {"kind": ev.kind, "data": dict(ev.data)}
+                    )
+            self._save_state()
+        except BaseException:
+            self.close()
+            raise
+
 
     @classmethod
     def resume(
@@ -282,6 +287,7 @@ class Simulation:
         ``recover=False`` (a keyword) skips that restart and wake: for reopening a run this same
         process closed cleanly a moment ago (the daemon's later ticks), where nothing died."""
         recover = kw.pop("recover", True)
+        readonly = kw.pop("readonly", False)  # explain/refusals: open the stores, touch nothing
         workdir = Path(workdir)
         try:
             meta = json.loads((workdir / "run.json").read_text())
@@ -309,6 +315,8 @@ class Simulation:
 
             kw["scenario"] = find_scenario(kw.get("repo_root") or REPO_ROOT, meta["scenario"])
         sim = cls(workdir=workdir, planner=planner, extractor=extractor, _resume=True, **kw)
+        if readonly:  # no restore: no wake, no request processing, no state write
+            return sim
         try:
             sim._restore(now, pending, job_id, restarts, npc_done, fault_rules, recover)
         except BaseException:
@@ -587,6 +595,7 @@ class Simulation:
         outcome: list[Outcome] = []
         self._call(lambda e: outcome.append(e.approve(approval_id, by=by, digest=digest, claimed_by=claimed_by)))
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
+        self._save_state()  # a close() right after must not lose the timer
         return outcome[0] if outcome else None
 
     def reject(self, approval_id: str, note: str, by: str = "human",
@@ -596,6 +605,7 @@ class Simulation:
         self._require_job()
         msg = self._engine.reject(approval_id, note, by=by, claimed_by=claimed_by)
         self._clock.schedule(self._clock.now(), {"kind": "approval"})
+        self._save_state()
         return msg
 
     def override_scope(self, note: str, by: str = "human") -> None:
@@ -603,6 +613,7 @@ class Simulation:
         self._require_job()
         self._engine.override_scope(self._job_id, by=by, note=note)
         self._clock.schedule(self._clock.now(), {"kind": "scope_override"})
+        self._save_state()
 
     def inject(self, event: dict | BaseModel) -> dict:
         """Drop ONE judge event into the running world (ruling R46, ``harness/inject.py``).

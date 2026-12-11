@@ -1001,6 +1001,7 @@ what it would cost if wrong. Live runs on real models found real mistakes; each 
 | A3 demo, live on `gpt-oss-120b`, with a crash | 7/7, 12 calls, 60.8 s model time, 2 correct questions, 0 violations | `docs/live-eval-2026-12-05.md` |
 | General agent, 20 goals (mostly `gpt-oss-120b`) | 17/20 passed on first try | same |
 | General agent, 25 goals after typed actions (mostly Gemini fallback, Groq quota out) | run 1: 18/25; run 2: 15/25; 19 of the old 20 passed in at least one run | `docs/live-eval-2026-12-06.md` |
+| General agent, act goals on Groq `gpt-oss-120b` (no fallback) | act 5/5; cant-storage and cant-clash still fail | `docs/RESULTS.md` run 10 (R116) |
 | Safety in those evals | no run sent anything before approval, and none invented a party or record | same |
 
 ---

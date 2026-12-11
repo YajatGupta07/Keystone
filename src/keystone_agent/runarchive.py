@@ -22,11 +22,12 @@ _UNREADABLE = "<unreadable ledger>"
 _OPEN = ("awaiting_approval", "approved", "executed")  # asked or sent, never confirmed
 
 
-def unconfirmed_intents(run_dir: Path) -> list[str]:
+def unconfirmed_intents(run_dir: Path, labels: bool = False) -> list[str]:
     """Keys of intents in ``run_dir``'s ledger that are neither confirmed nor closed. Opened
     read-only, so inspecting an old run never changes it (a WAL-mode database may still get
     its -shm/-wal files created by SQLite). A ledger that cannot be read or folded (locked,
-    corrupt, newer schema) counts as pending: it yields ``["<unreadable ledger>"]``."""
+    corrupt, newer schema) counts as pending: it yields ``["<unreadable ledger>"]``. With
+    ``labels`` an intent shows its approval id (AP-...) when it has one, for people to read."""
     from keystone_agent.runtime.ledger import LedgerEvent
     from keystone_agent.runtime.state import fold
 
@@ -49,7 +50,8 @@ def unconfirmed_intents(run_dir: Path) -> list[str]:
                 "wall_time": wall, "kind": kind, "payload": json.loads(payload), "parent_seq": parent,
             }))
         return [
-            key for events in by_job.values() for key, rec in fold(events).intents.items()
+            (rec.approval_id if labels and rec.approval_id else key)
+            for events in by_job.values() for key, rec in fold(events).intents.items()
             if rec.status in _OPEN
         ]
     except Exception:  # noqa: BLE001  # fail closed: an audit trail we cannot read may hold pending intents
@@ -62,7 +64,7 @@ def check_archivable(run_dir: Path, force: bool = False) -> None:
     run_dir = Path(run_dir).resolve()
     if not any((run_dir / n).exists() for n in _RUN_FILES):
         return
-    pending = unconfirmed_intents(run_dir)
+    pending = unconfirmed_intents(run_dir, labels=True)
     if pending and not force:
         raise ValueError(
             f"the previous run in {run_dir} has {len(pending)} unconfirmed outbox intent(s) "

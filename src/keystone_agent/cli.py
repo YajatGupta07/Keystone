@@ -40,7 +40,7 @@ import json
 import os
 import sys
 import webbrowser
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -116,6 +116,10 @@ _KEY_ENVS = " or ".join(dict.fromkeys(p["planner"]["api_key_env"] for p in PROFI
 NEEDS_KEY = (
     f"this job needs a model: set {_KEY_ENVS} and pass --profile {_PROFILE_NAMES}, "
     "or run Ollama locally, or use --mode replay"
+)
+NEEDS_KEY_JOB = (
+    f"this job needs a model: set {_KEY_ENVS} and pass --profile {_PROFILE_NAMES}, "
+    "or run Ollama locally; to see Keystone work without a key, run `keystone demo`"
 )
 DEMO_SCENARIO = "A3-late-submittals"
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
@@ -318,6 +322,9 @@ def run(
                 sp.close()
         for line in _summary(scenario.id, "fake, test-only" if fake else mode, result):
             typer.echo(line)
+        if crash_at and not result.crash_fired:
+            typer.echo(f"--crash-at {crash_at} was never reached in this run", err=True)
+            raise typer.Exit(1)
         ok = not result.checkpoints.failed and result.invariants.ok
         raise typer.Exit(0 if ok else 1)
 
@@ -466,6 +473,25 @@ def _job_lines(sim: Simulation) -> list[str]:
     return lines
 
 
+_JOB_FILE = "job.json"  # a `job` run's goal, seeds, start and days (same shape as daemon.json)
+
+
+def _job_next(sim: Simulation, run_dir: Path) -> list[str]:
+    """What to do after a job run: the exact commands, and the plain limit of `job` mode."""
+    lines = []
+    state = sim.engine.state(sim.job_id)
+    if state.status == "blocked_on_human":
+        ids = sim.awaiting_approvals()
+        w = f' --workdir "{run_dir}"'
+        lines.append("next: " + (
+            f"keystone approvals{w}; then keystone approve {ids[0]}{w} (or add --deny). " if ids else "")
+            + f"keystone explain <ref>{w} says why (refs: D-<n>, E-<n>, AP-<n>); keystone refusals{w} lists what was withheld")
+    if sim._router is None:
+        lines.append("note: vendor replies are not simulated in `job` mode, so waiting items end as "
+                     "vendor_silent; `keystone run <scenario>` or `keystone demo` play scripted vendor replies")
+    return lines
+
+
 def _job_scenario(goal: str, seed: list[Path] | None, start: str, days: int, auto_approve: bool) -> Scenario:
     seeds = [str(p.resolve()) for p in seed] if seed else list(_JOB_SEEDS)
     try:
@@ -517,14 +543,23 @@ def job(
         _archive_previous_run(run_dir, force)
         planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
         sim = Simulation(scenario, run_dir, planner, extractor, repo_root=REPO_ROOT)
+        meta = {"goal": goal, "seeds": [str(p.resolve()) for p in seed or []], "start": start, "days": days}
+        (run_dir / _JOB_FILE).write_text(json.dumps(meta), encoding="utf-8")  # lets approve reopen it
         try:
             sim.start_job()
             sim.step_until(until_quiet=not auto_approve)
             for line in _job_lines(sim):
                 typer.echo(line)
+            for line in _job_next(sim, run_dir):
+                typer.echo(line)
         except LLMUnavailable as e:
-            typer.echo(NEEDS_KEY, err=True)
-            typer.echo(str(e), err=True)
+            urls = _unreachable_local(cfg, e)
+            if urls:  # one clear line instead of the raw ConnectError
+                typer.echo(f"no model available: no local Ollama at {urls[0]} and no API key set. "
+                           f"{NEEDS_KEY_JOB}", err=True)
+            else:
+                typer.echo(NEEDS_KEY_JOB, err=True)
+                typer.echo(str(e), err=True)
             raise typer.Exit(2) from None
         finally:
             sim.close()
@@ -535,19 +570,24 @@ _DAEMON_FILE = "daemon.json"  # what a daemon run was asked to do: goal, seeds, 
 
 def _daemon_scenario(run_dir: Path) -> Scenario:
     """The run's scenario, rebuilt from ``daemon.json`` so start and end never move on a restart."""
-    try:
-        meta = json.loads((run_dir / _DAEMON_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise typer.BadParameter(f"{run_dir} is not a daemon run (no readable {_DAEMON_FILE})") from None
+    for name in (_DAEMON_FILE, _JOB_FILE):
+        try:
+            meta = json.loads((run_dir / name).read_text(encoding="utf-8"))
+            break
+        except (OSError, ValueError):
+            continue
+    else:
+        raise typer.BadParameter(f"{run_dir} is not a daemon or job run (no readable {_DAEMON_FILE})") from None
     return _job_scenario(meta["goal"], [Path(x) for x in meta["seeds"]] or None, meta["start"],
                          meta["days"], False)
 
 
-def _resume_daemon_run(run_dir: Path, planner, extractor, recover: bool = True) -> Simulation:
+def _resume_daemon_run(run_dir: Path, planner, extractor, recover: bool = True,
+                       readonly: bool = False) -> Simulation:
     ccfg = load_connector_config()
     return Simulation.resume(
         run_dir, planner, extractor, scenario=_daemon_scenario(run_dir), repo_root=REPO_ROOT,
-        connectors=(ccfg, build_adapters(ccfg)) if ccfg else None, recover=recover)
+        connectors=(ccfg, build_adapters(ccfg)) if ccfg else None, recover=recover, readonly=readonly)
 
 
 @app.command()
@@ -562,6 +602,7 @@ def daemon(
     workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/daemon).")] = None,
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
+    force: ForceOpt = False,
 ) -> None:
     """Run one job in the background on the wall clock. Each tick takes the run's lock, reopens
     the run from disk, polls the real channels (when connectors.toml exists), wakes whatever is
@@ -576,7 +617,8 @@ def daemon(
     if mode not in ("live", "record"):
         raise typer.BadParameter("mode must be live or record")
     run_dir = workdir if workdir is not None else _runs() / "daemon"
-    resuming = (run_dir / "run.json").is_file() and (run_dir / _DAEMON_FILE).is_file()
+    # a run is resumable once its first start finished (sim_state.json); a failed first start is not
+    resuming = (run_dir / "sim_state.json").is_file() and (run_dir / _DAEMON_FILE).is_file()
     if resuming and (goal or seed or start):
         raise typer.BadParameter("this run already exists: drop the goal/--seed/--start, or use a new --workdir")
     if not resuming and not goal:
@@ -587,7 +629,11 @@ def daemon(
     planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
     with _locked(run_dir):  # a second daemon is refused here, at start-up
         if not resuming:
+            _archive_previous_run(run_dir, force)  # a leftover or failed run is moved aside, never reused
+            (run_dir / _DAEMON_FILE).unlink(missing_ok=True)
             began = start or utc_now().replace(second=0, microsecond=0).isoformat()
+            if (dt := datetime.fromisoformat(began)).tzinfo:  # the poller compares naive UTC
+                began = dt.astimezone(UTC).replace(tzinfo=None).isoformat()
             meta = {"goal": goal, "seeds": [str(p.resolve()) for p in seed or []], "start": began, "days": days}
             run_dir.mkdir(parents=True, exist_ok=True)
             (run_dir / _DAEMON_FILE).write_text(json.dumps(meta), encoding="utf-8")
@@ -620,12 +666,65 @@ def daemon(
     typer.echo(f"daemon stopped after {ticks} tick(s); run in {run_dir}")
 
 
+def _default_run() -> Path:
+    """runs/job if a job run is there, else runs/daemon."""
+    return _runs() / ("job" if (_runs() / "job" / "run.json").is_file() else "daemon")
+
+
+@contextlib.contextmanager
+def _why_explainer(run_dir: Path):
+    """An Explainer over a finished run (the same one the MCP tools use), under the writer lock.
+    No model is called: the gateways are the unused test-only ones."""
+    from keystone_agent.runtime.explain import Explainer
+
+    cfg = _fake_config(None, "live")
+    planner, extractor = build_gateways(cfg, "job", "live", REPO_ROOT)
+    with _locked(run_dir):
+        try:
+            sim = _resume_daemon_run(run_dir, planner, extractor, readonly=True)
+        except (ValueError, typer.BadParameter) as e:
+            typer.echo(str(e), err=True)
+            raise typer.Exit(2) from None
+        try:
+            yield sim, Explainer(sim.ledger, sim.world, sim.engine.state, sim.engine.withheld)
+        finally:
+            sim.close()
+
+
+WorkdirOpt = Annotated[Path | None, typer.Option(help="Run directory (default runs/job, else runs/daemon).")]
+
+
+@app.command()
+def explain(
+    ref: Annotated[str, typer.Argument(help="D-<n>, E-<n>, AP-<n>, M-<n> or an intent key.")],
+    workdir: WorkdirOpt = None,
+) -> None:
+    """Why did Keystone do (or not do) that? Reads the run's ledger and world only."""
+    with _why_explainer(workdir or _default_run()) as (_sim, ex):
+        try:
+            typer.echo(json.dumps(ex.explain(ref, None).model_dump(mode="json"), indent=2))
+        except ValueError as e:
+            typer.echo(str(e), err=True)
+            raise typer.Exit(2) from None
+
+
+@app.command()
+def refusals(workdir: WorkdirOpt = None) -> None:
+    """Everything Keystone refused, blocked or would not act on, with a ref for `explain`."""
+    with _why_explainer(workdir or _default_run()) as (_sim, ex):
+        found = ex.refusals(None)
+    for r in found:
+        typer.echo(f"{r.ref}  {r.reason}  {r.summary}")
+    if not found:
+        typer.echo("nothing refused")
+
+
 @app.command()
 def approvals(
-    workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/daemon).")] = None,
+    workdir: WorkdirOpt = None,
 ) -> None:
     """List the Tier-2 actions of a daemon run that still wait for a person. Reads only."""
-    run_dir = workdir if workdir is not None else _runs() / "daemon"
+    run_dir = workdir if workdir is not None else _default_run()
     try:
         recs = records_for(run_dir)
     except RunMissing as e:
@@ -641,7 +740,7 @@ def approvals(
 @app.command()
 def approve(
     approval_id: Annotated[str, typer.Argument(help="From `keystone approvals`.")],
-    workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/daemon).")] = None,
+    workdir: WorkdirOpt = None,
     deny: Annotated[bool, typer.Option("--deny", help="Reject the action instead.")] = False,
     note: Annotated[str, typer.Option(help="Why (recorded with a denial).")] = "denied from the command line",
     wait: Annotated[float, typer.Option(help="Seconds to wait for a running daemon tick to let go.")] = 30,
@@ -654,7 +753,7 @@ def approve(
     is carried out right away; the run continues at the daemon's next tick."""
     from keystone_agent.host import clean_approver
 
-    run_dir = workdir if workdir is not None else _runs() / "daemon"
+    run_dir = workdir if workdir is not None else _default_run()
     server = clean_approver(os.environ.get("KEYSTONE_APPROVER"))
     user = clean_approver(getpass.getuser())
     who = server or user or "unidentified"
@@ -663,7 +762,7 @@ def approve(
     planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
     try:
         with single_writer(run_dir, wait=wait):
-            sim = _resume_daemon_run(run_dir, planner, extractor)
+            sim = _resume_daemon_run(run_dir, planner, extractor, recover=False)  # not a crash: no fake restart
             try:
                 if approval_id not in sim.awaiting_approvals():
                     typer.echo(f"approval {approval_id} is not waiting; see `keystone approvals`", err=True)
@@ -738,14 +837,34 @@ def demo(config: ConfigOpt = None, profile: ProfileOpt = None) -> None:
     """Run the scripted demo: A3-late-submittals replayed from its cassette."""
     # the committed cassette is recorded with the groq profile (unless a config is given);
     # replay needs no key
-    run(
-        DEMO_SCENARIO,
-        mode="replay",
-        crash_at=None,
-        workdir=None,
-        config=config,
-        profile=profile or (None if config else "groq"),
-    )
+    code = 0
+    try:
+        run(
+            DEMO_SCENARIO,
+            mode="replay",
+            crash_at=None,
+            workdir=None,
+            config=config,
+            profile=profile or (None if config else "groq"),
+        )
+    except typer.Exit as e:
+        code = e.exit_code
+    run_dir = _runs() / find_scenario(REPO_ROOT, DEMO_SCENARIO).id
+    if (run_dir / "run.json").is_file():  # the same plan/actions/report block `job` prints
+        cfg = _fake_config(None, "live")
+        planner, extractor = build_gateways(cfg, "job", "live", REPO_ROOT)
+        try:
+            with _locked(run_dir):
+                sim = Simulation.resume(run_dir, planner, extractor, repo_root=REPO_ROOT, recover=False)
+                try:
+                    for line in _job_lines(sim):
+                        typer.echo(line)
+                finally:
+                    sim.close()
+            typer.echo(f"timeline: keystone story {DEMO_SCENARIO}  (writes an HTML page)")
+        except ValueError:
+            pass  # the grade lines above stand on their own
+    raise typer.Exit(code)
 
 
 @app.command()

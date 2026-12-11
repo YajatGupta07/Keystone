@@ -84,6 +84,8 @@ def test_events_equal_in_process_and_over_mcp(name, tmp_path, mcp):
     b = run(name, tmp_path / "b", specialists=mcp)
     assert a.checkpoints.score == b.checkpoints.score == 1.0 and b.invariants.violations == []
     assert events(tmp_path / "a", a.job_id) == events(tmp_path / "b", b.job_id)
+    if name == "P-compose-unseen":  # the composed report's lines came through the interface and are equal
+        assert [e["report"] for k, e in events(tmp_path / "b", b.job_id) if k == "report"]
     calls = [e for k, e in events(tmp_path / "b", b.job_id) if k == "specialist_call" and "tool" in e]
     assert calls and all(len(e["input_sha256"]) == 64 and len(e["tool_output_sha256"]) == 64 for e in calls)
 

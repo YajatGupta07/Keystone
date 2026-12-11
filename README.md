@@ -5,8 +5,8 @@
 ## What is Keystone
 
 Keystone is a durable, job-owning agent for long-lead data-center equipment, built for the
-[Kaya AI Grand Challenge](https://kaya-ai-grand-challenge.devpost.com/), Track 01, challenge
-**1.3 "Work that takes days"**, Students division. You give it a job in plain English. It plans the
+[Kaya AI Grand Challenge](https://kaya-ai-grand-challenge.devpost.com/), Track 01, Students division. It
+covers challenges 1.1 to 1.3, and **1.3 "Work that takes days"** is the lead one. You give it a job in plain English. It plans the
 job, emails vendors (after a human approves), reads their replies, updates the submittal log,
 computes schedule risk with an exact critical-path model, and reports back. It keeps going across
 simulated days (late replies, silence, outages, duplicate mail, being killed and restarted) and
@@ -14,6 +14,14 @@ never sends the same email twice. Everything runs inside **Project Alpha**, a sy
 world: every vendor, person and address is fictional (`@example.test`).
 
 Live held-out results: [`docs/RESULTS.md`](docs/RESULTS.md).
+
+### Track 01 coverage
+
+| Challenge | What covers it | Evidence |
+|---|---|---|
+| 1.1 | The [general agent](#the-general-agent-jobs-nothing-else-fits) for jobs no playbook fits (R78, R116) | Routing 34/34 (RESULTS run 8, full world, not held-out); act 5/5 on Groq `gpt-oss-120b` (R116, `docs/handoff/build-ledger.md`); `cant-storage` and `cant-clash` still fail ([Run 10](docs/RESULTS.md#run-10---general-agent-r116)) |
+| 1.2 | The `procure_package` conductor; `keystone serve-specialists`; MCP parity, including the general agent and composed plans (R117) | The conductor and specialists notes below; the MCP tools table |
+| 1.3 | The brief-coverage table | [1.3 brief coverage](#13-brief-coverage) |
 
 New here? Read [`docs/KEYSTONE-FOR-EVERYONE.md`](docs/KEYSTONE-FOR-EVERYONE.md), the complete
 plain-language guide to the whole project.
@@ -247,14 +255,14 @@ Check the whole repo any time:
 uv run pytest -q -W error
 ```
 
-It prints `2419 passed`.
+It prints about 2,500 passed.
 
 ---
 
 ## Status
 
 **2026-12-06: the durable core, the trust layer, the conductor, playbooks and the general agent
-(R78) are done, with 2419 automated tests** (3 POSIX-only checks skip on Windows) (`uv run pytest -q -W error`). Seen jobs run on exact
+(R78) are done, with about 2,500 automated tests** (3 POSIX-only checks skip on Windows) (`uv run pytest -q -W error`). Seen jobs run on exact
 playbooks and pipelines; any other job goes to the
 [general agent](#the-general-agent-jobs-nothing-else-fits), which looks things up with read-only
 tools and acts through the same gate. The trust layer adds a report claim checker, computed
@@ -273,7 +281,9 @@ Live results on a real model (Groq free tier, falling back to Gemini on quota):
   ([`docs/live-eval-2026-12-05.md`](docs/live-eval-2026-12-05.md)).
 - **General agent, 25 goals** (adds typed actions: meetings, team posts, filing): 19 of the first
   20 passed in at least one of two runs (9 in both), and 15/25 in the committed run, which was
-  mostly answered by the weaker `gemini-3.5-flash-lite` fallback because Groq quota ran out. Run
+  mostly answered by the weaker `gemini-3.5-flash-lite` fallback because Groq quota ran out. A
+  later live run on Groq `gpt-oss-120b` scored act 5/5 (R116; the raw log was not committed, see
+  [Run 10](docs/RESULTS.md#run-10---general-agent-r116)). Run
   to run swings are model noise, no run sent anything before approval, and none invented a party
   or a record ([`docs/live-eval-2026-12-06.md`](docs/live-eval-2026-12-06.md),
   [`docs/general-eval.md`](docs/general-eval.md)).
@@ -769,8 +779,8 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
   (A3), tracked-item chasing (PO acknowledgements, closeout documents; R68), the
   failed-factory-test cascade (R69), the procurement conductor and composed jobs (R72) are exact
   and tested. Any other job goes to the general agent (R78). It can read everything and email
-  anyone on file (with approval), but it cannot book slots, send SMS or make calls: there are no
-  such world entities or tools yet. Measured live on a 20-goal set: 17/20 passed on first try; on the 25-goal set including typed actions, 15/25 in the committed run on a weaker fallback model (see [Status](#status)). Expect run-to-run variation.
+  anyone on file (with approval), and it can schedule meetings, post to the team and file documents,
+  but it cannot send SMS or make calls: there are no such world entities or tools yet. Measured live on a 20-goal set: 17/20 passed on first try; on the 25-goal set including typed actions, 15/25 in the committed run on a weaker fallback model, and act 5/5 in a later Groq run, with `cant-storage` and `cant-clash` still failing (see [Status](#status) and [Run 10](docs/RESULTS.md#run-10---general-agent-r116)). Expect run-to-run variation.
 - **Goal routing is keywords.** `route_goal` is deterministic and only reads the listed
   negation words (a negated goal is compiled, R72e), and a goal that mixes
   submittals with purchase orders is a submittal job. A goal goes to the FAT watch only if it
@@ -783,7 +793,9 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
   computed and capped at 0.95.
 - **Unfreezing a vendor is a manual world edit.** There is no "lift freeze" tool yet.
 - **Your own data is a seed JSON.** `keystone job --seed` loads any file in the seed format
-  (`data/alpha/base.json`). There is no importer from Procore, ACC or email yet.
+  (`data/alpha/base.json`), and `keystone import project.csv --out seed.json` builds one from a
+  CSV table (see [`docs/OPERATIONS.md`](docs/OPERATIONS.md)). There is no direct importer from
+  Procore, ACC or email yet.
 
 ## Repository map
 

@@ -432,7 +432,7 @@ losing context).
 ---
 
 ## Part 9. How it is tested
-- **1753 tests** (`uv run pytest -q -W error`), all offline: fake model, cassettes, mock HTTP.
+- **About 2,500 tests** (`uv run pytest -q -W error`), all offline: fake model, cassettes, mock HTTP.
   Ruff is clean. No test touches the network or a real model (hard rule 9).
 - **29 scenarios:**
   - A3 / A3b / A3c: submittals and ball-in-court.
@@ -605,7 +605,7 @@ Say these before a judge finds them. Grouped by how much they matter.
 ```bash
 cd ~/Desktop/kaya/Keystone
 uv sync
-uv run pytest -q -W error                     # 1753 passed
+uv run pytest -q -W error                     # about 2,500 passed
 uv run keystone demo                          # A3 replay, 7/7, no key
 # keys live in ~/.zshrc (GROQ_API_KEY, GROQ_API_KEYS, GEMINI_API_KEY); never committed or pasted
 uv run keystone job "Which vendor supplies GEN-2A, and what is its PO number?" --profile gemini

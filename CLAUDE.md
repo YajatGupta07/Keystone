@@ -5,7 +5,7 @@ Keystone is a durable job-owning agent for Kaya AI's Grand Challenge (Track 01, 
 - **Spec (binding):** `docs/keystone-design.md`
 - **Current plan:** `docs/superpowers/plans/`
 - **Research:** `docs/research/`, including `improvement-backlog.md`
-- **Build ledger** (rulings R1–R46+ plus progress and review fixes; resume from here): `docs/handoff/build-ledger.md`
+- **Build ledger** (rulings R1–R118+ plus progress and review fixes; resume from here): `docs/handoff/build-ledger.md`
 - **Current picture:** `docs/PROJECT-OVERVIEW.md` and `docs/ARCHITECTURE.md`
 
 ## Commands

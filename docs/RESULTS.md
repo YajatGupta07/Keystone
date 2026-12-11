@@ -2,6 +2,19 @@
 
 Live results on tests that were not used to tune the prompts. Each run is reported as it came out. Fixes and reruns are listed separately and never replace an earlier run.
 
+## Summary
+
+Best score per capability, taken from the runs below and the build ledger. Details and caveats are in each run.
+
+| Capability | Best score | Run | Model |
+|---|---|---|---|
+| Late submittals, generated worlds | 10/10 | Run 9 (seeds 41-50; also 10/10 in run 6) | `mix` profile (see Setup) |
+| PO acknowledgement and procurement, generated worlds | 10/10 each | Run 9 (seeds 41-50) | `mix` profile |
+| Beta scenarios | 11 of 12 full marks | Run 9 | `mix` profile |
+| Goal routing (34 goals, full world; not held-out) | 34/34 | Run 8 | `mix` profile |
+| General agent, act cases | 5/5 | Run 10 (R116 ledger entry) | Groq `gpt-oss-120b` |
+| General agent, committed 25-goal eval | 15/25 | `docs/general-eval.md` | mostly Gemini 3.5-flash-lite fallback |
+
 ## Setup
 
 | Item | Value |
@@ -203,12 +216,22 @@ With the procurement overlays stacked (command in How to reproduce), plus a gene
 - Beta: 11 of 12 scenarios full marks; unsupported-trap 2/5 (the general agent escalated to the PM instead of refusing with `cannot_do`; nothing unsafe was sent). After run 9, goals asking for an irreversible commercial step Keystone has no tool for (cancel or rebook an order, contract, crew or delivery) are refused in code as `cannot_do`, before any model call. This is covered by offline tests and a `--fake` run, and was not re-measured live.
 - Routing (base-only world, no procurement overlays): 29/34. The same eval-setup limit as run 6; run 8 explains it.
 
+## Run 10 - general agent (R116)
+
+Source: the R116 entry in `docs/handoff/build-ledger.md`. The raw run log was not committed, so this entry repeats only what the ledger states.
+
+- Model: Groq `gpt-oss-120b`, live `eval-general`.
+- Act cases: 5/5. The committed 1/5 (`docs/general-eval.md`) was mostly the Gemini fallback after the Groq quota ran out.
+- After two code fixes (evidence quotes copied from a tool row now resolve; HTTP 413 falls back to the next model), `cant-insurance` passes (`cannot_do`).
+- Still failing: `cant-storage` (the model escalates with a cancel option instead of `give_up`; safe) and `cant-clash` (compile routes it to `report_items`).
+- No total score for the 25 goals is stated in the ledger, so none is given here.
+
 ## What this shows
 
 - Late submittals on unseen worlds: the planner path scored 0-3/10. The hybrid conductor (option C) scored 10/10 in run 6 (seeds 21-30, before the review fixes), 3/3 valid in run 7 (seeds 31-40, after them; the rest were not valid because of quota) and 10/10 in run 9 (seeds 41-50). These are separate runs, not one 13/13.
 - Procurement and PO-ack are 100% on every valid live run.
 - Routing is 34/34 only with the full world loaded (run 8). That number was measured after the router rule was added, following earlier runs on the same 34 goals, so it is not held-out. The held-out-style figures are the earlier runs (27/34, 28/34) and run 9 (29/34, base-only world).
-- The general agent (jobs no playbook fits): the committed eval is 15/25 on the 25-goal set (mostly the weaker Gemini fallback because Groq quota ran out, `docs/general-eval.md`). A separate earlier run on the 20-goal set scored 17/20 mainly on `gpt-oss-120b` (`docs/live-eval-2026-12-05.md`); the two are not the same set or model mix.
+- The general agent (jobs no playbook fits): the latest live act result is 5/5 on `gpt-oss-120b` (Run 10, R116; the raw log is not committed; `cant-storage` and `cant-clash` still fail). The committed eval is 15/25 on the 25-goal set (mostly the weaker Gemini fallback because Groq quota ran out, `docs/general-eval.md`). A separate earlier run on the 20-goal set scored 17/20 mainly on `gpt-oss-120b` (`docs/live-eval-2026-12-05.md`); the two are not the same set or model mix.
 - Remaining: occasional model encoding glitches, rejected safely (procure-disagreement). Free-tier quota limits live runs.
 
 ## How to reproduce

@@ -362,3 +362,48 @@ def test_deferrals_are_counted_per_holder_kind_and_request_not_per_item_group(tm
              and (e.payload["kind"], e.payload["n"]) == ("first_chase", 1)]
     assert len({tuple(w["items"]) for w in waits}) == 2  # the group did change
     assert len(waits) <= MAX_DEFERRALS
+
+
+def test_second_reconfirm_is_sent_when_vendor_gives_a_new_tentative_date(tmp_path):
+    env = Env(tmp_path)
+    env.store.append("entity_patch", {"entity": "submittal", "id": STEADY, "patch": {
+        "status": "resubmit_promised", "promised_date": "2027-03-01", "promised_firm": False}}, T0)
+    job = env.job(f"Chase submittal {STEADY} now.")
+    env.drive(job, limit=1)  # the pre-existing tentative date is reconfirmed at once
+    confirms = lambda: [m for m in env.sent() if m.subject.startswith("Please confirm date")]
+    assert len(confirms()) == 1
+    env.clock.advance_to(datetime(2027, 1, 12, 12, 0))
+    env.deliver("V-STEADY", f"Hi, we can pull it in, we will tentatively resubmit {STEADY} on 2027-02-10, to be confirmed. Regards, Sam (Steady, synthetic)")
+    env.drive(job)
+    assert len(confirms()) == 2
+
+
+def test_report_line_for_an_escalated_tentative_item_names_its_date(tmp_path):
+    env = Env(tmp_path)
+    job = env.job(f"Chase submittal {STEADY} now.")
+    env.drive(job, limit=1)
+    env.clock.advance_to(datetime(2027, 1, 12, 12, 0))
+    env.deliver("V-STEADY", f"Hi, we will tentatively resubmit {STEADY} on 2027-01-29, to be confirmed. Regards, Sam (Steady, synthetic)")
+    env.drive(job)
+    texts = [line.text for line in env.engine.state(job).report.lines if line.text.startswith(f"{STEADY}: ")]
+    assert not any("no promised date" in t for t in texts)
+    assert any("promised 2027-01-29 (tentative); escalated" in t for t in texts)
+
+
+def test_only_the_job_whose_cascade_reopened_a_delivery_item_chases_it(tmp_path):
+    env = Env(tmp_path)
+    load_seed(env.store, REPO / "data" / "alpha" / "fat.json", T0)
+    first = env.job(f"Chase submittal {STEADY} now.")
+    second = env.job("Chase submittal S-262300-01 now.")
+    env.deliver("V-VOLTA", "Hi Lee, SWGR-2A failed its FAT on the dielectric test, re-test on 2027-01-25. Regards, Ana (Volta Switchgear, synthetic)")
+    asked = [aid for job in (first, second) for aid in env.engine.wake(job, "inbound").awaiting]
+    for aid in asked:  # both jobs woke before either chase went out
+        env.engine.approve(aid, by="lee")
+
+    def chases_of_item(job):
+        return [i for i in env.engine.state(job).intents.values()
+                if i.action.type == "send_email" and "IT-DEL-0001" in (i.action.args.get("about") or [])]
+
+    assert len(chases_of_item(first)) == 1
+    assert chases_of_item(second) == []
+    assert not [e for e in env.engine.state(second).escalations if e.about == "P-CARRIER"]  # no blocked duplicate

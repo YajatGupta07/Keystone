@@ -119,7 +119,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-~15,500 lines of Python, 1045 tests (`pytest -q -W error`), 23 scenarios (2026-12-01). Now: 1753 tests, 40 scenarios (28 Alpha + 12 Beta).
+~15,500 lines of Python, 1045 tests (`pytest -q -W error`), 23 scenarios (2026-12-01). Now: about 2,500 tests, 40 scenarios (28 Alpha + 12 Beta).
 
 ---
 
@@ -303,7 +303,7 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 The simulated project's systems of record (mail, submittals, schedule, contacts); read-only unless `--world-writes`.
 
 ### 9.3 CLI
-`keystone run <scenario> [--profile groq] [--crash-at …] [--mode live|record|replay]`, `keystone demo`, `keystone serve [--http]`, `keystone serve-world`, `keystone bench-models`, `keystone eval-routing [--profile groq | --config <toml>] [--k N] [--out docs/routing-eval.md]`.
+`keystone run <scenario> [--profile groq] [--crash-at …] [--mode live|record|replay]`, `keystone demo`, `keystone serve [--http]`, `keystone serve-world`, `keystone serve-specialists`, `keystone bench-models`, `keystone eval-routing [--profile groq | --config <toml>] [--k N] [--out docs/routing-eval.md]`. Also: `job`, `resume`, `daemon`, `approvals`, `approve`, `story`, `export`, `import`, `gen-world`, `eval-generated`, `eval-general`, `setup`, `doctor`, `connect`, `connectors` (list from `keystone --help`; see `docs/OPERATIONS.md`).
 
 ---
 
@@ -313,7 +313,7 @@ The simulated project's systems of record (mail, submittals, schedule, contacts)
 | live | Groq or Ollama | yes (Groq) / local (Ollama) | development, real-model scoring |
 | record | live + saves every call | yes | making the demo cassette |
 | replay | cassette | **none** | `keystone demo` for judges without a key |
-| tests | FakeProvider (test-only scripted model) | none | 794 tests at the time (now 1753) |
+| tests | FakeProvider (test-only scripted model) | none | 794 tests at the time (now about 2,500) |
 
 Runs on Windows/macOS/Linux with `uv` (Python 3.12 pinned). Each run gets `runs/<scenario>/{world.db, ledger.db}`. Keep demo runs outside OneDrive (SQLite WAL files and sync don't mix).
 

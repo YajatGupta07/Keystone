@@ -479,3 +479,21 @@ def test_a_quote_copied_from_the_tool_row_resolves(world, tmp_path, quote, ok):
     rid = quote.split()[1].rstrip(":") if ok and " " in quote and not quote.startswith('"') else "SWGR-2A"
     resolver = EvidenceResolver(world, Ledger(tmp_path / "l.db"), "J1", set())
     assert resolver.resolves(EvidenceRef(kind="record", id=rid, quote=quote)) is ok
+
+
+def test_a_resend_under_a_new_step_id_is_blocked_while_the_outage_failed_send_is_still_retried(tmp_path):
+    from keystone_agent.harness.faults import FaultRule
+
+    calls: list = []
+    sim = make(tmp_path, general_responder(calls), auto_approve=False)
+    try:
+        sim.faults.add(FaultRule("mail_send", T0, None, 2))  # the send and its first retry hit the outage
+        sim.start_job()
+        for _ in range(10):
+            for aid in sim.awaiting_approvals():
+                sim.approve(aid)
+            if sim.step_until(until_quiet=True)["stopped"] != "awaiting_human":
+                break
+        assert [m["subject"] for m in outbound(sim)] == [SUBJECT]  # once: the retry, not a second email
+    finally:
+        sim.close()

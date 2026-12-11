@@ -154,3 +154,46 @@ def test_lowercase_fat_word_does_not_route_to_the_fat_watch():
     assert route_goal("Cut the fat from the budget and report") != "fat"
     assert route_goal("Watch the FAT of SWGR-2A") == "fat"
     assert route_goal("Track the factory acceptance test for the switchgear") == "fat"
+
+
+def test_an_item_reopened_after_a_confirmed_answer_is_chased_again(tmp_path):
+    """A second failed test reopens the delivery item the carrier already answered; the stale
+    answer must not count as hearing from the carrier, so it is chased again."""
+
+    def edit(sc):
+        again = sc.events[0].model_copy(deep=True)
+        again.at = "day+8 10:00"
+        again.data["body"] = "Hi Lee, SWGR-2A failed its FAT again on the impulse test, re-test on 2027-02-05. Regards, Ana (Volta Switchgear, synthetic)"
+        sc.events.insert(1, again)
+
+    result, _ = run_h1(tmp_path, edit)
+    store = WorldStore(tmp_path / "world.db")
+    try:
+        mail = [m for m in store.query("message") if m["to_party"] == "P-CARRIER" and m["from_party"] != "P-CARRIER"]
+    finally:
+        store.close()
+    assert len(mail) == 2
+    assert result.final_state.status == "done"
+
+
+def test_a_reopened_item_whose_holder_was_chased_twice_before_is_chased_not_silenced(tmp_path):
+    """Chases from before a reopen must not make the carrier "silent" at once: the new request goes out."""
+
+    def edit(sc):
+        sc.npc_rules[0].replies[0].at = "day+9 10:00"  # answers after the follow-up: 2 chases, then the answer
+        again = sc.events[0].model_copy(deep=True)
+        again.at = "day+40 10:00"  # past the 30-day cadence window of the first two chases
+        again.data["body"] = "Hi Lee, SWGR-2A failed its FAT again on the impulse test, re-test on 2027-03-05. Regards, Ana (Volta Switchgear, synthetic)"
+        sc.events.insert(1, again)
+        sc.events[2].at = "day+50 10:00"
+        sc.end = "day+60"
+
+    _, evs = run_h1(tmp_path, edit)
+    store = WorldStore(tmp_path / "world.db")
+    try:
+        mail = [m for m in store.query("message") if m["to_party"] == "P-CARRIER" and m["from_party"] != "P-CARRIER"]
+    finally:
+        store.close()
+    assert len(mail) == 3
+    silent = [r for r in reasons_of(evs) if r.startswith("item_silent")]
+    assert silent == ["item_silent:20270220T1200"]  # only for the new chase, never the old ones
