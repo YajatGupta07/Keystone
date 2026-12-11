@@ -127,7 +127,7 @@ from keystone_agent.runtime.claims import (
     cited_content_sha256,
     grounding_tokens,
 )
-from keystone_agent.runtime.compose import plan_records, plan_text, read_step, report_lines
+from keystone_agent.runtime.compose import plan_records, plan_text, report_lines
 from keystone_agent.runtime.confidence import (
     ConfidenceScore,
     below_threshold,
@@ -1946,7 +1946,18 @@ class Engine:
                 risk_cache.append(self._risk(ctx))
             return _risk_lines(risk_cache[0])
 
-        env = ToolEnv(world=self.world, withheld=withheld, risk_lines=risk_lines)
+        via: list[dict] = []  # how the latest specialist read ran (transport, tool, hashes), for the log
+
+        def specialist(tool: str, pkg_id: str) -> tuple[str, dict]:
+            try:
+                rule, out, call = self._read_specialist(tool, pkg_id)
+            except _SpecialistProblem as exc:
+                via.append({"reason": exc.reason})
+                raise ValueError(f"{exc.reason}: {exc.question}") from exc
+            via.append(call)
+            return rule, out
+
+        env = ToolEnv(world=self.world, withheld=withheld, risk_lines=risk_lines, specialist=specialist)
         known = sorted(
             str(r["id"]) for e in ("submittal", "po", "item", "equipment", "package") for r in self.world.store.query(e)
         )
@@ -1985,10 +1996,12 @@ class Engine:
                 break
             ran = []
             for call in calls:
+                via.clear()
                 text = run_tool(env, call)
                 results.append((call, text))
                 ran.append({"tool": call.tool, "args": call.args, "result": text,
-                            "result_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
+                            "result_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                            **({"via": via[-1]} if via else {})})
             self._append(ctx, EventKind.specialist_call, {
                 "name": "general_tools", "round": round_no + 1, "thought": turn.thought,
                 "calls": ran, "llm": [asdict(record)],
@@ -2118,8 +2131,18 @@ class Engine:
                 ):
                     return  # the next step waits for this one
             else:
-                rule, out = read_step(name, step.slots, store)
-                parent = self._conduct_step(ctx, cid, name, str(n), rule, out, parent)
+                logged = next((e.seq for e in self._events(ctx) if e.kind is EventKind.specialist_call
+                               and e.payload.get("cascade_id") == cid and e.payload["name"] == name
+                               and e.payload.get("key") == str(n)), None)
+                if logged is not None:  # ran on an earlier wake: never ask the specialist twice
+                    parent = logged
+                    continue
+                try:
+                    rule, out, call = self._read_specialist(name, step.slots["package"])
+                except _SpecialistProblem as p:
+                    self._specialist_escalation(ctx, step.slots["package"], p, plan=True)
+                    return  # the plan waits; a later wake asks again
+                parent = self._conduct_step(ctx, cid, name, str(n), rule, out, parent, call=call)
 
     def _plan_approved(self, ctx: _Wake, spec: JobSpec, plan_seq: int) -> bool:
         """Ask for (once) and read back the human's approval of the plan; a rejection ends the job."""
@@ -2348,6 +2371,37 @@ class Engine:
         self._verify("compare_bids", verify_bids(docs, rows, cur))
         return rows, call
 
+    def _read_specialist(self, name: str, pkg_id: str) -> tuple[str, dict, dict]:
+        """``(rule, output, call)`` of one read-only package step (find_vendors, compare_bids,
+        spec_check) through the specialists interface, each answer checked as the conductor
+        checks it. The output is exactly ``compose.read_step``'s, so a card or plan step reads the
+        same whichever way it ran. Raises ``_SpecialistProblem``."""
+        store = self.world.store
+        pkg = store.get("package", pkg_id)
+        if name == "find_vendors":
+            vendors, call = self._find_vendors(pkg["equipment_class"])
+            return "vendors whose capabilities list the equipment class", {"package": pkg_id, "vendors": vendors}, call
+        rows, call = self._bids(pkg_id)
+        if name == "compare_bids":
+            return "quotes parsed and verified, ranked by computed total", {
+                "package": pkg_id, "bids": [r.model_dump(exclude={"citations"}) for r in rows]}, call
+        spec = store.get("spec", pkg["spec_id"])
+        _, local = checked_bids(store, rows, spec)
+        checks: dict[str, list[dict]] = {}
+        calls: list[dict] = []
+        for doc_id in local:
+            out, one = self._use("spec_check", {"doc": store.get("doc", doc_id), "spec": spec})
+            calls.append(one)
+            cs = [Check.model_validate(c) for c in out["checks"]]
+            self._verify("spec_check", None if cs == local[doc_id] and out["doc_id"] == doc_id
+                         else f"{doc_id}: the verdicts do not follow from the quote's own lines")
+            checks[doc_id] = [c.model_dump() for c in cs]
+        # one call per verified quote (none when no quote verified): log them all, not the last
+        both = lambda k: hashlib.sha256("".join(c[k] for c in calls).encode()).hexdigest()
+        call = {"transport": self.specialists.transport, "tool": "spec_check", "per_doc": calls,
+                "input_sha256": both("input_sha256"), "tool_output_sha256": both("tool_output_sha256")}
+        return "pass/fail/unknown per requirement; unknown is no pass", {"package": pkg_id, "checks": checks}, call
+
     def _verified_values(self, ctx: _Wake) -> str:
         """Dollar totals this job's ``compare_bids`` logged: computed from quote lines that
         ``parse_quote`` verified verbatim. Only these (not the raw quote text) vouch for an
@@ -2429,9 +2483,11 @@ class Engine:
             options=["rephrase the job with one budget and one need-by date", "handle it by hand"],
             confidence=score.value, reason="goal_constraint_unclear"), score=score)
 
-    def _specialist_escalation(self, ctx: _Wake, pkg_id: str, p: _SpecialistProblem) -> None:
+    def _specialist_escalation(self, ctx: _Wake, pkg_id: str, p: _SpecialistProblem, plan: bool = False) -> None:
+        """``plan``: a composed plan's read step; the plan waits and asks again next wake."""
         ordered = any(po["equipment_id"] == pkg_id for po in self.world.store.query("po"))
-        tail = (" The order had already been sent and is not undone; the rest of the job goes on without it."
+        tail = (" The plan waits at this step and asks the specialist again on the next wake." if plan
+                else " The order had already been sent and is not undone; the rest of the job goes on without it."
                 if ordered else " Nothing was ordered on it.")
         score = deterministic(p.reason)
         self._escalate(ctx, Escalation(

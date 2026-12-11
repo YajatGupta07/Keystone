@@ -93,6 +93,10 @@ class ToolEnv:
     world: WorldService
     withheld: Collection[str] = ()
     risk_lines: Callable[[], list[str]] = list
+    # (tool, package) -> (rule, output): the engine's specialists interface (inproc or MCP), each
+    # answer checked as the conductor checks it; raises ValueError when a specialist is unavailable
+    # or its answer fails that check. None: the same read in process (``compose.read_step``).
+    specialist: Callable[[str, str], tuple[str, dict]] | None = None
 
 
 def _flat(text: object, cap: int = 300) -> str:
@@ -222,7 +226,13 @@ def run_tool(env: ToolEnv, call: ToolCall) -> str:
     error = _package(world, a, need_spec=name != "find_vendors")
     if error:
         return error
-    rule, out = read_step(name, {"package": str(a["package"])}, store)
+    if env.specialist is None:
+        rule, out = read_step(name, {"package": str(a["package"])}, store)
+    else:
+        try:
+            rule, out = env.specialist(name, str(a["package"]))
+        except ValueError as exc:  # never a silent fallback: the model sees why, and can escalate
+            return f"error: {exc}"
     return _cap([f"computation {name}:{a['package']} ({rule})", _flat(json.dumps(out, default=str), RESULT_CAP)])
 
 
