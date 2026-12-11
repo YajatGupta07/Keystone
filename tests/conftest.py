@@ -2,6 +2,7 @@
 import os
 
 import pytest
+import typer.rich_utils
 
 from keystone_agent import setup as ks_setup
 from keystone_agent.connectors import auth, config
@@ -35,3 +36,9 @@ def _no_ambient_operator_env(monkeypatch):
 @pytest.fixture(autouse=True)
 def _keystone_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("KEYSTONE_HOME", str(tmp_path_factory.mktemp("kshome")))
+
+
+@pytest.fixture(autouse=True)
+def _plain_cli_output(monkeypatch):
+    """Typer forces colour when GITHUB_ACTIONS is set; ANSI codes split the text tests look for."""
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", False)
