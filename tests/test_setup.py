@@ -167,6 +167,7 @@ def test_doctor_reports_missing_cassette(monkeypatch):
     assert "cassette: MISSING" in r.output and "ready: demo" not in r.output
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="bash may be the WSL launcher; start.sh is for POSIX")
 def test_start_sh_syntax_ok():
     for script in ("start.sh",):
         subprocess.run(["bash", "-n", str(REPO / script)], check=True)
