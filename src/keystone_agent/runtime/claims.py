@@ -73,7 +73,18 @@ class ClaimCheckResult(BaseModel):
     dropped: list[DroppedClaim] = Field(default_factory=list)
 
 
+# the general agent's tools print a record as "<kind> <id>: {...}" (general._row); a quote of
+# only that label names the record and says nothing more, the same as no quote
+_ROW_LABEL = re.compile(r"\s*(?:party|equipment|activity|submittal|po|item|package|spec|doc|policy)\s+(\S+?)\s*:?\s*")
 _PAIR = re.compile(r'\s*"?(\w+)"?\s*[:=]\s*"?([^",{}]*?)"?\s*(?:,|$)')
+
+
+def _in_tool_row(quote: str, data: dict) -> bool:
+    """The general agent's tools show a record as JSON (``general._row``). A quote that is only
+    one of its top-level field names (bare or in quotes) says no more than a null quote does;
+    ``field: value`` quotes are left to ``field_quote_matches``, which checks the value exactly."""
+    name = quote.strip().strip('"').strip()
+    return name != "history" and name in data
 
 
 def field_quote_matches(quote: str, data: dict) -> bool:
@@ -228,6 +239,9 @@ class EvidenceResolver:
         if text is None:
             return False
         if ref.kind in ("message", "record"):
+            label = _ROW_LABEL.fullmatch(ref.quote or "") if ref.kind == "record" else None
+            if label is not None and label.group(1) == ref.id:
+                return True
             quote = resolve_quote(ref.quote or "", text)
             cut = quote.rstrip("…").rstrip()  # a truncated card quote ends in "…"
             if not quote or quote in text or (cut and cut in text):
@@ -236,7 +250,7 @@ class EvidenceResolver:
                 data = self._record(ref.id)
                 return data is not None and (card_quote_matches(
                     quote, ref.id, data, self._outbound_times(ref.id, quote)
-                ) or field_quote_matches(quote, data))
+                ) or field_quote_matches(quote, data) or _in_tool_row(quote, data))
             # the planner quotes the card's COMMS line (R63) or NEW FACTS line (R67)
             msg = self.world.mail_read(ref.id)
             return comms_quote_matches(quote, ref.id, self._msg_fact) or facts_quote_matches(

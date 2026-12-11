@@ -772,6 +772,19 @@ def test_quota_failure_retries_once_on_the_fallback_and_records_it():
     assert out.n == 2 and (rec.provider, rec.model) == ("q", "backup") and len(fb.calls) == 1
 
 
+def test_a_request_too_large_413_is_a_quota_failure_that_falls_back():
+    err = {"error": {"message": "Request too large for model on tokens per minute (TPM)",
+                     "code": "rate_limit_exceeded"}}
+    p = OpenAICompatProvider("http://x.test/v1", "m", None,
+                             transport=httpx.MockTransport(lambda r: httpx.Response(413, json=err)))
+    with pytest.raises(LLMUnavailable) as exc:
+        p.complete(MSGS, Out.model_json_schema(), 0.0)
+    assert exc.value.quota
+    fb = _fb()
+    out, rec = Gateway(p, "live", None, {}, fallback=fb).complete_json("r", MSGS, Out)
+    assert out.n == 2 and rec.model == "backup" and len(fb.calls) == 1
+
+
 def test_non_quota_failure_does_not_fall_back():
     fb = _fb()
     with pytest.raises(LLMUnavailable):

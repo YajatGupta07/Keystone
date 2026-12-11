@@ -342,7 +342,10 @@ class OpenAICompatProvider:
                     # the model emitted a tool call though none was offered: its output, not an outage
                     return RawCompletion("", None, None, _TOOL_FAILED)
                 raise LLMUnavailable(
-                    f"provider returned HTTP {resp.status_code}{_error_detail(resp)}"
+                    f"provider returned HTTP {resp.status_code}{_error_detail(resp)}",
+                    # 413: the request is over this provider's size or per-minute limit; a
+                    # fallback with other limits may take it, so it counts as a quota failure
+                    quota=resp.status_code == 413,
                 )
             data = resp.json()
             text = data["choices"][0]["message"]["content"]

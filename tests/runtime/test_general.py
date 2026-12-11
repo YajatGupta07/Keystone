@@ -460,3 +460,22 @@ def test_load_run_reads_meetings_from_a_real_run_dir(tmp_path):
         assert 'card meeting' in render_story("G", data)
     finally:
         sim.close()
+
+
+@pytest.mark.parametrize("quote, ok", [
+    ("equipment SWGR-2A", True), ("equipment SWGR-2A:", True), ("party V-VOLTA", True),
+    ("equipment GEN-2A", False),  # the label of another record
+    ("equipment SWGR-2A ships late", False),  # more than the label: checked as a quote
+    ("rating", True), ('"rating"', True),  # a field name from the tool's JSON row
+    ("rating_v2", False), ('"rati', False), ('{"', False), ('": "', False),
+    ('"id": "SWGR-2', False),  # a partial value still fails
+])
+def test_a_quote_copied_from_the_tool_row_resolves(world, tmp_path, quote, ok):
+    # the general tools print "<kind> <id>: {...}"; quoting only that label names the record
+    from keystone_agent.runtime.claims import EvidenceResolver
+    from keystone_agent.runtime.decisions import EvidenceRef
+    from keystone_agent.runtime.ledger import Ledger
+
+    rid = quote.split()[1].rstrip(":") if ok and " " in quote and not quote.startswith('"') else "SWGR-2A"
+    resolver = EvidenceResolver(world, Ledger(tmp_path / "l.db"), "J1", set())
+    assert resolver.resolves(EvidenceRef(kind="record", id=rid, quote=quote)) is ok
