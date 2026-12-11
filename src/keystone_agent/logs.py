@@ -7,10 +7,11 @@ anything that looks like an API key or bearer token; callers must still never pa
 from __future__ import annotations
 
 import logging
-import os
 import re
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+from keystone_agent.config import state_path
 
 __all__ = ["log", "log_path", "set_run", "setup_logging"]
 
@@ -41,8 +42,7 @@ class _Scrub(logging.Filter):
 
 
 def log_path() -> Path:
-    home = os.environ.get("KEYSTONE_HOME")
-    return (Path(home) if home else Path.home() / ".keystone") / "logs" / "keystone.log"
+    return state_path("logs", Path.home() / ".keystone" / "logs") / "keystone.log"
 
 
 def setup_logging() -> Path | None:

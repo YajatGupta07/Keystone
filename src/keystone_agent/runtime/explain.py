@@ -714,6 +714,10 @@ class Explainer:
                         if ref.startswith("MTG-"):
                             out.notes.append(self._meeting_note(ref))
                         return out
+            if ref.startswith("M-"):
+                inbound = self._explain_inbound(ref, jobs)
+                if inbound is not None:
+                    return inbound
             raise ValueError(f"unknown ref {ref!r}: no action of the agent produced it")
         lowered = ref.lower()
         if len(lowered) >= 8 and _HEX.fullmatch(lowered):
@@ -727,8 +731,49 @@ class Explainer:
             raise ValueError(f"unknown intent key {ref!r}")
         raise ValueError(
             f"unknown ref {ref!r}: pass D-<decision seq>, E-<escalation seq>, an AP- approval "
-            "id, an MTG- meeting id, an M- message id the agent sent, or an intent key (or a unique prefix of at least 8 characters)"
+            "id, an MTG- meeting id, an M- message id the agent sent or received, or an intent key (or a unique prefix of at least 8 characters)"
         )
+
+    def _explain_inbound(self, ref: str, jobs: list[str]) -> Explanation | None:
+        """An inbound message: the action(s) that cited it as evidence, else what happened to it."""
+        for job in jobs:
+            events = self.ledger.events(job)
+            obs = next((e for e in events if e.kind is EventKind.observation
+                        and e.payload.get("message_id") == ref), None)
+            if obs is None:
+                continue
+            party = obs.payload.get("from_party") or "an unrecorded sender"
+            keys = [  # intent keys in ledger order whose action cites the message
+                e.payload["key"] for e in events
+                if e.kind is EventKind.intent and any(
+                    v.kind == "message" and v.id == ref
+                    for v in Action.model_validate(e.payload["action"]).evidence)
+            ]
+            keys = list(dict.fromkeys(keys))
+            if keys:
+                out = self._explain_intent(ref, "intent", job, keys[0])
+                out.notes.append(
+                    f"{ref} is an inbound message from {party}; the action explained here "
+                    f"(intent {keys[0][:8]}) used it as evidence"
+                )
+                if len(keys) > 1:
+                    out.notes.append(
+                        f"{len(keys) - 1} other action(s) also cite {ref}: "
+                        + ", ".join(k[:8] for k in keys[1:])
+                    )
+                return out
+            out = Explanation(ref=ref, resolved_as="intent", job_id=job)
+            out.notes.append(f"{ref} is an inbound message from {party}; it was read and no action used it")
+            reasons = [f"{a.get('item_id')}: {a.get('reason')}" for a in obs.payload.get("item_answers") or []
+                       if a.get("ok") is False]
+            if obs.payload.get("error"):
+                reasons.append(str(obs.payload["error"]))
+            reasons += [e.payload["escalation"]["reason"] for e in events
+                        if e.kind is EventKind.escalation and e.payload["escalation"].get("about") == ref]
+            if reasons:
+                out.notes.append("nothing was applied: " + "; ".join(reasons))
+            return out
+        return None
 
     def _meeting_note(self, ref: str) -> str:
         m = self.world.records_get("meeting", ref)
