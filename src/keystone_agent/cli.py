@@ -65,7 +65,7 @@ from keystone_agent.export import export_run, records_for
 from keystone_agent.harness.runner import RunResult, grade, run_scenario
 from keystone_agent.harness.scenario import Scenario
 from keystone_agent.harness.simulation import REPO_ROOT, CrashHook, Simulation
-from keystone_agent.host import Host, Mode, build_gateways, find_scenario
+from keystone_agent.host import SAMPLE_SEEDS, Host, Mode, build_gateways, find_scenario
 from keystone_agent.llm import bench, routing_eval
 from keystone_agent.llm.cassette import CassetteCorrupt
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
@@ -434,9 +434,6 @@ def eval_generated(
     raise typer.Exit(0 if not problems else 1)
 
 
-_JOB_SEEDS = ("data/alpha/base.json", "data/alpha/procure.json", "data/alpha/fat.json")
-
-
 def _job_lines(sim: Simulation) -> list[str]:
     """What a ``keystone job`` run did, for a person: route, plan, reads, sends, questions,
     the claim-checked report and the model calls."""
@@ -504,7 +501,7 @@ def _no_model(cfg: Config, e: LLMUnavailable) -> None:
 
 
 def _job_scenario(goal: str, seed: list[Path] | None, start: str, days: int, auto_approve: bool) -> Scenario:
-    seeds = [str(p.resolve()) for p in seed] if seed else list(_JOB_SEEDS)
+    seeds = [str(p.resolve()) for p in seed] if seed else list(SAMPLE_SEEDS)
     try:
         return Scenario.model_validate({
             "id": "job", "tier": "G", "seed_file": seeds[0], "seed_overlay": seeds[1:] or None,
@@ -1022,6 +1019,42 @@ def serve(
                 server.run("stdio")
     finally:
         host.close()
+
+
+@app.command()
+def ui(
+    port: Annotated[int, typer.Option(help="Port (bound to 127.0.0.1).")] = 8770,
+    config: ConfigOpt = None,
+    profile: ProfileOpt = None,
+    approver: Annotated[
+        str | None, typer.Option(envvar="KEYSTONE_APPROVER", help="Who is recorded as approving.")
+    ] = None,
+    fake: FakeOpt = False,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open", help="Open the page in a browser.")] = True,
+) -> None:
+    """Open the web app: give Keystone a job, watch it work, approve or reject each action.
+    Recorded example jobs need no key; your own jobs need the live model's key."""
+    import threading
+
+    import uvicorn
+
+    from keystone_agent.ui import UiApp, build_app
+
+    if fake:
+        typer.echo(FAKE_BANNER, err=True)
+    # "replay" skips the key check: the page says which key is missing and still plays recordings
+    cfg = _fake_config(config, "live") if fake else _load(config, profile or active_profile(), "replay")
+    workdir = _runs() / "ui"
+    with _locked(workdir):
+        web = UiApp(cfg, workdir, REPO_ROOT, approver=approver or getpass.getuser())
+        url = f"http://127.0.0.1:{port}"
+        typer.echo(f"Keystone is at {url}  (Ctrl+C stops it; the job is kept and can be carried on)")
+        if open_browser:
+            threading.Timer(1, webbrowser.open, [url]).start()
+        try:
+            uvicorn.run(build_app(web), host="127.0.0.1", port=port, log_level="warning")
+        finally:
+            web.close()
 
 
 @app.command("serve-world")

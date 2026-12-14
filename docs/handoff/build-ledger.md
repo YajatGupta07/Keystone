@@ -269,3 +269,9 @@ Not fixed: keeping only submittal ids named in the body (two engine tests rely o
 - **`explain` / `refusals`** work on `keystone run` folders (scenario from `run.json`), still read-only.
 - **Gmail page cap.** The warning said "1 older message(s) skipped" whatever the real number; it now says older mail was skipped and how many polls were cut.
 - **Dotted months.** "Jan. 15" is read as a date, and "15 Jan. 2026" no longer passes as 2027 (the dot hid the year). "Ready in March. 15 units remain" and "in Mar. 15 units remain" are still not dates (review finding), and "15 Jan. 2027 subject to approval" stays one sentence, so its condition is kept.
+
+**R121: a browser app, `keystone ui` (keystome-tempo).** Asked for by Rishit. It replaces nothing: the earlier `keystone ui` (removed 5 Dec, 11dcb20) had written-in job titles; this one has none, and a test checks that.
+- **Shape.** `ui.py` is a JSON API over `Host` (starlette and uvicorn, both already installed through `mcp`); `web/` is plain HTML, CSS and JS with no outside files. One worker thread owns the Host; the page reads the two databases read-only meanwhile, so cards show while the model thinks.
+- **Any job.** A typed goal becomes a manual-approval scenario over the sample project or an uploaded table (checked by `import_table`). `Host.resume` takes a `scenario`, so a closed or killed app carries on.
+- **Trust.** An approval sends back the digest of exactly what was shown. A reject needs a reason. "Get X confirmed" is done only when the item's record says confirmed; asked is shown as asked.
+- **Limits.** Simulated channels only, one job at a time, no login (127.0.0.1). Escalations are shown but cannot be answered from the page. A goal that names one vendor's submittal that is not late is routed to the late-submittal job and ends with an empty report (engine, not fixed here).

@@ -174,6 +174,13 @@ def _specialist(p: dict, parties: dict, docs: dict) -> tuple[str, str, str]:
         v = p.get("verdict") or {}
         return ("Checked the job is something I may do: yes" if v.get("in_scope")
                 else "Checked the job: it is OUT OF SCOPE"), "", "" if v.get("in_scope") else " bad"
+    if name == "jobspec_validate":
+        spec = p.get("jobspec") or {}
+        title = {"ok": f"Worked out what kind of job this is: {humanize(spec.get('primitive'))}",
+                 "unsupported": "No ready-made way to do this job: planning it step by step",
+                 }.get(p.get("verdict"), "Could not work out what kind of job this is")
+        why = spec.get("reason") or p.get("error")
+        return title, f"<p class=dim>{e(why)}</p>" if why else "", "" if p.get("verdict") != "invalid" else " bad"
     if name == "cpm_risk":
         nv, ar = p.get("no_vendor_date") or [], p.get("at_risk") or []
         title = f"Checked the schedule: {len(nv)} submittals have no vendor date yet, {len(ar)} threaten it"

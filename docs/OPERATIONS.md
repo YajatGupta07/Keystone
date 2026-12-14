@@ -128,7 +128,9 @@ again. Publish the app (or use an internal Workspace app) to avoid the weekly re
 ## Not yet
 
 - `approve` works on `job` and daemon runs, not on `serve` runs (use the MCP tools there).
-- The lock covers `job`, `run`, `resume`, `serve`, `serve-world`, `daemon` and `approve`.
+- The lock covers `job`, `run`, `resume`, `serve`, `serve-world`, `daemon`, `approve` and `ui`.
+- `ui` binds 127.0.0.1 only and has no login: anyone using this computer can approve. Its runs are in
+  `runs/ui`, uploaded projects in `runs/ui/projects`. It never uses real Gmail, Calendar or Slack.
 - No service wrapper (systemd / Windows service); run the daemon under your own supervisor.
 - `import` covers the seed tables only (no policies or documents); no incremental re-import.
 - `KEYSTONE_HOME/config` is read when the process starts; changing the variable needs a restart.

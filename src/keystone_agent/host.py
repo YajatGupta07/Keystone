@@ -46,9 +46,11 @@ from keystone_agent.runtime.state import IntentRecord
 from keystone_agent.world.service import WorldService
 from keystone_agent.world.store import ENTITIES
 
-__all__ = ["Host", "build_gateways", "clean_approver", "find_scenario"]
+__all__ = ["SAMPLE_SEEDS", "Host", "build_gateways", "clean_approver", "find_scenario"]
 
 Mode = Literal["live", "record", "replay"]
+# Project Alpha with its procurement and factory-test data: the world of a job with no seed of its own
+SAMPLE_SEEDS = ("data/alpha/base.json", "data/alpha/procure.json", "data/alpha/fat.json")
 
 
 def clean_approver(name: str | None) -> str:
@@ -223,11 +225,14 @@ class Host:
             "fake": self.fake,
         }
 
-    def resume(self, scenario_id: str | None = None) -> dict:
+    def resume(self, scenario_id: str | None = None, scenario: Scenario | None = None) -> dict:
         """Reopen a run whose process died (``Simulation.resume``): the newest run directory
         under the workdir, or ``<workdir>/<scenario_id>``. Needs ``connectors.toml`` when the
-        run used live channels. A ValueError ``no run to resume in <dir>`` when there is none."""
-        if scenario_id is not None:  # validated first: never join an arbitrary path
+        run used live channels. A ValueError ``no run to resume in <dir>`` when there is none.
+        ``scenario``: the run's own, for one that is not a file under ``scenarios/``."""
+        if scenario is not None:
+            run_dir = self.workdir / scenario.id
+        elif scenario_id is not None:  # validated first: never join an arbitrary path
             run_dir = self.workdir / find_scenario(self.repo_root, scenario_id).id
         else:  # the run that stepped last
             runs = sorted(
@@ -243,7 +248,7 @@ class Host:
             cfg = self.connectors[0] if self.connectors else load_connector_config()
             if cfg is not None:
                 connectors = (cfg, self.connectors[1] if self.connectors else build_adapters(cfg))
-        scenario = find_scenario(self.repo_root, meta["scenario"])
+        scenario = scenario or find_scenario(self.repo_root, meta["scenario"])
         self.close()
         planner, extractor = self._gateways(scenario)
         self._sim = Simulation.resume(

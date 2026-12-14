@@ -123,6 +123,24 @@ uv run keystone doctor
 `doctor` checks the install with no network. With no keys it ends with `ready: demo`. Keys are
 shown as counts only (`groq: 0 keys`).
 
+## Use it in the browser
+
+```bash
+uv run keystone ui
+```
+
+This opens `http://127.0.0.1:8770`. Type a job, pick or add a project (`.csv` or `.json`), and press
+**Start the job**. Each email waits for **Approve and send** or **Reject**. **Continue** moves the
+simulated clock to the next moment it needs you. **Give it trouble** kills and restarts the agent,
+or delivers a vendor reply you type.
+
+- Everything on the page is read from the running engine: the example list is the `scenarios/`
+  folder, and the plan, cards, records and report come from the job's ledger and world.
+- Your own job needs a model key (`GROQ_API_KEY`). The four recorded examples run with no key and no
+  network. A recording stops if the run leaves it; killing A3 mid-run does that, the other three survive.
+- On Groq's free tier a job no playbook fits can take minutes to plan, because of the token limit.
+- In your own job vendors do not reply by themselves; type their reply under **Give it trouble**.
+
 ## Try more
 
 **Other scenarios in replay.** Only these four have recorded cassettes, so only these replay with
@@ -807,6 +825,7 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 | `src/keystone_agent/harness/` | Virtual clock, scenarios, faults, the simulation loop, invariants, checkpoints, the judge event injector (`inject.py`) |
 | `src/keystone_agent/llm/` | Gateway, record/replay cassettes, model benchmark |
 | `src/keystone_agent/mcp/`, `host.py`, `cli.py` | The interfaces |
+| `src/keystone_agent/ui.py`, `web/` | The browser app (`keystone ui`): a JSON API over `Host`, and the page |
 | `playbooks/` | Playbooks as YAML (`learned/` holds saved ones); `bench/goals.yaml` is the routing eval's goal list |
 | `scenarios/` | Scenario files: `A3-late-submittals.yaml`, the 1.3 brief-coverage `B-*.yaml`, the Tier C trust scenarios `C-*.yaml` |
 | `docs/` | Design, research, plans, handoff, walkthroughs |
