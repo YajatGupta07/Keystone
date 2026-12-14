@@ -128,19 +128,20 @@ def parties_named(goal: str, parties: list[dict]) -> tuple[set[str], set[str]]:
     """(named, excluded) party ids of a goal: by id, contact name, or company name (its first
     word is enough unless that is an everyday word). "except Volta" puts Volta in ``excluded``."""
     text = _plain_text(goal)
-    firsts = [re.findall(r"\w+", _plain_text(p.get("org") or ""))[:1] for p in parties]
+    orgs = [re.findall(r"\w+", _plain_text(p.get("org") or "")) for p in parties]
+    shared = lambda words: sum(o[: len(words)] == words for o in orgs) > 1
     named: set[str] = set()
     excluded: set[str] = set()
-    for p, first in zip(parties, firsts, strict=True):
+    for p, words in zip(parties, orgs, strict=True):
         if str(p.get("role")).startswith(("agent", "owner", "internal")):  # the requester's side holds no submittal
             continue
-        words = re.findall(r"\w+", _plain_text(p.get("org") or ""))
         forms = [_plain_text(p["id"]), _plain_text(p.get("name") or "")]
-        if words and len(words[0]) > 2 and words[0] not in _PLAIN and firsts.count(first) == 1:
+        if words and len(words[0]) > 2 and words[0] not in _PLAIN and not shared(words[:1]):
             forms.append(words[0])
-        forms.append(" ".join(words[:2]) if len(words) > 1 else "")
+        forms.append(" ".join(words[:2]) if len(words) > 1 and not shared(words[:2]) else "")
         for form in filter(None, forms):
-            if m := re.search(rf"(?<![\w-]){re.escape(form)}(?![\w-])", text):
+            # "Project Aspen Gate" names the project, not Aspen Gate Architects
+            if m := re.search(rf"(?<![\w-])(?<!project ){re.escape(form)}(?![\w-])", text):
                 (excluded if _EXCEPT.search(text[: m.start()]) else named).add(p["id"])
                 break
     return named, excluded
