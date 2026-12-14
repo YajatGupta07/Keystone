@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 __all__ = ["archive_run", "check_archivable", "prune_archive", "unconfirmed_intents"]
@@ -19,6 +19,7 @@ _ARTIFACTS = (
     "run.json", "sim_state.json", "sim_state.tmp", "playbooks",
 )
 _UNREADABLE = "<unreadable ledger>"
+_STAMP = "%Y%m%dT%H%M%S%fZ"
 _OPEN = ("awaiting_approval", "approved", "executed")  # asked or sent, never confirmed
 
 
@@ -82,8 +83,8 @@ def archive_run(run_dir: Path, force: bool = False, keep: int | None = None) -> 
     if not any((run_dir / n).exists() for n in _RUN_FILES):
         return None
     check_archivable(run_dir, force)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    dest = run_dir.parent / "archive" / stamp / run_dir.name
+    root = run_dir.parent / "archive"
+    dest = root / _next_stamp(root) / run_dir.name
     dest.mkdir(parents=True)
     moved: list[str] = []
     try:
@@ -110,6 +111,19 @@ def archive_run(run_dir: Path, force: bool = False, keep: int | None = None) -> 
         keep = load_config().archive_keep
     prune_archive(dest.parent.parent, keep, run_dir.name)
     return dest
+
+
+def _next_stamp(archive_root: Path) -> str:
+    """Now, or just after the newest archive when the clock has not moved past it: two runs
+    never share a folder, and the newest run always sorts last, so it is never the one pruned."""
+    now = datetime.now(UTC)
+    for p in archive_root.glob("*"):
+        try:
+            taken = datetime.strptime(p.name, _STAMP).replace(tzinfo=UTC)
+        except ValueError:  # not a folder of ours
+            continue
+        now = max(now, taken + timedelta(microseconds=1))
+    return now.strftime(_STAMP)
 
 
 def prune_archive(archive_root: Path, keep: int, name: str) -> list[Path]:

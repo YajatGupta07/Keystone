@@ -1,9 +1,11 @@
 """Runs are archived, never deleted; an old run with unconfirmed intents blocks a reload."""
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from keystone_agent import runarchive
 from keystone_agent.host import Host
 from keystone_agent.runarchive import archive_run, unconfirmed_intents
 from tests.mcp.test_servers import REPO, fake_config
@@ -65,6 +67,22 @@ def test_archive_keeps_only_the_newest_n_per_name(tmp_path):
     assert len(list((tmp_path / "archive").glob("*/X"))) == 2
     assert len(list((tmp_path / "archive").glob("*/Y"))) == 1  # another name is untouched
     assert all(p.is_dir() and any(p.iterdir()) for p in (tmp_path / "archive").iterdir())  # no empty stamp dirs
+
+
+def test_runs_archived_in_the_same_instant_are_kept_in_order(tmp_path, monkeypatch):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 14, 8, 7, 23, 888858, tzinfo=tz)
+
+    monkeypatch.setattr(runarchive, "datetime", Frozen)
+    (tmp_path / "archive" / "by-hand" / "X").mkdir(parents=True)  # not one of our stamps
+    for i in range(5):
+        _fake_run(tmp_path, "X")
+        (tmp_path / "X" / "run.json").write_text(str(i))
+        archive_run(tmp_path / "X", keep=3)
+    kept = [p.read_text() for p in sorted((tmp_path / "archive").glob("2*/X/run.json"))]
+    assert kept[-1] == "4" and kept == sorted(kept)  # the newest run is never the one pruned
 
 
 def test_prune_never_removes_an_archive_with_unconfirmed_intents(host, tmp_path):

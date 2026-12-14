@@ -290,3 +290,7 @@ Not fixed: keeping only submittal ids named in the body (two engine tests rely o
 - **No schedule.** A submittal with an empty `needed_for` has basis `no_schedule`: risk unknown.
 - **Fixed before any push.** The vendor-name match of R122 read "Project Alpha" in a goal as the contact at "Project Alpha Owner" and the job did nothing. Found by the full suite; owner-side roles are now skipped.
 - **Not claimed.** Hours or money saved. No sourced cost-per-day figure was found, so none is used.
+
+**R124: two runs archived in the same instant (keystome-tempo).** GitHub run 3 (a09dff6) failed on Windows only: two archives of one run
+got the same timestamp folder, `FileExistsError`. An archive now takes a stamp after the newest one in the folder, so stamps are
+unique and the newest run sorts last (pruning never takes it). The new test freezes the clock and failed first.
