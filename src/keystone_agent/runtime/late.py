@@ -132,7 +132,7 @@ def parties_named(goal: str, parties: list[dict]) -> tuple[set[str], set[str]]:
     named: set[str] = set()
     excluded: set[str] = set()
     for p, first in zip(parties, firsts, strict=True):
-        if p.get("role") in ("agent", "owner", "internal"):  # the requester's side holds no submittal
+        if str(p.get("role")).startswith(("agent", "owner", "internal")):  # the requester's side holds no submittal
             continue
         words = re.findall(r"\w+", _plain_text(p.get("org") or ""))
         forms = [_plain_text(p["id"]), _plain_text(p.get("name") or "")]

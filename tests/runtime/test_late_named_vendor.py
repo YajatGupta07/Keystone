@@ -10,6 +10,7 @@ PARTIES = [
     {"id": "V-LUMIERE", "org": "Lumière Énergie SAS (synthetic)", "name": "Luc Petit", "role": "vendor"},
     {"id": "V-CRIT", "org": "Critical Power Inc", "name": "Jo Lane", "role": "vendor"},
     {"id": "P-PM", "org": "Meridian Compute", "name": "Lee Park", "role": "owner"},
+    {"id": "P-DELEGATE", "org": "Project Alpha Owner", "name": "Sam Ortega", "role": "owner_rep"},
     {"id": "AGENT", "org": "Keystone (agent)", "name": "Keystone", "role": "agent"},
 ]
 
@@ -25,6 +26,7 @@ PARTIES = [
     ("Chase the late submittals; skip Volta", set(), {"V-VOLTA"}),
     ("Chase the late submittals. Do not include Volta", set(), {"V-VOLTA"}),
     ("Chase the late submittals without Volta", set(), {"V-VOLTA"}),
+    ("Review the submittal log for Project Alpha and chase the late submittals", set(), set()),
     ("Keystone, chase the late submittals and tell Lee Park", set(), set()),
 ])
 def test_parties_named(goal, named, excluded):
