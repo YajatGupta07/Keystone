@@ -9,7 +9,9 @@ receipts for agent actions all exist ([one IETF draft](https://datatracker.ietf.
 even lists the prior work). What we did not find in our search is one construction agent that does all of this together:
 
 1. **Holds a job for weeks, not one chat.** It waits, follows up, notices silence, and carries on after being killed.
-2. **Never sends without a yes, and proves it.** The yes is tied to a hash of the exact email. `keystone receipt`
+2. **Waits for a yes before it sends, and the record can be checked.** In the web app a person gives that yes. Over MCP
+   the connected agent passes it on, and Keystone cannot tell whether a person really gave it, so that agent must ask one.
+   The yes is tied to a hash of the exact email. `keystone receipt`
    then re-checks a finished job from its raw records without using the agent's word: each message is word
    for word what was approved, nothing went out twice, and each report line has a real source.
 3. **Says "I don't know".** No vendor date, no schedule link or an unreadable quote gives "unknown" and a
