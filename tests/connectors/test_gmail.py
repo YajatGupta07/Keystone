@@ -422,4 +422,5 @@ def test_gmail_past_max_pages_processes_what_was_fetched_and_counts_the_cut(capl
     with caplog.at_level("WARNING", logger="keystone"):
         items, cur = adapter(h).fetch_new({"after": 0})
     assert len(items) == 20 and cur["truncated"] == 1
-    assert any("cut the listing" in r.getMessage() and r.levelname == "WARNING" for r in caplog.records)
+    msg = next(r.getMessage() for r in caplog.records if "cut the listing" in r.getMessage())
+    assert "1 older message" not in msg and "1 poll(s)" in msg  # how many were skipped is unknown

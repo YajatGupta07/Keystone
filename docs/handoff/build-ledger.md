@@ -267,3 +267,5 @@ Not fixed: keeping only submittal ids named in the body (two engine tests rely o
 - **Quotes.** A table row with a technical number ("3,000 A", "4,500 lb") no longer flags `stray_amount` and excludes the bid (an R118 regression). Money with no currency in a table is still flagged; an unknown unit counts as money (a human looks).
 - **Approve on a `job` run** takes the job to its next stop with the job's own profile/config (saved in `job.json`); before, the run stopped for good. The decision is kept if the model is down. A job drops an old `daemon.json` in its folder.
 - **`explain` / `refusals`** work on `keystone run` folders (scenario from `run.json`), still read-only.
+- **Gmail page cap.** The warning said "1 older message(s) skipped" whatever the real number; it now says older mail was skipped and how many polls were cut.
+- **Dotted months.** "Jan. 15" is read as a date, and "15 Jan. 2026" no longer passes as 2027 (the dot hid the year). "Ready in March. 15 units remain" and "in Mar. 15 units remain" are still not dates (review finding), and "15 Jan. 2027 subject to approval" stays one sentence, so its condition is kept.

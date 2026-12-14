@@ -62,3 +62,30 @@ def test_cjk_text_next_to_a_date_does_not_hide_it(text):
 def test_digits_still_bound_a_numeric_date():
     assert not quote_dates("PO-12027-07-09")  # a longer digit run is not an ISO date
     assert not quote_dates("12027-07-099")
+
+
+@pytest.mark.parametrize("text", [
+    "We will ship on Jan. 15, 2027.", "We will ship on Jan. 15.", "Ship 15 Jan. 2027.", "JAN. 15th, 2027",
+])
+def test_abbreviated_month_with_a_dot_is_a_date(text):
+    assert quote_contains_date(text, dt.date(2027, 1, 15)) and quote_dates(text) == {(1, 15)}
+
+
+def test_dotted_month_keeps_its_year_and_a_sentence_end_is_not_a_date():
+    assert not quote_contains_date("Ship 15 Jan. 2026.", dt.date(2027, 1, 15))
+    assert not quote_contains_date("Ship Jan. 15, 2026.", dt.date(2027, 1, 15))
+    assert quote_contains_date("Ships Jan 15. 2000 units.", dt.date(2027, 1, 15))
+    assert quote_dates("Sept. 15, not Jan. 22") == {(9, 15), (1, 22)}  # two dates: never one promise
+    assert quote_dates("We ship Jan. 15 subject to approval") == quote_dates("Jan. 15 2027") == {(1, 15)}
+    for s in ("Ready in March. 15 units remain.", "Ready in May. 15 units remain.", "Ready in Mar. 15 units remain.",
+              "We ship Aug. 8 pallets.", "In stock Jun. 12  VFDs left."):  # a quantity, not a day
+        assert quote_dates(s) == set()
+
+
+def test_dotted_month_does_not_cut_the_sentence_or_hide_a_hedge():
+    from keystone_agent.specialists.extract import commitment_hedges, sentence_of
+
+    body = "We ship 15 Jan. 2027 subject to approval. Thanks."
+    assert sentence_of(body, "15 Jan.") == "We ship 15 Jan. 2027 subject to approval."
+    assert sentence_of("We missed 15 Jan. New date is 22 Jan.", "22 Jan.") == "New date is 22 Jan."
+    assert commitment_hedges("It ships about Jan. 15")[0] == "tentative"

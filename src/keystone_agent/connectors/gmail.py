@@ -200,12 +200,12 @@ class GmailAdapter:
         unauth, malformed = cursor.get("skipped_unauthenticated", 0), cursor.get("skipped_malformed", 0)
         items, newest = [], 0
         # shortcut: the listing is newest-first, so past MAX_PAGES the older unread messages are
-        # skipped and counted in cursor["truncated"] (like Slack); the alternative is a dead poll.
+        # skipped; the alternative is a dead poll. cursor["truncated"] counts cut polls, not messages.
         refs, cut = self._list({"q": f"in:inbox -from:me after:{after}"}, partial=True)
         truncated = cursor.get("truncated", 0) + cut
         if cut:  # older unread mail was skipped: a human must look in the inbox
-            log.warning("gmail: page cap (%d pages) cut the listing; %d older message(s) skipped this poll, "
-                        "%d in all (after=%d)", MAX_PAGES, cut, truncated, after)
+            log.warning("gmail: page cap (%d pages) cut the listing; older unread messages were skipped, check "
+                        "the inbox (%d poll(s) cut so far, after=%d)", MAX_PAGES, truncated, after)
         for ref in refs:
             m = self._call("GET", f"/messages/{quote(ref['id'], safe='')}", params={"format": "full"})
             try:

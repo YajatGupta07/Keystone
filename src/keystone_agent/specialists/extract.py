@@ -152,10 +152,14 @@ for _names in (
 _MONTHS.update({"maerz": 3, "fevrier": 2, "aout": 8, "decembre": 12, "फरवरी": 2, "सितम्बर": 9, "नवम्बर": 11, "दिसम्बर": 12})
 
 _MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
+# the dot of an English abbreviation ("Jan. 15"); not after a full name, "may" included, where it ends the sentence
+_ABBR = r"(?:(?<=\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.)|(?<=\bsept\.))"
+# "in Mar. 15 units remain": a word after the number makes it a quantity, unless it can follow a date
+_NOT_QTY = r"(?!\s+\d{1,2}\s+(?!(?:and|or|at|by|if|is|as|with|subject|pending|unless|provided|latest)\b)[^\W\d])"
 _DAY_FIRST = re.compile(
     rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th|er|\.)?\s+(?:de\s+|d['’]\s*)?({_MONTH_ALT})(?![A-Za-z\u00C0-\u024F\u0900-\u097F])", re.IGNORECASE
 )
-_MONTH_FIRST = re.compile(rf"\b({_MONTH_ALT})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?!\d)", re.IGNORECASE)
+_MONTH_FIRST = re.compile(rf"\b({_MONTH_ALT})(?:\.{_ABBR}{_NOT_QTY})?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?!\d)", re.IGNORECASE)
 _SLASH = re.compile(r"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{4})(?!\d)")
 _DOT = re.compile(r"(?<!\d)(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\d)")  # dd.mm.yyyy (German and most of Europe)
 _YMD = re.compile(r"(?<!\d)(\d{4})/(\d{1,2})/(\d{1,2})(?!\d)")
@@ -219,7 +223,7 @@ def _mangled(m: re.Match, parts: list[str]):
         pos += 1
 
 
-_YEAR_AFTER = re.compile(r",?\s*(?:de\s+|del\s+)?(\d{4})(?!\d)", re.IGNORECASE)
+_YEAR_AFTER = re.compile(rf"(?:\.{_ABBR})?,?\s*(?:de\s+|del\s+)?(\d{{4}})(?!\d)", re.IGNORECASE)
 _YEAR_BEFORE_JA = re.compile(r"(\d{4})年\s*$")
 
 
@@ -316,11 +320,11 @@ _TENTATIVE = re.compile(
     r"|(?-i:\bETA\b|\bTBC\b)"
     # "about" only right before a date: ISO, d/m/yyyy, "15(th) (de) January", "January 15"
     rf"|\babout\s+(?:the\s+)?(?=\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}/\d{{4}}"
-    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:{_MONTH_ALT})\b|(?:{_MONTH_ALT})\s+\d)"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:{_MONTH_ALT})\b|(?:{_MONTH_ALT})(?:\.{_ABBR})?\s+\d)"
     r"|\besperamos\b|\bestimamos\b",
     re.IGNORECASE,
 )
-_SENTENCE_END = re.compile(r"(?<=[.!?。])(?<!approx\.)(?<!\bca\.)\s+", re.IGNORECASE)
+_SENTENCE_END = re.compile(rf"(?<=[.!?。])(?<!approx\.)(?<!\bca\.)(?!{_ABBR}\s+\d)\s+", re.IGNORECASE)
 
 
 def commitment_hedges(text: str) -> tuple[Commitment | None, list[str]]:
