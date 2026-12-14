@@ -24,7 +24,7 @@ from keystone_agent.runtime.policy import active_policies
 from keystone_agent.runtime.provenance import auto_reply_signals
 from keystone_agent.runtime.state import JobState
 from keystone_agent.specialists.cpm import RiskItem, reconfirm_date
-from keystone_agent.specialists.extract import ReplyFacts
+from keystone_agent.specialists.extract import ReplyFacts, has_id
 from keystone_agent.world.service import AGENT_ID, WorldService
 
 __all__ = ["CARD_LIMIT", "build_state_card", "decide", "decide_messages", "load_prompt", "plan_job"]
@@ -147,7 +147,7 @@ def _comms_lines(world: WorldService, known_ids: list[str]) -> list[str]:
             info["out"] += 1
             info["last_out"] = m.sent_at
             info["out_id"] = m.id
-            info["about"] = [s for s in known_ids if s in text]
+            info["about"] = [s for s in known_ids if has_id(s, text)]
             for sid in info["about"]:
                 count, _ = info["items"].get(sid, (0, None))
                 info["items"][sid] = (count + 1, m.sent_at)

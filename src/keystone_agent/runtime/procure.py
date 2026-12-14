@@ -400,7 +400,8 @@ def reconcile(
         pick = (
             f" An order for {best.doc_id} ({best.party_id}) is drafted for your approval; "
             "approving it picks that bid." if best and today <= date.fromisoformat(str(spec["need_by"]))
-            and best.computed_total <= spec["budget"] else ""
+            and best.computed_total <= spec["budget"]
+            and not (spec.get("_need_by_delivery") and _arrival(today, best) > date.fromisoformat(str(spec["need_by"]))) else ""
         )
         findings.append(Finding(
             reason="disagreement:cheapest_noncompliant", about=package,

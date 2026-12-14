@@ -294,3 +294,15 @@ Not fixed: keeping only submittal ids named in the body (two engine tests rely o
 **R124: two runs archived in the same instant (keystome-tempo).** GitHub run 3 (a09dff6) failed on Windows only: two archives of one run
 got the same timestamp folder, `FileExistsError`. An archive now takes a stamp after the newest one in the folder, so stamps are
 unique and the newest run sorts last (pruning never takes it). The new test freezes the clock and failed first.
+
+**R125: fixes from a whole-repo review (keystome-tempo).** Asked for by Rishit. Two reviewers read the repo at aa103a2; each finding below had a failing test first (`tests/runtime/test_r125_fixes.py`, `tests/test_r125_app_fixes.py`).
+- **Ids are matched whole.** "SUB-1" was found inside "SUB-10", so a chase or reply about one counted for the other. One helper, `extract.has_id`, is now used everywhere. It is ASCII only: the old one missed an id followed directly by Japanese text.
+- **Fraud guard.** Everyday wording ("account details have changed", "we switched banks", "wire the funds to", "acct", "payee") and a bank change in the subject line now freeze the vendor. Our own call-back subject coming back does not. It stays a word list: new wording can still get past it.
+- **A mistyped id** shaped like the project's own ids (SW-999) refuses the job; before, only `S-` ids did and the job widened to every late submittal.
+- **One date, two items.** R14 gave a scalar date to every submittal in the reply. An item the email names only outside the date's sentence (or list line) is now asked about. An item not named in the email at all still follows R14.
+- **Lateness.** "eleven", "thirteen", months (30 days) and "or more" are read.
+- **Procurement.** The cheapest-bid finding no longer says an order is drafted when the delivery date rules it out.
+- **Import.** Semicolon and tab files, dates with an empty time and blank rows are read; a log with no rows or another encoding is refused in plain words. The web page has a date-format picker. A vendor is never told "spec section not given".
+- **Review of these fixes** found side effects, fixed before any commit: a vendor's quoted copy of our own mail withheld a valid date; "account manager", "bank holiday" and "your account information" froze a vendor; a date in the goal (2027-01-15) was taken for a mistyped id when ids are numbers like 26-13-001.
+- **Known limit.** Our own mail quoted back Outlook-style (no `>` marks) still counts as the vendor's words, so a date may be asked about instead of recorded. The fraud words lean to false alarms: a person then checks.
+- **Not fixed.** Killing the A3 recording mid-run still ends it at most points (8 of 10 tried); the other three recordings recovered at all 16.

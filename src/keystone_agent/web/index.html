@@ -43,6 +43,9 @@
     <section>
       <h2>Use your own project</h2>
       <p class="note">Add a .csv or .json table of your companies, equipment, submittals and orders. Every row is checked before anything runs. <a href="sample.csv" download>Get a sample file</a></p>
+      <label class="file">Dates in the file<select id="date-format">
+        <option value="">2027-01-31</option><option value="%d/%m/%Y">31/01/2027</option><option value="%m/%d/%Y">01/31/2027</option>
+      </select></label>
       <label class="file">Add a project file<input id="file" type="file" accept=".csv,.json"></label>
     </section>
     <section>

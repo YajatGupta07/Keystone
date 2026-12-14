@@ -24,6 +24,7 @@ from keystone_agent.specialists.extract import (
     commitment_hedges,
     docs_attached,
     has_control_chars,
+    has_id,
     normalize_text,
     quote_contains_date,
     quote_dates,
@@ -118,7 +119,7 @@ def _unquoted(body: str) -> str:
 
 def names(text: str, token: str) -> bool:
     """``token`` as a whole token of ``text`` (PO-2601 is not inside PO-26010)."""
-    return re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", text) is not None
+    return has_id(token, text)
 
 
 def verify_answer(

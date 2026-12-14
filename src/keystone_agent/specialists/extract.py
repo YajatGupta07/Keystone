@@ -420,9 +420,10 @@ def _grade_commitment(
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
 
-def _has_id(sid: str, text: str) -> bool:
-    """``sid`` as a whole token of ``text`` ("S-1" is not in "S-10")."""
-    return re.search(rf"(?<![\w-]){re.escape(sid)}(?![\w-])", text) is not None
+def has_id(sid: str, text: str) -> bool:
+    """``sid`` as a whole token of ``text`` ("S-1" is not in "S-10" or "S-1.2"). ASCII only: a
+    Japanese or Hindi reply writes the next word straight after the id."""
+    return re.search(rf"(?<![A-Za-z0-9_-]){re.escape(sid)}(?![A-Za-z0-9_-]|\.\d)", text) is not None
 
 
 def _strength(c: SubmittalCommitment, body: str) -> Commitment:
@@ -434,7 +435,7 @@ def _strength(c: SubmittalCommitment, body: str) -> Commitment:
     sid = normalize_text(c.submittal_id)
     texts: list[tuple[str, bool]] = [(quote, False)]
     for previous, sentence in _date_contexts(body, c.date):
-        if quote in sentence or _has_id(sid, sentence):
+        if quote in sentence or has_id(sid, sentence):
             texts.append((sentence, False))
             if previous is not None:
                 texts.append((previous, True))  # conditional cues only
@@ -451,7 +452,7 @@ def _verify_commitments(
     facts: ReplyFacts, norm_body: str, body: str, known: set[str]
 ) -> tuple[list[SubmittalCommitment], bool]:
     """R51: the commitments the email supports, and whether any was dropped."""
-    named = {sid for sid in known if _has_id(normalize_text(sid), norm_body)}
+    named = {sid for sid in known if has_id(normalize_text(sid), norm_body)}
     kept: list[SubmittalCommitment] = []
     for c in facts.commitments:
         quote = resolve_quote(c.quote, norm_body)
@@ -462,7 +463,7 @@ def _verify_commitments(
             and quote in norm_body
             and quote_contains_date(quote, c.date)
             and len(quote_dates(quote)) < 2  # "Jan 15 or Jan 22" is not a promise
-            and (_has_id(normalize_text(c.submittal_id), quote) or named == {c.submittal_id})
+            and (has_id(normalize_text(c.submittal_id), quote) or named == {c.submittal_id})
             and (not years or c.date.year in years)
             and any(quote in s for s in date_sentences(body, c.date))  # right year, whole sentence
         ):

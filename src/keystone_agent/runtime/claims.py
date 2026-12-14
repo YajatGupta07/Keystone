@@ -35,7 +35,12 @@ from pydantic import BaseModel, Field
 from keystone_agent.runtime.decisions import EvidenceRef, Report
 from keystone_agent.runtime.ledger import EventKind, Ledger
 from keystone_agent.specialists.cpm import RiskItem
-from keystone_agent.specialists.extract import normalize_text, quote_contains_date, resolve_quote
+from keystone_agent.specialists.extract import (
+    has_id,
+    normalize_text,
+    quote_contains_date,
+    resolve_quote,
+)
 from keystone_agent.world.service import AGENT_ID, WorldService
 
 __all__ = [
@@ -365,7 +370,7 @@ def outbound_times(messages: Iterable[tuple[str, str, str, datetime]], sid: str)
     return {
         sent.isoformat(timespec="seconds")
         for frm, subject, body, sent in messages
-        if frm == AGENT_ID and sid in f"{subject} {body}"
+        if frm == AGENT_ID and has_id(sid, f"{subject} {body}")
     }
 
 

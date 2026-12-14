@@ -99,7 +99,7 @@ def _log_tables(rows: list[dict], cols: dict[str, str], date_format: str | None)
                             "timezone": "UTC", "language": "en"}
         tag = r.get("equipment") or f"EQ-{r['id']}"
         equipment.setdefault(tag, {"id": tag, "kind": r.get("title") or "not given", "rating": "", "location": ""})
-        due = r["due"]
+        due = re.sub(r"[ T]0?0:00(:00)?(\.0+)?Z?$", "", r["due"])  # Excel writes a plain date with an empty time
         if date_format:
             try:
                 due = datetime.strptime(due, date_format).date().isoformat()
@@ -109,6 +109,8 @@ def _log_tables(rows: list[dict], cols: dict[str, str], date_format: str | None)
         submittals.append({"id": r["id"], "spec_section": r.get("spec_section") or "not given", "equipment_id": tag,
                            "vendor_id": parties[key]["id"], "status": _STATUS.get(status, status), "due": due,
                            "review_days": 0, "fab_lead_days": 0, "needed_for": ""})
+    if not submittals and not errors:
+        errors = ["the file has headings but no rows"]
     if errors:
         raise ImportErrors(errors)
     agent = {"id": "KEYSTONE", "org": "Keystone (agent)", "name": "Keystone", "role": "agent",
@@ -132,7 +134,11 @@ def _read(path: Path, columns: dict[str, str], date_format: str | None) -> dict[
     errors: list[str] = []
     try:
         with path.open(newline="", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
+            head = f.readline()
+            f.seek(0)
+            # Excel in much of Europe writes ";": count separators outside quoted headings
+            sep = max(",;\t", key=re.sub(r'"[^"]*"', "", head).count)
+            reader = csv.DictReader(f, delimiter=sep)
             if "table" not in (reader.fieldnames or []):
                 heads = [h for h in reader.fieldnames or [] if h]
                 cols = _log_columns(heads, columns)
@@ -142,9 +148,13 @@ def _read(path: Path, columns: dict[str, str], date_format: str | None) -> dict[
                 if row.pop(None, None):  # DictReader files cells beyond the header under None
                     errors.append(f"line {reader.line_num}: more cells than the header has columns")
                     continue
+                if not any((v or "").strip() for v in row.values()):
+                    continue
                 kind = (row.pop("table") or "").strip()
                 row = {k: v.strip() for k, v in row.items() if k and v and v.strip()}
                 out.setdefault(kind, []).append(row)
+    except UnicodeDecodeError as e:
+        raise ImportErrors([f"{path.name}: not a UTF-8 file. In Excel, save it as 'CSV UTF-8'"]) from e
     except csv.Error as e:
         raise ImportErrors([f"{path.name}: not readable as CSV ({e})"]) from e
     if errors:

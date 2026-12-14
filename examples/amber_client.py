@@ -56,7 +56,8 @@ async def main(log: Path, goal: str, start: str | None, fake: bool) -> None:
     server = StdioServerParameters(
         command="keystone", args=["serve", *(["--fake"] if fake else [])], env=dict(os.environ))
     async with Client(stdio_client(server), extensions=[advertise("io.modelcontextprotocol/tasks")]) as c:
-        loaded = await tool(c, "load_project", project=log.read_text(encoding="utf-8-sig"), goal=goal, start=start)
+        loaded = await tool(c, "load_project", project=log.read_text(encoding="utf-8-sig"), goal=goal, start=start,
+                            force=True)  # an earlier run that was stopped halfway is kept in the archive
         print("Read", loaded["records"], "using columns", loaded["columns"], "ignoring", loaded["ignored"] or "nothing")
         task = await send(c, "tools/call", CallToolRequestParams(name="start_job", arguments={}))
         while True:

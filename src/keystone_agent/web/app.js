@@ -121,7 +121,7 @@ $("file").onchange = async () => {
   if (!file) return;
   problem("");
   try {
-    const out = await api("project", { filename: file.name, text: await file.text() });
+    const out = await api("project", { filename: file.name, text: await file.text(), date_format: $("date-format").value });
     setup.projects = out.projects;
     if (example) pick(example);
     drawHome();

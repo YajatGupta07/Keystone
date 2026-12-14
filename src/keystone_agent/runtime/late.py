@@ -30,6 +30,7 @@ __all__ = [
     "only_late",
     "parties_named",
     "pick",
+    "spec_note",
 ]
 
 # Used only when the site has no spacing rule in force (the R71 guard then does nothing).
@@ -76,15 +77,16 @@ def late_card(due: Due, role: str, items: list[str], goal: str, history: list[st
 
 
 _NUM = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
-        "eight": 8, "nine": 9, "ten": 10, "twelve": 12, "fourteen": 14}
+        "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14}
+_DAYS = {"day": 1, "week": 7, "month": 30}
 _ANY_LATE = re.compile(
     r"\bevery\s+(?:\w+\s+)?overdue\b|\bany\s+(?:\w+\s+){0,2}(?:overdue|late)\b|\beven\s+(?:one|a|1)\s+day\b|\ball\s+overdue\b",
     re.IGNORECASE,
 )
-_AMOUNT = rf"(\d+|{'|'.join(_NUM)})\s*(day|week)s?"
+_AMOUNT = rf"(\d+|{'|'.join(_NUM)})\s*(day|week|month)s?"
 _STATED = (
-    re.compile(rf"\b(?:(more than|over|at least)\s+)?{_AMOUNT}\s+(?:or more\s+)?(?:late|overdue|past due|behind)\b", re.IGNORECASE),
-    re.compile(rf"\b(?:late|overdue)\s+by\s+(?:(more than|over|at least)\s+)?{_AMOUNT}\b", re.IGNORECASE),
+    re.compile(rf"\b(?:(more than|over|at least)\s+)?{_AMOUNT}\s+(or more\s+)?(?:late|overdue|past due|behind)\b", re.IGNORECASE),
+    re.compile(rf"\b(?:late|overdue)\s+by\s+(?:(more than|over|at least)\s+)?{_AMOUNT}\b(\s+or more\b)?", re.IGNORECASE),
 )
 
 
@@ -97,8 +99,8 @@ def late_threshold(goal: str) -> tuple[int, bool]:
     for rx in _STATED:
         if m := rx.search(goal):
             n = int(m[2]) if m[2].isdigit() else _NUM[m[2].lower()]
-            days = n * (7 if m[3].lower() == "week" else 1)
-            return (days - 1 if (m[1] or "").lower() == "at least" else days), True
+            days = n * _DAYS[m[3].lower()]
+            return (days - 1 if (m[1] or "").lower() == "at least" or m[4] else days), True
     return LATE_AFTER_DAYS, False
 
 
@@ -155,6 +157,11 @@ def pick(gateway: Gateway, card: str) -> tuple[LateChoice, CallRecord]:
     )
 
 
+def spec_note(sub: dict) -> str:
+    """" (spec section 26 13 00)", or nothing when the imported log had no such column."""
+    return "" if sub["spec_section"] == "not given" else f" (spec section {sub['spec_section']})"
+
+
 def chase_text(
     kind: str, name: str, n: int, sids: list[str], subs: list[dict], late: bool = True
 ) -> tuple[str, str]:
@@ -162,7 +169,7 @@ def chase_text(
     ``follow_up`` is the R71 text. ``late`` False: not all are past due, so none is called late."""
     listed = ", ".join(sids)
     noun = "submittal" if len(sids) == 1 else "submittals"
-    lines = "".join(f"- {sid} (spec section {sub['spec_section']})\n" for sid, sub in zip(sids, subs, strict=True))
+    lines = "".join(f"- {sid}{spec_note(sub)}\n" for sid, sub in zip(sids, subs, strict=True))
     tail = f"Regards,\nKeystone (synthetic)\n\nReference: {listed}"
     if kind == "reviewer_nudge":
         ask = (f"Our log shows {noun} {listed} with you for review{' and now holding up the schedule' if late else ''}. "
@@ -173,7 +180,7 @@ def chase_text(
         ask = f"We recorded a tentative resubmittal date for {noun} {listed}:\n{dates}\nPlease confirm it or give a firm date.\n\n"
         return f"Please confirm date: {noun} {listed}", f"Hello {name},\n\n{ask}{tail}"
     if len(sids) == 1:
-        ask = f"date for {noun} {listed} (spec section {subs[0]['spec_section']}).\n\n"
+        ask = f"date for {noun} {listed}{spec_note(subs[0])}.\n\n"
     else:
         ask = f"date for each of these submittals:\n{lines}\n"
     opening = f"Late {noun} {listed}" if late else f"Date needed: {noun} {listed}"

@@ -32,7 +32,6 @@ later (exactly-once). This module must not import ``gate.py``: the gate passes t
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
@@ -42,6 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from keystone_agent.harness.clock import add_business_days
 from keystone_agent.runtime.decisions import Action
 from keystone_agent.runtime.state import IntentRecord, JobState
+from keystone_agent.specialists.extract import has_id
 from keystone_agent.world.service import AGENT_ID, WorldService
 from keystone_agent.world.store import WorldStore
 
@@ -154,7 +154,7 @@ def _known_ids(store: WorldStore) -> set[str]:
 
 def _mentioned(text: str, known: set[str]) -> set[str]:
     """Known ids named as whole tokens (S-1 is not inside S-10; same rule as claims)."""
-    return {sid for sid in known if re.search(rf"(?<![\w-]){re.escape(sid)}(?![\w-])", text)}
+    return {sid for sid in known if has_id(sid, text)}
 
 
 def _message_items(message: dict, known: set[str]) -> set[str]:

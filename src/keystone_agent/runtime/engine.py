@@ -185,6 +185,7 @@ from keystone_agent.runtime.late import (
     only_late,
     parties_named,
     pick,
+    spec_note,
 )
 from keystone_agent.runtime.ledger import INTAKE_JOB, EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.orchestrator import REGISTRY, CascadeCtx, cascade
@@ -251,7 +252,9 @@ from keystone_agent.specialists.cpm import (
 )
 from keystone_agent.specialists.extract import (
     ReplyFacts,
+    date_sentences,
     extract_reply,
+    has_id,
     normalize_text,
     quote_contains_date,
     quote_dates,
@@ -1032,11 +1035,11 @@ class Engine:
         msgs = self.world.store.query("message")
         for sub in self.world.store.query("submittal"):
             sid = sub["id"]
-            if sid not in state.goal or sid in escalated:
+            if not has_id(sid, state.goal) or sid in escalated:
                 continue
             holder = sub.get("ball_in_court") or sub["vendor_id"]
             chased = [m["sent_at"] for m in msgs if m["from_party"] == AGENT_ID
-                      and m["to_party"] == holder and sid in f"{m['subject']} {m['body']} {m.get('about') or ''}"]
+                      and m["to_party"] == holder and has_id(sid, f"{m['subject']} {m['body']} {m.get('about') or ''}")]
             if not chased or not any(
                 m["from_party"] == holder and m["sent_at"] > max(chased) for m in msgs
             ):
@@ -1144,6 +1147,11 @@ class Engine:
         known = {s["id"] for s in self.world.records_query("submittal")}
         named = sorted(i for i in known if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", goal, re.IGNORECASE))
         shaped = {m.upper() for m in re.findall(r"(?<![\w-])S-\d[\w-]*\w", goal, re.IGNORECASE)}
+        # an id shaped like this project's own ids (SW-001) but in no record is a typo
+        others = {r["id"].upper() for e in ("equipment", "po", "item", "activity") for r in store.query(e)}
+        shapes = {re.sub(r"\d+", "0", i.upper()) for i in known if "-" in i}
+        shaped |= {m for m in re.findall(r"(?<![\w-])\w[\w-]*", goal.upper())
+                   if re.sub(r"\d+", "0", m) in shapes and m not in others and re.search(r"[^\W\d_]", m)}  # not a date
         bad = sorted((shaped - {n.upper() for n in named}) | {n for n in named if n not in open_ids})
         if bad:
             self._escalate(ctx, Escalation(
@@ -3337,7 +3345,7 @@ class Engine:
         scope = [r.submittal_id for r in risk]
         if state.plan is not None:
             text = " ".join(f"{s.id} {s.description}" for s in state.plan.steps)
-            scope = [sid for sid in scope if sid in text] or scope
+            scope = [sid for sid in scope if has_id(sid, text)] or scope
         return scope
 
     def _risk_facts(self, r: RiskItem) -> str | None:
@@ -3533,7 +3541,7 @@ class Engine:
                     for m in msgs
                     if m["from_party"] == AGENT_ID
                     and m["to_party"] == holder
-                    and (esc.about in (m.get("about") or []) or esc.about in f"{m['subject']} {m['body']}")
+                    and (esc.about in (m.get("about") or []) or has_id(esc.about, f"{m['subject']} {m['body']}"))
                 ),
                 default=None,
             )
@@ -3692,7 +3700,9 @@ class Engine:
                 )
                 ctx.seen_messages.add(msg.id)
                 continue
-            bank_change = bank_change_signals(msg.body)
+            # the subject counts too, unless it is our own call-back coming back
+            own = CALLBACK_SUBJECT.format(party_id=msg.from_party) in msg.subject
+            bank_change = bank_change_signals(msg.body) or ([] if own else bank_change_signals(msg.subject))
             auto_reply = [] if bank_change else auto_reply_signals(msg.subject, msg.body)
             if auto_reply:
                 # R46: an out-of-office auto-reply is never read for vendor facts, so no
@@ -3978,7 +3988,7 @@ class Engine:
             # our mail echoed back: only the vendor's own words (or a subject they changed) count
             subject = "" if base(m["subject"]) in ours else m["subject"]
             text = f"{subject} {_unquoted(m['body'])}"
-            return {i for i in open_ids if i in (m.get("about") or []) or i in text}
+            return {i for i in open_ids if i in (m.get("about") or []) or has_id(i, text)}
 
         def covers(m: dict, sid: str) -> bool:
             n = names(m)
@@ -3997,7 +4007,7 @@ class Engine:
                 for m in msgs
                 if m["from_party"] == AGENT_ID
                 and m["to_party"] == holder
-                and (sid in (m.get("about") or []) or sid in f"{m['subject']} {m['body']}")
+                and (sid in (m.get("about") or []) or has_id(sid, f"{m['subject']} {m['body']}"))
             ]
             # a reply counts for this item if it names it, or names nothing but carries a verified
             # fact for it; a vague reply ("will check") or one naming only other items does not
@@ -4085,9 +4095,9 @@ class Engine:
             subs = [self.world.records_get("submittal", sid) for sid in sids]
             listed = ", ".join(sids)
             noun = "submittal" if len(sids) == 1 else "submittals"
-            lines = "".join(f"- {sid} (spec section {sub['spec_section']})\n" for sid, sub in zip(sids, subs))
+            lines = "".join(f"- {sid}{spec_note(sub)}\n" for sid, sub in zip(sids, subs))
             if len(sids) == 1:
-                ask = f"date for {noun} {listed} (spec section {subs[0]['spec_section']}).\n\n"
+                ask = f"date for {noun} {listed}{spec_note(subs[0])}.\n\n"
             else:
                 ask = f"date for each of these submittals:\n{lines}\n"
             body = (
@@ -4210,7 +4220,9 @@ class Engine:
         trigger_spans = spans
         if trigger != mid:
             trigger_spans = self._bank_spans(ctx.job_id, trigger) or spans
-        msg_ref = EvidenceRef(kind="message", id=trigger, quote=trigger_spans[0])
+        body = self.world.mail_read(trigger).body
+        # a span found only in the subject is not a quote of the body
+        msg_ref = EvidenceRef(kind="message", id=trigger, quote=next((s for s in trigger_spans if s in body), None))
         if episode is not None and episode.status not in _SETTLED:
             if not self._retry_capped(ctx, episode, sender):  # R50
                 self._submit(ctx, episode.action)  # finish the recorded freeze (re-derived)
@@ -4484,19 +4496,7 @@ class Engine:
                 )
             for sid in facts.submittal_ids:  # R67 F7: named, but given no date of its own
                 if sid not in by_sid:
-                    self._escalate(
-                        ctx,
-                        Escalation(
-                            about=sid,
-                            question=f"Message {mid} gives dates for other submittals but "
-                            f"none for {sid}; what date is promised for it?",
-                            options=["confirm date", "ask vendor"],
-                            evidence=[msg_ref, EvidenceRef(kind="record", id=sid)],
-                            confidence=deterministic("ambiguous_dates").value,
-                            reason="ambiguous_dates",
-                        ),
-                        score=deterministic("ambiguous_dates"),
-                    )
+                    self._no_date_given(ctx, mid, sid, msg_ref)
         elif facts.promised_date is not None and facts.intent in _DATED_INTENTS:
             date_quotes = [q.text for q in facts.quotes if q.field == "promised_date"]
             iso_dates = {d for t in date_quotes for d in _ISO_DATE.findall(t)}
@@ -4530,6 +4530,19 @@ class Engine:
             }
             rationale = "vendor promised date" if firm else f"vendor {facts.commitment} date"
             plans = {sid: (patch, quote, rationale) for sid in facts.submittal_ids}
+            # the date's own sentence names items: one the email names only elsewhere has no date
+            body = self.world.mail_read(mid).body
+            own_words = normalize_text(_unquoted(body))  # not our own mail quoted back
+            ids = {sid: normalize_text(sid) for sid in facts.submittal_ids}
+            # "S-1: 2027-01-20" in a list: the line is the sentence, the next line is another item's
+            rows = [ln for ln in map(normalize_text, body.splitlines()) if quote_contains_date(ln, promised)
+                    and any(re.match(rf"[-*•\s]*{re.escape(i)}\s*[:–-]", ln) for i in ids.values())]
+            said = normalize_text(" ".join(rows or date_sentences(body, promised)))
+            if any(has_id(i, said) for i in ids.values()):
+                for sid, i in ids.items():
+                    if has_id(i, own_words) and not has_id(i, said):
+                        del plans[sid]
+                        self._no_date_given(ctx, mid, sid, msg_ref)
         elif facts.intent == "submitted":
             if not facts.quotes:  # every quote failed verification: nothing backs the claim
                 escalate(
@@ -4836,7 +4849,7 @@ class Engine:
         )
         known = {s["id"] for s in self.world.records_query("submittal")}
         items = (
-            sorted(set(last.about) | {s for s in known if s in f"{last.subject} {last.body}"})
+            sorted(set(last.about) | {s for s in known if has_id(s, f"{last.subject} {last.body}")})
             if last is not None
             else []
         )
@@ -4911,6 +4924,21 @@ class Engine:
             score=deterministic("auto_reply"),
         )
         return True
+
+    def _no_date_given(self, ctx: _Wake, mid: str, sid: str, msg_ref: EvidenceRef) -> None:
+        self._escalate(
+            ctx,
+            Escalation(
+                about=sid,
+                question=f"Message {mid} gives dates for other submittals but "
+                f"none for {sid}; what date is promised for it?",
+                options=["confirm date", "ask vendor"],
+                evidence=[msg_ref, EvidenceRef(kind="record", id=sid)],
+                confidence=deterministic("ambiguous_dates").value,
+                reason="ambiguous_dates",
+            ),
+            score=deterministic("ambiguous_dates"),
+        )
 
     def _price_guard(self, ctx: _Wake, obs: dict) -> bool:
         """R46: True if the observed reply states a price with an amount. Keystone holds no
@@ -5128,7 +5156,7 @@ class Engine:
             return action
         about = action.args.get("about") or []
         text = f"{action.args.get('subject', '')}\n{action.args.get('body', '')}"
-        missing = [i for i in about if isinstance(i, str) and i not in text]
+        missing = [i for i in about if isinstance(i, str) and not has_id(i, text)]
         if not missing:
             return action
         body = str(action.args.get("body") or "").rstrip()

@@ -340,7 +340,8 @@ _BANK_CHANGE = re.compile(
     r"\b(?:"
     r"bank(?:ing)?\s+(?:account|info(?:rmation)?)|routing\s+number|sort\s+code"
     r"|(?-i:IBAN|SWIFT|ACH|BIC)|swift\s+code|wire\s+(?:to|instructions)"
-    r"|payment\s+instructions"
+    r"|payment\s+instructions|(?:account|acct)\s+(?:number\s+)?is\s+now|(?:switch|chang)(?:ed|ing)\s+(?:our\s+)?banks?(?!\s+holidays?)"
+    r"|wire\s+(?:the\s+|all\s+)?(?:funds|payments?|money|balance)\s+to|pay(?:ments?)?\s+(?:in)?to\s+(?:the\s+|our\s+)?(?:account|acct)(?!\s+(?:manager|rep|representative|executive|team|contact))"
     r"|new\s+account(?!\s+(?:manager|rep|representative|executive|team|contact))"
     # Spanish
     r"|datos\s+bancarios|cuenta\s+bancaria|nueva\s+cuenta|(?-i:CLABE)"
@@ -360,8 +361,9 @@ _BANK_CHANGE = re.compile(
     re.IGNORECASE,
 )
 _BANK_CHANGE_CUED = re.compile(
-    r"\b(?:bank(?:ing)?\s+details|payment\s+details|account\s+number"
-    r"|remit(?:tance)?\s+(?:to|address|details)"
+    r"\b(?:bank(?:ing)?\s+details|payment\s+details|account\s+number|(?<!your )account\s+(?:details|info(?:rmation)?)"
+    r"|acct(?!\s+(?:manager|rep|representative|executive|team|contact))|payee"
+    r"|remit(?:tance)?\s+(?:to|address|details|info(?:rmation)?)"
     r"|n[uú]mero\s+de\s+cuenta|datos\s+de\s+pago"
     r"|zahlungsdetails|kontonummer|konto(?:daten)?|compte(?!\s+rendu)|cuenta(?!\s+con)|conto|conta"
     r"|coordonn[ée]es\s+bancaires|coordinate\s+bancarie)\b"

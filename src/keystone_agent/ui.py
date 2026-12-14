@@ -177,13 +177,19 @@ class UiApp:
             raise UiError("Choose a .csv or .json file that has rows in it.")
         if stem.lower() == SAMPLE:
             raise UiError("That name is taken by the sample project. Rename the file.")
+        if "\ufffd" in text:  # the browser could not read some letters
+            raise UiError("Some letters in this file cannot be read. In Excel, save it as 'CSV UTF-8', then add it again.")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / f"upload{Path(name).suffix.lower()}"
             path.write_text(text, encoding="utf-8")
             try:
-                seed = import_table(path)
+                seed = import_table(path, date_format=str(body.get("date_format") or "") or None)
             except (ValueError, OSError) as exc:  # ImportErrors lists every bad row
-                raise UiError(f"{name} was not added:\n{exc}", "bad_file") from exc
+                said = str(exc).replace("give its format, e.g. %m/%d/%Y", "choose how dates look under 'Dates in the file'")
+                if "say which one" in said or "Name it, e.g." in said:  # the page has no column picker
+                    said = re.sub(r" Name it, e\.g\. \S+=<heading>\.", "", said).replace("; say which one", "")
+                    said += "\nRename the heading in your file (for example ID, Vendor, Email, Due), then add it again."
+                raise UiError(f"{name} was not added:\n{said}", "bad_file") from exc
         dest = self.workdir / "projects" / f"{stem}.json"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(json.dumps(seed, indent=2), encoding="utf-8")

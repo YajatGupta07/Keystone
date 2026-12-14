@@ -87,7 +87,7 @@ replays the demo. **The wizard is optional: press Enter at every question to ski
 Skipping everything still gives you the full demo. Keys go to `~/.config/keystone/keys.env`
 (outside the repo, never printed).
 
-**Success looks like this** (the last lines of the demo):
+**Success looks like this** (the first lines of the demo):
 
 ```text
 scenario A3 (replay)
