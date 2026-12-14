@@ -5,6 +5,10 @@ column per field; empty cells are left unset and list fields use ``;``. JSON: th
 itself, ``{"party": [...], "submittal": [...]}``. Everything is checked here, at the trust
 boundary, with the world's own models: required fields, ISO dates, email shape, unknown
 columns, and ids that point at rows that exist.
+
+A CSV without a ``table`` column is read as a plain submittal log, one submittal per row: the
+headings are matched by name (``_HEADINGS``) or given in ``columns``. Such a log has no schedule,
+so Keystone chases and records dates but says the schedule risk is unknown.
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ from __future__ import annotations
 import csv
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import get_args, get_origin
 
@@ -30,13 +34,89 @@ _REFS = {  # entity -> field -> the entity its value must name
 }
 
 
+# our field -> headings it is found under (letters and digits only, lower case)
+_HEADINGS = {
+    "id": ("id", "number", "no", "submittal", "submittalid", "submittalno", "submittalnumber"),
+    "vendor": ("vendor", "supplier", "company", "contractor", "subcontractor", "manufacturer", "responsiblecontractor"),
+    "contact": ("contact", "contactname", "vendorcontact"),
+    "email": ("email", "emailaddress", "contactemail", "vendoremail"),
+    "due": ("due", "duedate", "submittalduedate"),
+    "status": ("status",),
+    "title": ("title", "description", "submittaltitle"),
+    "spec_section": ("spec", "section", "specsection", "specification", "specificationsection"),
+    "equipment": ("equipment", "equipmentid", "equipmenttag", "tag"),
+}
+_NEEDED = ("id", "vendor", "email", "due")
+_STATUS = {"": "pending", "open": "pending", "draft": "pending", "in_review": "submitted", "under_review": "submitted",
+           "closed": "approved", "revise_and_resubmit": "revise_resubmit"}
+
+
 class ImportErrors(ValueError):
     def __init__(self, errors: list[str]):
         super().__init__("\n".join(errors))
         self.errors = errors
 
 
-def _read(path: Path) -> dict[str, list[dict]]:
+def _log_columns(headers: list[str], given: dict[str, str]) -> dict[str, str]:
+    """Which heading holds which of our fields; an unsure one is asked for, never guessed."""
+    errors = [f"unknown field {f!r}; known: {', '.join(_HEADINGS)}" for f in given if f not in _HEADINGS]
+    errors += [f"{f}: the file has no column {h!r}" for f, h in given.items() if h not in headers]
+    found = {f: h for f, h in given.items() if f in _HEADINGS}
+    for field, names in _HEADINGS.items():
+        hits = [h for h in headers if re.sub(r"[^a-z0-9]", "", h.lower()) in names and h not in given.values()]
+        if field in found or not hits:
+            continue
+        if len(hits) > 1:
+            errors.append(f"{field}: could be {' or '.join(map(repr, hits))}; say which one")
+        found[field] = hits[0]
+    if missing := [f for f in _NEEDED if f not in found]:
+        errors.append(f"cannot tell which column holds: {', '.join(missing)}. Name it, e.g. {missing[0]}=<heading>. "
+                      f"The file has: {', '.join(headers)}")
+    if errors:
+        raise ImportErrors(errors)
+    return found
+
+
+def _log_tables(rows: list[dict], cols: dict[str, str], date_format: str | None) -> dict[str, list[dict]]:
+    """A plain submittal log as our own tables: one party per company and address."""
+    parties: dict[tuple[str, str], dict] = {}
+    equipment: dict[str, dict] = {}
+    submittals: list[dict] = []
+    errors: list[str] = []
+    for n, row in enumerate(rows, 2):  # row 1 is the heading
+        if row.get(None):
+            errors.append(f"row {n}: more cells than the header has columns")
+        r = {f: (row.get(h) or "").strip() for f, h in cols.items()}
+        if not any(r.values()):
+            continue
+        errors += [f"row {n}: no {f}" for f in ("id", "vendor") if not r[f]]
+        key = (r["vendor"].casefold(), r["email"].casefold())
+        if key not in parties:
+            slug = "V-" + (re.sub(r"\W+", "-", r["vendor"]).strip("-").upper())
+            same = sum(p["id"] == slug or p["id"].startswith(f"{slug}~") for p in parties.values())
+            parties[key] = {"id": f"{slug}~{same + 1}" if same else slug, "org": r["vendor"], "role": "vendor",
+                            "name": r.get("contact") or r["vendor"], "email": r["email"],
+                            "timezone": "UTC", "language": "en"}
+        tag = r.get("equipment") or f"EQ-{r['id']}"
+        equipment.setdefault(tag, {"id": tag, "kind": r.get("title") or "not given", "rating": "", "location": ""})
+        due = r["due"]
+        if date_format:
+            try:
+                due = datetime.strptime(due, date_format).date().isoformat()
+            except ValueError:
+                pass  # reported below with its row, like any other bad date
+        status = re.sub(r"[^a-z]+", "_", r.get("status", "").lower()).strip("_")
+        submittals.append({"id": r["id"], "spec_section": r.get("spec_section") or "not given", "equipment_id": tag,
+                           "vendor_id": parties[key]["id"], "status": _STATUS.get(status, status), "due": due,
+                           "review_days": 0, "fab_lead_days": 0, "needed_for": ""})
+    if errors:
+        raise ImportErrors(errors)
+    agent = {"id": "KEYSTONE", "org": "Keystone (agent)", "name": "Keystone", "role": "agent",
+             "email": "keystone@example.test", "timezone": "UTC", "language": "en"}
+    return {"party": [*parties.values(), agent], "equipment": list(equipment.values()), "submittal": submittals}
+
+
+def _read(path: Path, columns: dict[str, str], date_format: str | None) -> dict[str, list[dict]]:
     if path.suffix.lower() == ".json":
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
@@ -54,7 +134,10 @@ def _read(path: Path) -> dict[str, list[dict]]:
         with path.open(newline="", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             if "table" not in (reader.fieldnames or []):
-                raise ImportErrors(["CSV needs a 'table' column (party, equipment, submittal, po, ...)"])
+                heads = [h for h in reader.fieldnames or [] if h]
+                cols = _log_columns(heads, columns)
+                return {"_columns": cols, "_ignored": ", ".join(h for h in heads if h not in cols.values()),
+                        **_log_tables(list(reader), cols, date_format)}
             for row in reader:
                 if row.pop(None, None):  # DictReader files cells beyond the header under None
                     errors.append(f"line {reader.line_num}: more cells than the header has columns")
@@ -69,11 +152,16 @@ def _read(path: Path) -> dict[str, list[dict]]:
     return out
 
 
-def import_table(path: Path) -> dict:
-    """The validated seed dict for ``path``; raises ImportErrors listing every problem."""
+def import_table(path: Path, columns: dict[str, str] | None = None, date_format: str | None = None) -> dict:
+    """The validated seed dict for ``path``; raises ImportErrors listing every problem.
+    ``columns`` (our field -> the file's heading) and ``date_format`` (strptime) are for a plain
+    submittal log; the headings used come back under ``_columns``, the others under ``_ignored``."""
     errors: list[str] = []
     seed: dict = {"synthetic": False}
-    for kind, rows in _read(Path(path)).items():
+    tables = _read(Path(path), columns or {}, date_format)
+    if used := tables.pop("_columns", None):
+        seed |= {"_columns": used, "_ignored": tables.pop("_ignored")}
+    for kind, rows in tables.items():
         model = _KINDS.get(kind)
         if model is None:
             errors.append(f"unknown kind {kind!r}; known: {', '.join(_KINDS)}")
@@ -95,7 +183,7 @@ def import_table(path: Path) -> dict:
                     try:
                         date.fromisoformat(v)
                     except ValueError:
-                        errors.append(f"{where}: {k} {v!r} is not an ISO date (YYYY-MM-DD)")
+                        errors.append(f"{where}: {k} {v!r} is not an ISO date (YYYY-MM-DD){'; give its format, e.g. %m/%d/%Y' if used else ''}")
             if kind == "party" and not _EMAIL.match(str(row.get("email", ""))):
                 errors.append(f"{where}: email {row.get('email')!r} does not look like an address")
             if len(errors) > n_err:

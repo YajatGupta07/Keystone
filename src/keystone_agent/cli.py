@@ -74,6 +74,9 @@ from keystone_agent.logs import setup_logging
 from keystone_agent.mcp.keystone_server import build_keystone_server
 from keystone_agent.mcp.specialists_server import build_specialists_server
 from keystone_agent.mcp.world_server import build_world_server
+from keystone_agent.plain import humanize
+from keystone_agent.receipt import check_receipt
+from keystone_agent.receipt import receipt as make_receipt
 from keystone_agent.runarchive import archive_run
 from keystone_agent.runtime.ledger import EventKind
 from keystone_agent.runtime.specialists_client import McpSpecialists
@@ -333,17 +336,24 @@ def run(
 def import_cmd(
     file: Annotated[Path, typer.Argument(help="Project table: .csv (with a table column) or .json.")],
     out: Annotated[Path, typer.Option(help="Seed JSON to write; pass it to `keystone job --seed`.")],
+    col: Annotated[list[str] | None, typer.Option(
+        help="For a plain submittal log: field=Heading, e.g. --col due=\"Final Due Date\". Repeat.")] = None,
+    date_format: Annotated[str | None, typer.Option(help="Dates in a plain log, e.g. %m/%d/%Y.")] = None,
 ) -> None:
-    """Turn your project table into a seed file, checked before anything runs."""
+    """Turn your project table, or a plain submittal log, into a seed file, checked before anything runs."""
     from keystone_agent.importer import ImportErrors, import_table
 
     try:
-        seed = import_table(file)
+        seed = import_table(file, dict(c.split("=", 1) if "=" in c else (c, "") for c in col or []), date_format)
     except (ImportErrors, OSError, ValueError) as e:
         typer.echo(f"{file}: cannot import: {e}", err=True)
         raise typer.Exit(2) from None
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(seed, indent=2), encoding="utf-8")
+    for field, heading in seed.get("_columns", {}).items():
+        typer.echo(f"  {field} <- {heading}")
+    if seed.get("_ignored"):
+        typer.echo(f"  not used: {seed['_ignored']}")
     typer.echo(f"wrote {out}: " + ", ".join(f"{len(v)} {k}" for k, v in seed.items() if isinstance(v, list)))
 
 
@@ -830,6 +840,53 @@ def story(
         webbrowser.open(path.resolve().as_uri())
 
 
+def _target(target: str) -> Path:
+    """A run directory as given, or the run of a scenario id."""
+    run_dir = Path(target)
+    if run_dir.is_dir():
+        return run_dir
+    try:
+        return _runs() / find_scenario(REPO_ROOT, target).id
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+
+
+@app.command()
+def receipt(
+    target: Annotated[str, typer.Argument(help="A run directory, or a scenario id (runs/<id>).")],
+    out: Annotated[Path | None, typer.Option(help="Also write the receipt as JSON, to keep elsewhere.")] = None,
+    check: Annotated[Path | None, typer.Option(
+        help="A receipt kept from before: has this run's history changed since?")] = None,
+) -> None:
+    """Re-check a run from its own records: was every message sent exactly what a person approved,
+    once, with real sources? Reads only. Exit 1 if not."""
+    try:
+        run_dir = _target(target)
+        r = make_receipt(run_dir)
+    except RunMissing as e:
+        typer.echo(f"{e}; {HINT.format(scenario=target, profile=active_profile())}", err=True)
+        raise typer.Exit(2) from None
+    try:
+        same = None if check is None else check_receipt(run_dir, json.loads(check.read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        typer.echo(f"{check}: not a receipt ({e})", err=True)
+        raise typer.Exit(2) from None
+    for c in r["checks"]:
+        typer.echo(f"{'FAIL' if c['problems'] else 'ok  '}  {c['check']}")
+        for p in c["problems"]:
+            typer.echo(f"        {p}")
+    for k, v in r["did"].items():
+        typer.echo(f"{humanize(k)}: {', '.join(f'{a} {b}' for a, b in v.items()) if isinstance(v, dict) else v if not isinstance(v, list) else ', '.join(v)}")
+    typer.echo(f"seal: {r['seal']['sha256']}")
+    if same is not None:
+        typer.echo("history unchanged since that receipt" if same else "FAIL  history CHANGED since that receipt")
+    if out is not None:
+        out.write_text(json.dumps(r, indent=2), encoding="utf-8")
+        typer.echo(f"wrote {out}")
+    if not r["ok"] or same is False:
+        raise typer.Exit(1)
+
+
 @app.command()
 def export(
     target: Annotated[str, typer.Argument(help="A run directory, or a scenario id (runs/<id>).")],
@@ -840,14 +897,8 @@ def export(
     auditor. Reads only."""
     if fmt not in ("jsonl", "csv"):
         raise typer.BadParameter("format must be jsonl or csv")
-    run_dir = Path(target)
-    if not run_dir.is_dir():
-        try:
-            run_dir = _runs() / find_scenario(REPO_ROOT, target).id
-        except ValueError as e:
-            raise typer.BadParameter(str(e)) from e
     try:
-        count = export_run(run_dir, fmt, out)
+        count = export_run(_target(target), fmt, out)
     except RunMissing as e:
         typer.echo(f"{e}; {HINT.format(scenario=target, profile=active_profile())}", err=True)
         raise typer.Exit(2) from None

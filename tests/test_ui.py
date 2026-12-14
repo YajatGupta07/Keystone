@@ -224,3 +224,10 @@ def test_a_question_is_answered_once_and_kept(make):
     assert (q["answer"]["answer"], q["answer"]["by"]) == ("ask the lift supervisor", "tester")
     assert s["run"]["status"] == "blocked_on_human"  # an answer never lifts a refusal
     assert "already answered" in page.post("answer", ref=q["ref"], answer="again")["error"]["message"]
+
+
+def test_proof_rechecks_the_running_job(make):
+    page = make()
+    page.post("start", example="A3", mode="replay")
+    r = page.get("receipt")
+    assert r["ok"] and len(r["seal"]["sha256"]) == 64 and r["did"]["approvals"] == 0

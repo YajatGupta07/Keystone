@@ -44,6 +44,7 @@ from keystone_agent.harness.scenario import Scenario, load_scenario
 from keystone_agent.host import SAMPLE_SEEDS, Host
 from keystone_agent.importer import import_table
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
+from keystone_agent.receipt import receipt
 from keystone_agent.runarchive import check_archivable
 from keystone_agent.runtime.ledger import EventKind
 from keystone_agent.story import RunMissing, build_story, load_run
@@ -458,6 +459,10 @@ class UiApp:
             out.setdefault(entity, []).append({"id": rid, **json.loads(data)})
         return out
 
+    def receipt(self) -> dict:
+        with self._files:
+            return receipt(self.workdir / self._need_run()["id"])
+
     def ledger(self) -> list[dict]:
         run_dir = self.workdir / self._need_run()["id"]
         with self._files:
@@ -505,6 +510,7 @@ def build_app(ui: UiApp) -> Starlette:
             get("/api/setup", lambda _r: ui.setup()),
             get("/api/state", lambda _r: ui.state()),
             get("/api/records", lambda _r: ui.records()),
+            get("/api/receipt", lambda _r: ui.receipt()),
             get("/api/ledger", lambda _r: ui.ledger()),
             get("/api/explain", lambda r: ui.explain(r.query_params.get("ref", ""))),
             post("/api/project", reply(ui.add_project)),

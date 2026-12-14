@@ -419,7 +419,7 @@ for (const b of document.querySelectorAll("[data-tab]")) b.onclick = () => selec
 function selectTab(name) {
   tab = name;
   for (const b of document.querySelectorAll("[data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === name));
-  for (const t of ["story", "records", "refused", "ledger"]) $(`tab-${t}`).hidden = t !== name;
+  for (const t of ["story", "records", "refused", "proof", "ledger"]) $(`tab-${t}`).hidden = t !== name;
   drawTab();
 }
 
@@ -427,11 +427,26 @@ async function drawTab() {
   if (!state?.run?.status) return;
   try {
     if (tab === "records") drawRecords(await api("records"));
+    if (tab === "proof") drawProof(await api("receipt"));
     if (tab === "ledger") {
       $("tab-ledger").replaceChildren(...(await api("ledger")).map((e) => el("details", {},
         el("summary", {}, el("span", {}, `#${e.seq}`), words(e.kind)), el("pre", {}, JSON.stringify(e.payload, null, 2)))));
     }
   } catch (e) { problem(e.message); }
+}
+
+function drawProof(r) {
+  $("tab-proof").replaceChildren(
+    el("p", { className: "note" }, "Checked again from the raw records just now. The agent's own word is not used."),
+    ...r.checks.map((c) => el("article", { className: c.problems.length ? "card bad" : "card" },
+      el("h3", {}, c.check), el("p", {}, c.problems.length ? c.problems.join("; ") : "Yes"))),
+    el("h2", {}, "What this job did"),
+    el("div", { className: "sheet" }, el("table", {}, el("tbody", {}, ...Object.entries(r.did).map(([k, v]) =>
+      el("tr", {}, el("th", {}, words(k)), el("td", {}, v && typeof v === "object" && !Array.isArray(v)
+        ? Object.entries(v).map(([id, n]) => `${id}: ${n}`).join(", ") || "none" : cell(v))))))),
+    el("h2", {}, "Seal"),
+    el("p", { className: "note" }, "One number made from the whole history up to now. Keep a copy somewhere else. If anyone edits that history later, it no longer matches."),
+    el("pre", {}, r.seal.sha256));
 }
 
 function cell(v) {

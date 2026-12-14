@@ -97,3 +97,45 @@ def test_unreadable_input_is_an_import_error_the_cli_reports_cleanly(tmp_path):
     binary.write_bytes(b"\xff\xfe\x00table\x00")
     res = CliRunner().invoke(app, ["import", str(binary), "--out", str(tmp_path / "o.json")])
     assert res.exit_code == 2 and "Traceback" not in res.output
+
+
+LOG = EX.with_name("submittal_log.csv")
+
+
+def test_a_plain_log_is_read_by_its_headings():
+    seed = import_table(LOG)
+    assert seed["_columns"]["vendor"] == "Responsible Contractor" and seed["_columns"]["due"] == "Due Date"
+    assert [(s["id"], s["status"], s["needed_for"]) for s in seed["submittal"]] == [
+        ("SW-001", "pending", ""), ("CH-002", "pending", ""), ("GN-003", "approved", ""), ("UP-004", "pending", "")]
+    assert len(seed["party"]) == 4  # one vendor holds two rows, plus Keystone itself
+    assert seed["submittal"][0]["vendor_id"] == seed["submittal"][3]["vendor_id"]
+
+
+def test_a_heading_it_cannot_tell_is_asked_for_never_guessed(tmp_path):
+    f = tmp_path / "log.csv"
+    f.write_text("No,Supplier,Company,Email,Needed\nA-1,Volt,Acme,a@example.test,03/04/2027\n")
+    text = _err(tmp_path, "log.csv", f.read_text())
+    assert "'Supplier' or 'Company'" in text and "holds: due" in text and "Needed" in text
+    with pytest.raises(ImportErrors, match="give its format"):
+        import_table(f, {"vendor": "Supplier", "due": "Needed"})
+    seed = import_table(f, {"vendor": "Supplier", "due": "Needed"}, "%d/%m/%Y")
+    assert seed["submittal"][0]["due"] == "2027-04-03" and seed["party"][0]["org"] == "Volt"
+    with pytest.raises(ImportErrors, match="unknown field 'colour'"):
+        import_table(f, {"colour": "No"})
+
+
+def test_two_contacts_at_one_company_stay_two(tmp_path):
+    f = tmp_path / "log.csv"
+    f.write_text("No,Vendor,Email,Due\nA,Volt Co,a@example.test,2027-01-01\nB,Volt Co,b@example.test,2027-01-01\n")
+    seed = import_table(f)
+    assert {p["email"] for p in seed["party"]} == {"a@example.test", "b@example.test", "keystone@example.test"}
+    assert seed["submittal"][0]["vendor_id"] != seed["submittal"][1]["vendor_id"]
+
+
+def test_a_log_row_without_a_number_or_vendor_is_refused_and_unused_headings_are_named(tmp_path):
+    text = _err(tmp_path, "log.csv", "No,Vendor,Email,Due\n,Volt,a@example.test,2027-01-01\nB,,b@example.test,2027-01-01\n")
+    assert "row 2: no id" in text and "row 3: no vendor" in text
+    assert "more cells" in _err(tmp_path, "log.csv", "No,Vendor,Email,Due\nA,Volt,a@example.test,2027-01-01,x\n")
+    f = tmp_path / "ok.csv"
+    f.write_text("No,Vendor,Email,Due,Priority\nA,Volt,a@example.test,2027-01-01,high\n")
+    assert import_table(f)["_ignored"] == "Priority"

@@ -133,6 +133,7 @@ ol.plan li.waiting::before { background: var(--paper); }
 /* cards written by the story renderer */
 .day { font-size: 1.0625rem; color: var(--fog); font-weight: 400; margin: 1.6rem 0 .7rem; scroll-margin-top: 1rem; }
 .day:first-child { margin-top: 0; }
+#tab-proof pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .card { position: relative; background: var(--slab); border-left: 4px solid var(--stone); padding: .9rem 1.2rem; margin: .6rem 0; border-radius: 0 3px 3px 0; overflow-wrap: anywhere; }
 .card h3 { font-size: 1.125rem; padding-right: 5rem; line-height: 1.3; margin-bottom: .3rem; }
 .card p { margin: .25rem 0; }

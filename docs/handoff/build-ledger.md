@@ -283,3 +283,10 @@ Not fixed: keeping only submittal ids named in the body (two engine tests rely o
 - **Answers.** `answer_question` (MCP) and the web page record a person's answer to an escalation once. The general agent reads it on its card and goes on, also after `cannot_do`. The card section is absent without an answer, so recordings still match. An answer approves nothing and lifts no refusal.
 - **MCP Tasks.** See ARCHITECTURE 9.1. Checked in memory and over real HTTP with the SDK client, protocol 2026-07-28.
 - **Limits.** No Tasks push notifications, no OAuth, one job at a time. Built-in playbooks do not act on an answer.
+
+**R123: receipt, own project over MCP, one-page case (keystome-tempo).** Asked for by Rishit: novelty, quick integration, impact.
+- **Receipt.** `receipt.py` re-checks a run on a copy of its databases: sent text against the recorded action and the digest shown at approval, the run invariants, counts, days late, and a seal over the history. CLI `receipt` (`--out`, `--check`, exit 1 on failure), MCP `get_receipt`, a Proof tab. No false alarm on 42 scenarios under `--fake`. Not claimed as new: prior art was found.
+- **Own project.** Until now an MCP client could only load built-in scenarios. `load_project` takes a plain submittal log or JSON tables, and the run resumes after a killed server. Headings are matched by name, reported back, and asked for when unclear. `examples/amber_client.py` runs the whole job in about 5 s with the scripted model.
+- **No schedule.** A submittal with an empty `needed_for` has basis `no_schedule`: risk unknown.
+- **Fixed before any push.** The vendor-name match of R122 read "Project Alpha" in a goal as the contact at "Project Alpha Owner" and the job did nothing. Found by the full suite; owner-side roles are now skipped.
+- **Not claimed.** Hours or money saved. No sourced cost-per-day figure was found, so none is used.

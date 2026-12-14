@@ -23,6 +23,9 @@ Live held-out results: [`docs/RESULTS.md`](docs/RESULTS.md).
 | 1.2 | The `procure_package` conductor; `keystone serve-specialists`; MCP parity, including the general agent and composed plans (R117) | The conductor and specialists notes below; the MCP tools table |
 | 1.3 | The brief-coverage table | [1.3 brief coverage](#13-brief-coverage) |
 
+**Short on time?** [`docs/WHY-KEYSTONE.md`](docs/WHY-KEYSTONE.md) is one page: what is new, how fast it
+plugs in, what it is worth.
+
 New here? Read [`docs/KEYSTONE-FOR-EVERYONE.md`](docs/KEYSTONE-FOR-EVERYONE.md), the complete
 plain-language guide to the whole project.
 
@@ -246,6 +249,17 @@ uv run keystone serve-world
 A typical session: `sim_load_scenario("A3")`, `start_job(...)`, `sim_advance(until_quiet=true)`,
 `list_approvals`, `approve(...)`, `sim_advance(until_quiet=true)`, `get_report`. Tools and the
 judge event injector are listed [below](#use-it-from-another-agent-mcp).
+
+**Your own project over MCP.** `load_project` takes the text of a plain submittal log (CSV) or full JSON
+tables, and a goal. [`examples/amber_client.py`](examples/amber_client.py) is a complete client; run it with no key:
+
+```bash
+uv run python examples/amber_client.py --fake
+```
+
+**Check a job afterwards.** `keystone receipt <run>` (also `get_receipt` over MCP, and the **Proof** tab in the
+browser) re-checks a run from its raw records: every message word for word as approved, nothing twice, every
+report line sourced. `--out` keeps a copy; `--check` later shows whether the history was changed since.
 
 **Another agent as the client (MCP Tasks).** A client that declares the extension
 `io.modelcontextprotocol/tasks` gets a task from `start_job` and needs no `sim_advance`. It polls
@@ -826,8 +840,10 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
 - **Unfreezing a vendor is a manual world edit.** There is no "lift freeze" tool yet.
 - **Your own data is a seed JSON.** `keystone job --seed` loads any file in the seed format
   (`data/alpha/base.json`), and `keystone import project.csv --out seed.json` builds one from a
-  CSV table (see [`docs/OPERATIONS.md`](docs/OPERATIONS.md)). There is no direct importer from
-  Procore, ACC or email yet.
+  CSV table or a plain submittal log (see [`docs/OPERATIONS.md`](docs/OPERATIONS.md)). A plain log has no
+  schedule, so its schedule risk is reported as unknown. There is no direct link to Procore or ACC yet.
+- **The receipt is a check, not a signature.** It compares the run's two databases with each other. Someone who
+  rewrites both, hashes included, is caught only by a seal kept somewhere else.
 
 ## Repository map
 

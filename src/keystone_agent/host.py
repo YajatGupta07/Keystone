@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -34,8 +34,10 @@ from keystone_agent.connectors.config import CHANNELS
 from keystone_agent.connectors.config import load_config as load_connector_config
 from keystone_agent.harness.scenario import Scenario, load_scenario
 from keystone_agent.harness.simulation import REPO_ROOT, Simulation
+from keystone_agent.importer import import_table
 from keystone_agent.llm.cassette import Cassette
 from keystone_agent.llm.gateway import Gateway, make_fallback, make_provider
+from keystone_agent.receipt import receipt
 from keystone_agent.runarchive import archive_run, check_archivable
 from keystone_agent.runtime.explain import Explainer, policy_records
 from keystone_agent.runtime.gate import INTERNAL_ROLES, TIER_BY_ACTION
@@ -51,6 +53,8 @@ __all__ = ["SAMPLE_SEEDS", "Host", "build_gateways", "clean_approver", "find_sce
 Mode = Literal["live", "record", "replay"]
 # Project Alpha with its procurement and factory-test data: the world of a job with no seed of its own
 SAMPLE_SEEDS = ("data/alpha/base.json", "data/alpha/procure.json", "data/alpha/fat.json")
+
+PROJECT_RUN = "project"  # the run of a project the caller handed over
 
 
 def clean_approver(name: str | None) -> str:
@@ -225,6 +229,33 @@ class Host:
             "fake": self.fake,
         }
 
+    def load_project(
+        self, project: str, goal: str, start: str | None = None, days: int = 30,
+        columns: dict[str, str] | None = None, date_format: str | None = None, force: bool = False,
+    ) -> dict:
+        """Load the caller's own project (CSV or JSON text, see ``importer``) instead of a scenario.
+        Every Tier-2 action waits for approval and every channel is simulated. The scenario made
+        here is kept in the run directory, so a killed server can resume it."""
+        if not 1 <= days <= 365:
+            raise ValueError("days must be between 1 and 365")
+        folder = self.workdir / "projects"
+        folder.mkdir(parents=True, exist_ok=True)
+        project = project.removeprefix("\ufeff")
+        raw = folder / f"{PROJECT_RUN}{'.json' if project.lstrip().startswith('{') else '.csv'}"
+        raw.write_text(project, encoding="utf-8", newline="")
+        data = import_table(raw, columns, date_format)
+        check_archivable(self.workdir / PROJECT_RUN, force)  # before the seed of an unfinished run is replaced
+        seed = folder / f"{PROJECT_RUN}.seed.json"
+        scenario = Scenario.model_validate({
+            "id": PROJECT_RUN, "tier": "G", "job": goal, "end": f"day+{days}", "seed_file": str(seed.resolve()),
+            "start": start or f"{datetime.now():%Y-%m-%d}T09:00:00", "approvals": {"mode": "manual"}})
+        seed.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        path = folder / f"{PROJECT_RUN}.scenario.yaml"  # JSON is YAML
+        path.write_text(json.dumps(scenario.model_dump(mode="json")), encoding="utf-8")
+        loaded = self.load_scenario(str(path), force=force)
+        return loaded | {"columns": data.get("_columns", {}), "ignored": data.get("_ignored", ""),
+                         "records": {k: len(v) for k, v in data.items() if isinstance(v, list)}}
+
     def resume(self, scenario_id: str | None = None, scenario: Scenario | None = None) -> dict:
         """Reopen a run whose process died (``Simulation.resume``): the newest run directory
         under the workdir, or ``<workdir>/<scenario_id>``. Needs ``connectors.toml`` when the
@@ -232,6 +263,8 @@ class Host:
         ``scenario``: the run's own, for one that is not a file under ``scenarios/``."""
         if scenario is not None:
             run_dir = self.workdir / scenario.id
+        elif scenario_id == PROJECT_RUN:
+            run_dir = self.workdir / PROJECT_RUN
         elif scenario_id is not None:  # validated first: never join an arbitrary path
             run_dir = self.workdir / find_scenario(self.repo_root, scenario_id).id
         else:  # the run that stepped last
@@ -248,6 +281,8 @@ class Host:
             cfg = self.connectors[0] if self.connectors else load_connector_config()
             if cfg is not None:
                 connectors = (cfg, self.connectors[1] if self.connectors else build_adapters(cfg))
+        if scenario is None and meta["scenario"] == PROJECT_RUN:
+            scenario = load_scenario(self.workdir / "projects" / f"{PROJECT_RUN}.scenario.yaml")
         scenario = scenario or find_scenario(self.repo_root, meta["scenario"])
         self.close()
         planner, extractor = self._gateways(scenario)
@@ -571,6 +606,9 @@ class Host:
     def report(self, job_id: str | None = None) -> dict | None:
         state = self.sim.engine.state(self._job(job_id))
         return state.report.model_dump(mode="json") if state.report else None
+
+    def receipt(self) -> dict:
+        return receipt(self.sim.workdir)
 
     # ---- why: explain and refusals (R49) -------------------------------------------
 

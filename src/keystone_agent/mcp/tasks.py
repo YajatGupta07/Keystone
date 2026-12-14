@@ -27,7 +27,7 @@ from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss
 __all__ = ["TASKS_EXTENSION", "JobTasks"]
 
 TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
-POLL_MS = 1000
+POLL_MS = 250
 
 
 class TaskParams(RequestParams):

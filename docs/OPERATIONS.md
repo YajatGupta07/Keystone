@@ -27,6 +27,11 @@ JSON uses the seed shape (`{"party": [...], ...}`). The import checks required f
 and lists every problem. Include a `KEYSTONE` party (role `agent`): the agent's own mailbox.
 See `examples/project.csv` (fictional data).
 
+A CSV with no `table` column is read as a plain submittal log, one submittal per row. It needs the number, vendor,
+email and due date; contact, status, title, spec section and equipment are used when present. The import prints which
+heading it used for what. Name a heading it cannot match with `--col due="Final Due Date"`, and the date format
+with `--date-format %m/%d/%Y`. See `examples/submittal_log.csv`. There is no schedule in a log, so risk is unknown.
+
 ## Time
 
 `keystone job` runs on a simulated clock: it starts at `--start` (default 2027-01-11T09:00) and

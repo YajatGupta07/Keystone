@@ -36,9 +36,9 @@ class SlipImpact(BaseModel):
 class RiskItem(BaseModel):
     submittal_id: str
     at_risk: bool | None
-    basis: Literal["vendor_date", "hedged_vendor_date", "no_vendor_date"]
+    basis: Literal["vendor_date", "hedged_vendor_date", "no_vendor_date", "no_schedule"]
     arrival_day: int | None
-    late_start_day: int
+    late_start_day: int | None  # None: the submittal is not linked to a schedule
     margin_days: int | None
     evidence: list[EvidenceRef] = Field(default_factory=list)
 
@@ -164,9 +164,17 @@ def submittal_schedule_risk(
     A tentative or conditional date (``promised_firm is False``, ruling R48) never clears the
     risk: its basis is ``hedged_vendor_date`` (``no_vendor_date`` keeps meaning "no date at
     all"), and it is at risk if even that date is late, else unknown (None), never "ok".
+    An empty ``needed_for`` (an imported log with no schedule) is ``no_schedule``: unknown too.
     """
     items: list[RiskItem] = []
     for submittal in submittals:
+        if not submittal.needed_for:
+            quote = f"{submittal.id} is not linked to a schedule activity, so its risk is unknown"
+            items.append(RiskItem(
+                submittal_id=submittal.id, at_risk=None, basis="no_schedule", arrival_day=None,
+                late_start_day=None, margin_days=None,
+                evidence=[EvidenceRef(kind="computation", id=f"cpm-risk:{submittal.id}", quote=quote)]))
+            continue
         if submittal.needed_for not in cpm.ls:
             raise ValueError(
                 f"{submittal.id} needed_for unknown activity {submittal.needed_for}"

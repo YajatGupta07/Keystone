@@ -57,6 +57,12 @@ class ScenarioLoaded(BaseModel):
     fake: bool = False  # the model is the test-only scripted policy
 
 
+class ProjectLoaded(ScenarioLoaded):
+    columns: dict[str, str]  # our field -> the heading it was read from (a plain log only)
+    ignored: str  # the headings not used
+    records: dict[str, int]
+
+
 class ConnectorsStatus(BaseModel):
     configured: bool
     channels: dict[str, str]  # gmail / calendar / slack: ok, auth_error, unreadable (token file), unreachable or disabled
@@ -234,6 +240,21 @@ def build_keystone_server(host: Host) -> MCPServer:
         return ScenarioLoaded(**tool_call(
             lambda: host.load_scenario(scenario_id, seed, live_channels=live_channels, force=force)))
 
+    @mcp.tool()
+    async def load_project(
+        project: str, goal: str, start: str | None = None, days: int = 30,
+        columns: dict[str, str] | None = None, date_format: str | None = None, force: bool = False,
+    ) -> ProjectLoaded:
+        """Give Keystone YOUR project instead of a scenario, then call start_job. project is the
+        text of a file: a plain submittal log as CSV (one submittal per row; needs number, vendor,
+        email and due date columns), or the full JSON tables (party, submittal, activity, po, ...).
+        goal is the job in plain English. columns names a heading Keystone cannot match, e.g.
+        {"due": "Final Due Date"}; date_format reads dates that are not YYYY-MM-DD. The result
+        shows which heading was used for what: check it. start is the first project day (default
+        today). Nothing reaches a real person: every channel is simulated."""
+        return ProjectLoaded(**tool_call(lambda: host.load_project(
+            project, goal, start, days, columns, date_format, force)))
+
     @mcp.tool(annotations=READ_ONLY)
     async def connectors_status() -> ConnectorsStatus:
         """Which real channels are configured and healthy (a local check, no network call),
@@ -382,6 +403,14 @@ def build_keystone_server(host: Host) -> MCPServer:
         if report is None:
             return JobReport(job_id=jid, ready=False)
         return JobReport(job_id=jid, ready=True, **report)
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def get_receipt() -> dict[str, object]:
+        """Re-check the loaded run from its raw records, without trusting the agent: was every
+        message sent word for word what a person approved, once, with real sources? Also what the
+        job did (counts, days late per submittal) and a seal (hash) of its history. Keep the seal
+        outside Keystone: a later receipt shows whether that history was changed."""
+        return tool_call(host.receipt)
 
     @mcp.tool(annotations=READ_ONLY)
     async def explain(ref: str, job_id: str | None = None) -> Explanation:

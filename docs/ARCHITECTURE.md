@@ -287,6 +287,8 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 | `job_status(job_id)` | Status: active / waiting / blocked_on_human / done |
 | `list_approvals(job_id)` | Pending Tier-2 actions, with a digest of each |
 | `approve(approval_id, digest?)` / `reject(approval_id, note)` | The human decision |
+| `load_project(project, goal, …)` | The caller's own project (plain submittal log or JSON tables) instead of a scenario; simulated channels only |
+| `get_receipt()` | Re-checks the run from its raw records (`receipt.py`): sent text against the recorded action and the approved digest, approvals, duplicates, sources; counts and a seal |
 | `answer_question(ref, answer)` | A person answers an escalation (`E-<seq>`), once. The general agent acts on it; a playbook keeps it on record. It never approves a send or lifts a refusal |
 | `override_scope(job_id, note)` | Human un-refuses a refused job (forbidden actions stay blocked) |
 | `get_trail(job_id, …)` | The ledger, i.e. the audit log |
