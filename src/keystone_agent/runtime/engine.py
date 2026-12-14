@@ -182,6 +182,8 @@ from keystone_agent.runtime.late import (
     chase_text,
     late_card,
     late_threshold,
+    only_late,
+    parties_named,
     pick,
 )
 from keystone_agent.runtime.ledger import INTAKE_JOB, EventKind, Ledger, LedgerEvent
@@ -387,6 +389,10 @@ _REFUSALS: dict[str, tuple[str, list[str]]] = {
 }
 
 
+_TAKES_OVER = frozenset({"handle it by hand", "take over"})  # an answer that ends Keystone's part
+_NAME_BLANK = re.compile(r"\[\s*(?:your|my|sender(?:'s)?)\s+(?:full\s+)?name\s*\]", re.IGNORECASE)
+
+
 def _reopened_at(item: dict) -> datetime | None:
     """When an engine apply last reopened the item (R69), else None."""
     times = [
@@ -580,7 +586,8 @@ class Engine:
             job_id=job_id,
             now=self.clock.now(),
             seen_messages=set(state.seen_message_ids),
-            raised={(e.about, e.reason) for e in state.escalations},
+            raised={(e.about, e.reason) for e, ref in zip(state.escalations, state.escalation_refs, strict=True)
+                    if not (state.answers.get(ref) or {}).get("reopens")},  # it may have to ask again
         )
         self._append(ctx, EventKind.wake, {"reason": reason})
         try:
@@ -695,6 +702,8 @@ class Engine:
         state = fold(events)
         if state.scope_overridden:
             return
+        if state.cancelled:
+            raise ValueError(f"job {job_id} was cancelled; start a new one")
         if not state.refused:
             raise ValueError(f"job {job_id} was not refused by the scope check")
         self.ledger.append(
@@ -703,6 +712,42 @@ class Engine:
             {"scope_override": {"by": by, "note": note}},
             self.clock.now(),
         )
+
+    def answer(self, job_id: str, ref: str, text: str, by: str, claimed_by: str | None = None) -> bool:
+        """A human answers the question ``ref`` (``E-<seq>``, an escalation of this job), once.
+        Human-only, as ``override_scope``: no action type and no message can reach it. The
+        answer is one ledger note. The general agent reads it on its next card, also after it
+        gave up (``cannot_do``: the job reopens, unless the person takes it over). True when the
+        job will act on it: a built-in playbook only keeps it on record, as does a finished job."""
+        state = self.state(job_id)
+        text = " ".join(text.split())[:1000]
+        if ref not in state.escalation_refs:
+            raise ValueError(f"unknown question {ref!r}")
+        if ref in state.answers:
+            raise ValueError(f"question {ref} was already answered")
+        if not text:
+            raise ValueError("the answer is empty")
+        acts = self.acts_on(job_id, ref) and text.casefold().rstrip(".!") not in _TAKES_OVER
+        reopens = acts and state.refused
+        self.ledger.append(job_id, EventKind.engine_note, {"human_answer": {
+            "ref": ref, "answer": text, "by": by, "reopens": reopens,
+            **({"claimed_by": claimed_by} if claimed_by else {})}}, self.clock.now())
+        return acts
+
+    def acts_on(self, job_id: str, ref: str) -> bool:
+        """An answer to the question ``ref`` would reach the job: it is the general agent's, still
+        open, and not stopped by anything but its own ``cannot_do``."""
+        state = self.state(job_id)
+        if state.status == "done" or state.cancelled or not self._is_general_job(job_id):
+            return False
+        return not state.refused or state.escalations[state.escalation_refs.index(ref)].reason == "cannot_do"
+
+    def cancel(self, job_id: str, by: str) -> None:
+        """A human (or the client that asked for the job) stops it: nothing more is planned or
+        sent. What was already sent stays sent. A no-op on a finished or cancelled job."""
+        state = self.state(job_id)
+        if state.status != "done" and not state.cancelled:
+            self.ledger.append(job_id, EventKind.engine_note, {"job_cancelled": {"by": by}}, self.clock.now())
 
     def next_wake_at(self, job_id: str, *, ignore_current_wake: bool = False) -> datetime | None:
         """When the job should next wake. ``ignore_current_wake``: called mid-wake, so the wake in
@@ -1086,14 +1131,16 @@ class Engine:
     def _late_pin(self, ctx: _Wake, risk: list[RiskItem]) -> bool:
         """Pin the job's scope once in its plan. A goal that names submittal ids: exactly those (any
         lateness, they must be open ones; a name that is not an open submittal refuses the job,
-        never widens it). Otherwise the submittals more than the goal's stated number of days late
+        never widens it). A goal that names a vendor, reviewer or equipment tag: their open
+        submittals (only the late ones if it says late). Otherwise the submittals more than the goal's stated number of days late
         (default ``LATE_AFTER_DAYS``, the brief's "a week") whose risk is not cleared. Later wakes
         never widen it. False when the job was refused."""
         goal = self.state(ctx.job_id).goal
         today = ctx.now.date()
         after, stated = late_threshold(goal)
         store = self.world.store
-        open_ids = {h[0] for h in self._open_holders()}
+        holders = self._open_holders()
+        open_ids = {h[0] for h in holders}
         known = {s["id"] for s in self.world.records_query("submittal")}
         named = sorted(i for i in known if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", goal, re.IGNORECASE))
         shaped = {m.upper() for m in re.findall(r"(?<![\w-])S-\d[\w-]*\w", goal, re.IGNORECASE)}
@@ -1107,15 +1154,27 @@ class Engine:
                 reason="unsupported_job",
             ), score=deterministic("unsupported_job"))
             return False
+        def late(sid: str) -> bool:
+            due = date.fromisoformat(str((store.get("submittal", sid) or {})["due"]))
+            return (today - due).days > after
+
+        people, left_out = parties_named(goal, store.query("party"))
+        tags = {e["id"] for e in store.query("equipment")
+                if re.search(rf"(?<![\w-]){re.escape(e['id'])}(?![\w-])", goal, re.IGNORECASE)}
+        tag_of = {s["id"]: s["equipment_id"] for s in store.query("submittal")}
+        theirs = {h[0] for h in holders if (not people or people & {h[1], h[2]})
+                  and (not tags or tag_of[h[0]] in tags)}
         if named:
             ids, why = named, "named in the goal"
+        elif theirs and (people or tags) and not only_late(goal):
+            ids, why = sorted(theirs), f"open ones of {', '.join(sorted(people | tags))}, named in the goal"
         else:
-            def late(sid: str) -> bool:
-                due = date.fromisoformat(str((store.get("submittal", sid) or {})["due"]))
-                return (today - due).days > after
-
-            ids = [r.submittal_id for r in risk if r.at_risk is not False and late(r.submittal_id)]
+            barred = {h[0] for h in holders if left_out & {h[1], h[2]}}
+            ids = [r.submittal_id for r in risk if r.at_risk is not False and late(r.submittal_id)
+                   and r.submittal_id in theirs - barred]
             why = f"more than {after} days late, {'from the goal' if stated else 'default'}"
+            if people | tags | left_out:
+                why += f"; limited by {', '.join(sorted(people | tags | left_out))} in the goal"
         steps = [
             PlanStep(id="identify-late", description=f"Late submittals in scope ({why}): " + (", ".join(ids) or "none"), status="done"),
             PlanStep(id="chase-holders", description="Chase each holder of them, record promised dates, escalate silence", status="doing"),
@@ -1215,7 +1274,9 @@ class Engine:
         except UnknownParty:
             return
         sids = list(due.sids)
-        subject, body = chase_text(due.kind, name, due.n, sids, [self.world.records_get("submittal", s) for s in sids])
+        subs = [self.world.records_get("submittal", s) for s in sids]
+        late = all(date.fromisoformat(str(s["due"])) < ctx.now.date() for s in subs)
+        subject, body = chase_text(due.kind, name, due.n, sids, subs, late)
         joined = "+".join(sids)
         step = {"first_chase": f"chase-{joined}-1", "follow_up": f"follow-up-{joined}-{due.n}",
                 "reviewer_nudge": f"nudge-{due.holder}-{joined}", "reconfirm": f"reconfirm-{joined}"}[due.kind]
@@ -1303,8 +1364,14 @@ class Engine:
         elsewhere = self._chased_elsewhere(job)
         if scope:
             lines.append(ReportLine(
-                text=f"Scope: {len(scope)} submittal(s), those named in the goal or more than {after_days} days late when the job started.",
+                text=f"Scope: {len(scope)} submittal(s), those the goal names or more than {after_days} days late when the job started.",
                 evidence=[EvidenceRef(kind="record", id=sid) for sid in sorted(scope)], confidence=conf))
+        else:
+            why_none = (self._late_pinned(job) or {}).get("threshold", f"more than {after_days} days late")
+            lines.append(ReportLine(
+                text=f"No open submittal matched this job ({why_none}), so nobody was contacted.",
+                evidence=[EvidenceRef(kind="record", id=s["id"]) for s in self.world.records_query("submittal")[:1]],
+                confidence=conf))
         for sid in sorted(scope):
             sub = self.world.store.get("submittal", sid) or {}
             if sid in elsewhere and sid not in why and sub.get("status") != "submitted":
@@ -5043,6 +5110,15 @@ class Engine:
         return risk
 
     @staticmethod
+    def _sign(action: Action) -> Action:
+        """A model may sign an email "[Your Name]": fill the sign-off in before a person reads it."""
+        body = action.args.get("body")
+        if action.type != "send_email" or not isinstance(body, str):
+            return action
+        signed = _NAME_BLANK.sub("Keystone", body)
+        return action if signed == body else action.model_copy(update={"args": {**action.args, "body": signed}})
+
+    @staticmethod
     def _name_items(action: Action) -> Action:
         """A chase must say which submittals it is about: a vendor only reads the subject
         and body, never ``about``. Real models write ids only in ``about`` (first live run
@@ -5075,7 +5151,7 @@ class Engine:
             self._block(ctx, action, "engine_owned_field")
             return
         action = self._rekey_stale(ctx.job_id, action)
-        action = self._name_items(action)
+        action = self._name_items(self._sign(action))
         key = self._key(ctx.job_id, action)
         prior = self.state(ctx.job_id).intents.get(key)
         if action.type == "send_email" and key not in ctx.proposed and (

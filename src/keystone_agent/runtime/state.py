@@ -99,6 +99,9 @@ class JobState(BaseModel):
     intents: dict[str, IntentRecord] = Field(default_factory=dict)
     seen_message_ids: set[str] = Field(default_factory=set)
     escalations: list[Escalation] = Field(default_factory=list)
+    escalation_refs: list[str] = Field(default_factory=list)  # "E-<seq>" of each escalation, in step with it
+    answers: dict[str, dict] = Field(default_factory=dict)  # "E-<seq>" -> {answer, by, ...} from a person
+    cancelled: bool = False  # a person stopped the job: it never wakes again
     report: Report | None = None
     wakes: int = 0
     refused: bool = False  # an out_of_scope:<category> escalation was raised (R43)
@@ -182,12 +185,19 @@ def fold(events: list[LedgerEvent]) -> JobState:
         elif kind is EventKind.escalation:
             esc = Escalation.model_validate(p["escalation"])
             state.escalations.append(esc)
+            state.escalation_refs.append(f"E-{ev.seq}")
             if esc.reason == "llm_output_invalid":
                 last_invalid_esc = idx
             refusal = esc.reason.startswith(OUT_OF_SCOPE_PREFIX) or esc.reason in UNSUPPORTED_REASONS
             if refusal and not state.scope_overridden:
                 state.refused = True
         elif kind is EventKind.engine_note:
+            if "human_answer" in p:
+                state.answers[p["human_answer"]["ref"]] = p["human_answer"]
+                if p["human_answer"].get("reopens"):  # a general job that could not go on now can
+                    state.refused = False
+            if "job_cancelled" in p:
+                state.cancelled = state.refused = True
             if "outcome" in p and "key" in p and p["key"] in state.intents:
                 rec = state.intents[p["key"]]
                 if rec.status in ("recorded", "approved"):

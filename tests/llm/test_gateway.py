@@ -1009,6 +1009,7 @@ def test_latency_leaves_out_pacing_sleeps():
     p.transport = httpx.MockTransport(lambda r: httpx.Response(
         200, json={"choices": [{"message": {"content": '{"x": 1}'}}]}, headers={
             "x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "20s"}))
+    p._client = None  # the client is kept between calls: take the new transport
     before = p.waited_s
     _, record = g.complete_json("planner", [{"role": "user", "content": "hi"}], X)
     assert p.waited_s - before == 20.0 and ft.sleeps[-1] == 20.0
@@ -1082,3 +1083,48 @@ def test_another_400_is_still_unavailable():
     with pytest.raises(LLMUnavailable, match="HTTP 400"):
         g.complete_json("r", MSGS, Out)
     assert len(seen) == 1
+
+
+def _answer(text='{"n": 1}') -> httpx.Response:
+    return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": {}})
+
+
+def test_a_slow_address_is_given_up_quickly_then_tried_once_more():
+    """A dead IPv6 route must cost seconds, not the system's 21 s, on every call."""
+    connects = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        connects.append(request.extensions["timeout"]["connect"])
+        if len(connects) == 1:
+            raise httpx.ConnectTimeout("dead route", request=request)
+        return _answer()
+
+    p = OpenAICompatProvider("http://x/v1", "m", "k", transport=httpx.MockTransport(handler))
+    assert p.complete(MSGS, {}, 0.0).text == '{"n": 1}'
+    assert connects[0] <= 3 < connects[1]
+
+
+def test_calls_share_one_connection_pool_and_survive_a_closed_connection():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 2:
+            raise httpx.RemoteProtocolError("server disconnected", request=request)
+        return _answer()
+
+    p = OpenAICompatProvider("http://x/v1", "m", "k", transport=httpx.MockTransport(handler))
+    p.complete(MSGS, {}, 0.0)
+    client = p._client
+    assert p.complete(MSGS, {}, 0.0).text == '{"n": 1}'
+    assert p._client is client and len(seen) == 3
+
+
+def test_a_usable_fallback_shortens_the_rate_limit_wait(monkeypatch):
+    backup = ProviderConfig(kind="openai_compat", base_url="http://y/v1", model="b", api_key_env="BACKUP_KEY")
+    cfg = ProviderConfig(kind="openai_compat", base_url="http://x/v1", model="a", fallback=backup)
+    monkeypatch.delenv("BACKUP_KEY", raising=False)
+    monkeypatch.delenv("BACKUP_KEYS", raising=False)
+    assert make_provider(cfg).max_retry_wait_s == cfg.max_retry_wait_s
+    monkeypatch.setenv("BACKUP_KEY", "k")
+    assert make_provider(cfg).max_retry_wait_s == 10

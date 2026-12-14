@@ -381,11 +381,15 @@ class Host:
         return {
             "job_id": state.job_id,
             "goal": state.goal,
-            "status": state.status,
+            "status": "cancelled" if state.cancelled else state.status,
             "plan": [s.model_dump() for s in state.plan.steps] if state.plan else [],
             "waits": [w.model_dump(mode="json") for w in state.waits],
             "awaiting_approvals": self.sim.awaiting_approvals(),
-            "escalations": [e.model_dump(mode="json") for e in state.escalations],
+            "escalations": [
+                {**e.model_dump(mode="json"), "ref": ref, "answer": state.answers.get(ref),
+                 "acts": self.sim.engine.acts_on(state.job_id, ref)}
+                for e, ref in zip(state.escalations, state.escalation_refs, strict=True)
+            ],
             "report_ready": state.report is not None,
             "pm_messages": self._pm_messages(),
             "queue": [
@@ -518,6 +522,25 @@ class Host:
         status = "cancel_pending" if msg else "rejected"
         return {"approval_id": approval_id, "status": status, "key": intent.key,
                 **({"message": msg} if msg else {})}
+
+    def answer(self, ref: str, text: str, by: str | None = None) -> dict:
+        """A person answers the question ``ref`` (see ``job()["escalations"]``). ``acts``: the job
+        uses the answer at the next step; else it is only kept on record."""
+        self._job(None)
+        who, claimed = self._who(by)
+        return {"ref": ref, "acts": self.sim.answer(ref, text, by=who, claimed_by=claimed)}
+
+    @property
+    def cancelled(self) -> bool:
+        return self.sim.engine.state(self._job(None)).cancelled
+
+    def cancel(self, by: str | None = None) -> dict:
+        """Stop the job: what waits for approval is rejected, nothing more is planned or sent."""
+        job = self._job(None)
+        for aid in self.sim.awaiting_approvals():
+            self.reject(aid, "the job was cancelled", by=by)
+        self.sim.cancel(by=self._who(by)[0])
+        return {"job_id": job, "status": "cancelled"}
 
     def override_scope(self, job_id: str | None, note: str) -> dict:
         """A human lifts the scope refusal of a refused job (R43 review): the job wakes at

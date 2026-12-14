@@ -193,7 +193,7 @@ def _hints(goal: str, store: WorldStore) -> dict[str, str] | None:
 # Words a built-in rule or the procure rule may carry without approving extra work: filler and
 # the ordinary nouns of its own goals ("compare them and order the cheapest compliant bid").
 _BENIGN = frozenset(
-    ["get", "make", "sure", "vendor", "missing", "document", "documents", "status", "stand", "where", "show", "report", "list", "quote", "compare", "cheapest", "compliant", "bid", "best", "delivered", "delivery", "budget", "within", "capable", "request", "ship", "date", "answer", "project", "letter", "every", "one", "need", "needs"]
+    ["get", "make", "sure", "vendor", "missing", "document", "documents", "status", "stand", "where", "show", "report", "list", "quote", "compare", "cheapest", "compliant", "bid", "best", "delivered", "delivery", "budget", "within", "capable", "request", "ship", "date", "answer", "project", "letter", "every", "one", "need", "needs", "open"]
 )
 
 

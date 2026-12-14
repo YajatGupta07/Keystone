@@ -24,6 +24,7 @@ KEYSTONE_TOOLS = {
     "approve",
     "reject",
     "override_scope",
+    "answer_question",
     "get_trail",
     "get_report",
     "sim_list_scenarios",

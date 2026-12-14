@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from keystone_agent.host import Host
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss
 from keystone_agent.mcp._errors import tool_call
+from keystone_agent.mcp.tasks import JobTasks
 from keystone_agent.runtime.explain import Explanation, Refusal
 from keystone_agent.runtime.policy import PolicyRecord
 
@@ -136,6 +137,11 @@ class ApprovalResult(BaseModel):
     message: str | None = None  # e.g. why a cancel is pending
 
 
+class QuestionAnswer(BaseModel):
+    ref: str
+    acts: bool  # False: kept on record only (a built-in playbook, or a finished job)
+
+
 class ScopeOverride(BaseModel):
     job_id: str
     status: str
@@ -194,8 +200,11 @@ def build_keystone_server(host: Host) -> MCPServer:
             "start_job -> sim_advance(until_quiet=true) -> list_approvals -> approve or "
             "reject each -> sim_advance again, until job_status is done -> get_report. "
             "Every external action (an email to a vendor) is Tier 2: it is never sent "
-            "until a human approves it here."
+            "until a human approves it here. A client that declares the extension "
+            "io.modelcontextprotocol/tasks gets a task from start_job instead: poll tasks/get "
+            "and answer its input requests with tasks/update; no sim_advance is needed."
         ),
+        extensions=[JobTasks(host)],
     )
 
     def status() -> SimStatus:
@@ -336,6 +345,15 @@ def build_keystone_server(host: Host) -> MCPServer:
     async def reject_plan(job_id: str | None, note: str) -> ApprovalResult:
         """Reject the composed plan with a note: no step runs and the job ends."""
         return ApprovalResult(**tool_call(lambda: host.reject_plan(job_id, note)))
+
+    @mcp.tool()
+    async def answer_question(ref: str, answer: str, approver: str | None = None) -> QuestionAnswer:
+        """Human-only: answer one question Keystone asked a person (ref "E-<seq>", from the
+        escalations of job_status). It is written to the ledger once, with who answered. acts=true:
+        the general agent reads it at the next sim_advance, even after it said it cannot do the
+        job. acts=false: it is kept on record and the job does not act on it. An answer never
+        approves an email or lifts a refusal. Only call this with a human's own answer."""
+        return QuestionAnswer(**tool_call(lambda: host.answer(ref, answer, by=approver)))
 
     @mcp.tool()
     async def override_scope(job_id: str, note: str) -> ScopeOverride:

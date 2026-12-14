@@ -41,6 +41,7 @@ WAKE_REASONS = {
     "start": "starting the job", "inbound": "a reply arrived", "timer": "a timer went off",
     "approval": "an approval was decided", "restart": "restarting after a crash",
     "world_change": "the project record changed", "scope_override": "a person lifted the refusal",
+    "human_answer": "a person answered its question",
 }
 KIND_TITLES = {"plan_approved": "Plan approved", "memory_write": "Noted for next time"}
 YOU = "presenter"  # the live UI's human approver; shown as "you"
@@ -382,6 +383,13 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 elif p.get("general_gave_up"):
                     steps.append((day, _card("bad", seq, "The agent says it cannot do this job",
                                              f"<p class=big>{e(p['general_gave_up'].get('why', ''))}</p>")))
+                if p.get("human_answer"):
+                    a = p["human_answer"]
+                    steps.append((day, _card("plan", seq, f"{a.get('by', 'A person')} answered {a.get('ref', '')}",
+                                             f"<p class=big>{e(a.get('answer', ''))}</p>")))
+                if p.get("job_cancelled"):
+                    steps.append((day, _card("bad", seq, "The job was cancelled",
+                                             f"<p class=dim>by {e(p['job_cancelled'].get('by', ''))}</p>")))
                 if p.get("wake_error"):
                     steps.append((day, _card("bad", seq, "The agent stopped here",
                                              f"<p class=big>The agent could not carry on.</p>"

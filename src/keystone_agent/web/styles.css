@@ -115,7 +115,7 @@ ol.plan li.waiting::before { background: var(--paper); }
 .letter .to, .letter .reason { color: #555a63; font-size: .9375rem; }
 .letter .subject { font-weight: 600; }
 .letter .body { white-space: pre-wrap; border-top: 1px solid #d8d3c4; border-bottom: 1px solid #d8d3c4; padding: .8rem 0; max-height: 19rem; overflow: auto; overflow-wrap: anywhere; }
-.letter .acts { display: flex; gap: .6rem; flex-wrap: wrap; }
+.letter .acts, .question .acts { display: flex; gap: .6rem; flex-wrap: wrap; }
 .letter .quiet { border-color: #a9a597; }
 .letter input { background: #fff; color: var(--ink); border-color: #a9a597; }
 .letter form { display: flex; gap: .6rem; width: 100%; }

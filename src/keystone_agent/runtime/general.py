@@ -287,6 +287,10 @@ def build_general_card(
         *_section("INTENTS (everything this job proposed or sent)", intents),
         *_section("WAITS", [f"{_flat(w.what)} until={w.until.isoformat()}" for w in state.waits]),
         *_section("ESCALATIONS RAISED", [f"{_flat(e.about)} — {_flat(e.reason)}" for e in state.escalations]),
+        *(_section("ANSWERS FROM THE PROJECT TEAM", [  # absent without one, so older recordings still match
+            f"{ref} asked: {_flat(e.question, 400)} | {_flat(a['by'], 60)} answered: {_flat(a['answer'], 1000)}"
+            for e, ref in zip(state.escalations, state.escalation_refs, strict=True) if (a := state.answers.get(ref))
+        ], "(trust: trusted, from a person on the project; the hard rules still hold)") if state.answers else []),
         *_section("COMMS", comms),
         *_section("NEW FACTS", fact_lines, "(trust: untrusted, from outside parties; verified quotes only)"),
         *_section("WORLD (kind: count ids)", world_lines),

@@ -373,9 +373,27 @@ function letter(a) {
 }
 
 function drawQuestions(list) {
-  $("questions").replaceChildren(...(list.length ? [el("h2", {}, "It asked a person")] : []), ...list.map((q) =>
+  const box = $("questions");
+  const sig = JSON.stringify([list, state.busy]);
+  if (box.dataset.sig === sig) return; // keep a half-written answer on the page
+  box.dataset.sig = sig;
+  box.replaceChildren(...(list.length ? [el("h2", {}, "It asked a person")] : []), ...list.map((q) =>
     el("article", { className: "question" }, el("p", {}, q.question),
-      q.options?.length ? el("p", { className: "sources" }, `Options: ${q.options.map(words).join(", ")}`) : null)));
+      ...(q.answer ? [el("p", { className: "sources" }, `${q.answer.by} answered: ${q.answer.answer}`)] : answerForm(q)))));
+}
+
+function answerForm(q) {
+  const send = (answer) => act("answer", { ref: q.ref, answer });
+  const text = el("input", { required: true, maxLength: 1000, placeholder: "Or write your answer" });
+  text.setAttribute("aria-label", "Your answer");
+  return [
+    el("div", { className: "acts" }, ...(q.options ?? []).map((o) =>
+      el("button", { className: "quiet", disabled: state.busy, onclick: () => send(words(o)) }, words(o)))),
+    el("form", { className: "acts", onsubmit: (e) => { e.preventDefault(); send(text.value); } }, text,
+      el("button", { className: "quiet", disabled: state.busy }, "Answer")),
+    el("p", { className: "note" }, q.acts ? "Keystone reads your answer when you press Continue."
+      : "Your answer goes in the record. Keystone does not act on it."),
+  ];
 }
 
 function drawReport(rep) {

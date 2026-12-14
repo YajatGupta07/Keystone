@@ -184,6 +184,8 @@ def no_items(action: Action, world: WorldService | WorldStore) -> bool:
     ids = {str(s["id"]) for s in subs} | {
         str(r["id"]) for e in ("po", "item", "equipment", "package") for r in store.query(e)
     }
+    # a document counts when it came from this recipient (a question about its own quote)
+    ids |= {str(d["id"]) for d in store.query("doc") if d.get("party_id") == party_id}
     return not (action_items(action, ids) & ids)
 
 

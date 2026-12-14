@@ -211,3 +211,16 @@ def test_page_has_no_job_written_into_it(make):
     rows = page.get("records")
     assert not [r["id"] for k in ("party", "submittal", "po", "equipment") for r in rows[k] if r["id"] in text.split()]
     assert "http://" not in text.replace("http://www.w3.org/2000/svg", "") and "https://" not in text
+
+
+def test_a_question_is_answered_once_and_kept(make):
+    page = make(fake=True)
+    s = page.post("start", example="C-crane-wind")  # refused at once: it asks a person
+    (q,) = s["run"]["questions"]
+    assert q["ref"].startswith("E-") and q["answer"] is None and not q["acts"]
+    assert "Write or pick" in page.refused("answer", ref=q["ref"], answer=" ")["message"]
+    s = page.post("answer", ref=q["ref"], answer="ask the lift supervisor")
+    (q,) = s["run"]["questions"]
+    assert (q["answer"]["answer"], q["answer"]["by"]) == ("ask the lift supervisor", "tester")
+    assert s["run"]["status"] == "blocked_on_human"  # an answer never lifts a refusal
+    assert "already answered" in page.post("answer", ref=q["ref"], answer="again")["error"]["message"]

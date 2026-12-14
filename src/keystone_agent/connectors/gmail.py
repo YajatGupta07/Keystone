@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 import httpx
 
-from keystone_agent.connectors._http import call
+from keystone_agent.connectors._http import TIMEOUT, call
 from keystone_agent.connectors.base import InboundItem
 from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.logs import log
@@ -132,7 +132,7 @@ class GmailAdapter:
     ) -> None:
         self._token = token
         self._me = keystone_email.lower()
-        self._client = client or httpx.Client(timeout=20.0)
+        self._client = client or httpx.Client(timeout=TIMEOUT)
 
     def _call(self, method: str, path: str, **kw) -> dict:
         """One request; every failure becomes ConnectorAuthError or ToolUnavailable."""

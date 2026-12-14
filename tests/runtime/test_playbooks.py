@@ -62,6 +62,7 @@ def test_uppercase_match_is_rejected(tmp_path):
 
 @pytest.mark.parametrize("goal", [
     "Make sure every vendor acknowledges their purchase order",
+    "Get a ship date from the vendor on every open purchase order.",
     ("Get every purchase order acknowledged by its vendor with a ship date, and chase the vendors "
      "who have not answered."),
 ])

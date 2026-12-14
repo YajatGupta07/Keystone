@@ -41,6 +41,11 @@ T = TypeVar("T", bound=BaseModel)
 PARAMS = {"temperature": 0.0, "seed": 0}
 _RETRY_STATUS = (429, 503)
 _BACKOFF_START, _BACKOFF_CAP, _MIN_WAIT = 2.0, 60.0, 1.0
+# Per address tried: with a dead IPv6 route the system waits 21 s before it tries IPv4 (seen on Windows).
+CONNECT_S = 3.0
+_SLOW_CONNECT_S = 15.0
+# With a usable fallback, a rate-limited provider is waited for this long before the fallback answers.
+_WAIT_WITH_FALLBACK_S = 10.0
 _OUT_GUESS = 2000  # output tokens assumed per call when pacing (recorded planner calls use 1-2K)
 _DUR = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
 _DUR_S = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
@@ -124,6 +129,14 @@ class OpenAICompatProvider:
         self._rr = 0
         self.timeout = timeout
         self.transport = transport
+        self._client: httpx.Client | None = None
+
+    def _http(self) -> httpx.Client:
+        """One client for the provider's life: a kept connection saves the set-up on every call."""
+        if self._client is None:
+            self._client = httpx.Client(timeout=self.timeout, transport=self.transport,
+                                        limits=httpx.Limits(keepalive_expiry=120))
+        return self._client
 
     def _note_limits(self, idx: int, resp: httpx.Response, now: float) -> None:
         """Record the provider's per-key rate-limit headers (Groq's x-ratelimit-*); absent or
@@ -209,7 +222,15 @@ class OpenAICompatProvider:
             idx = k if k is not None else 0
             key = keys[idx]
             headers = {"Authorization": f"Bearer {key}"} if key else {}
-            resp = self._post(client, body, headers, min(self.timeout, deadline_s - (now - start)), start + deadline_s)
+            left = min(self.timeout, deadline_s - (now - start))
+            try:
+                resp = self._post(client, body, headers, left, start + deadline_s)
+            except (httpx.ConnectTimeout, httpx.RemoteProtocolError):
+                # every address was slow, or the kept connection had been closed: once more, patiently
+                left = min(self.timeout, start + deadline_s - self.clock())
+                if left <= 0:
+                    raise
+                resp = self._post(client, body, headers, left, start + deadline_s, connect_s=_SLOW_CONNECT_S)
             self._note_limits(idx, resp, self.clock())
             if resp.status_code in (401, 403) and self.keys:
                 self._dead.add(idx)
@@ -279,13 +300,14 @@ class OpenAICompatProvider:
             attempt += 1
 
     def _post(
-        self, client: httpx.Client, body: dict, headers: dict, timeout: float, deadline_at: float
+        self, client: httpx.Client, body: dict, headers: dict, timeout: float, deadline_at: float,
+        connect_s: float = CONNECT_S,
     ) -> httpx.Response:
         """POST, reading the body in chunks so ``deadline_at`` (on ``self.clock``) is a hard cap:
         httpx's timeout is per read, so a body trickling in byte by byte would never trip it."""
         with client.stream(
             "POST", f"{self.base_url}/chat/completions", json=body, headers=headers,
-            timeout=httpx.Timeout(max(timeout, 0.001)),
+            timeout=httpx.Timeout(max(timeout, 0.001), connect=max(min(timeout, connect_s), 0.001)),
         ) as r:
             # watchdog: a read that stalls mid-body would outlast the deadline, so close the response at it
             fired = threading.Event()  # the timer can fire a tick before self.clock() reaches the deadline
@@ -332,8 +354,7 @@ class OpenAICompatProvider:
         if self.reasoning_effort:  # only when set, so unset requests stay byte-identical
             body["reasoning_effort"] = self.reasoning_effort
         try:
-            with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
-                resp = self._post_with_backoff(client, body, deadline_s)
+            resp = self._post_with_backoff(self._http(), body, deadline_s)
             if not resp.is_success:
                 failed = _failed_generation(resp)
                 if failed is not None:  # the repair loop validates it and asks again
@@ -450,6 +471,11 @@ def read_keys(var: str) -> list[str]:
     return list(dict.fromkeys(k.strip() for k in raw if k.strip()))
 
 
+def _has_fallback(cfg: ProviderConfig) -> bool:
+    fb = cfg.fallback
+    return fb is not None and (not fb.api_key_env or bool(read_keys(fb.api_key_env)))
+
+
 def make_provider(
     cfg: ProviderConfig, responder: Callable[[list[dict]], str] | None = None
 ) -> LLMProvider:
@@ -463,7 +489,7 @@ def make_provider(
         read_keys(cfg.api_key_env) if cfg.api_key_env else None,
         reasoning_effort=cfg.reasoning_effort,
         send_seed=cfg.send_seed,
-        max_retry_wait_s=cfg.max_retry_wait_s,
+        max_retry_wait_s=min(cfg.max_retry_wait_s, _WAIT_WITH_FALLBACK_S) if _has_fallback(cfg) else cfg.max_retry_wait_s,
         max_retry_attempts=cfg.max_retry_attempts,
         deadline_s=cfg.call_deadline_s,
     )

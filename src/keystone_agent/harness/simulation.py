@@ -615,6 +615,20 @@ class Simulation:
         self._clock.schedule(self._clock.now(), {"kind": "scope_override"})
         self._save_state()
 
+    def answer(self, ref: str, text: str, by: str = "human", claimed_by: str | None = None) -> bool:
+        """A human answers one of the job's questions; a job that acts on it wakes at the next step."""
+        self._require_job()
+        acts = self._engine.answer(self._job_id, ref, text, by=by, claimed_by=claimed_by)
+        if acts:
+            self._clock.schedule(self._clock.now(), {"kind": "human_answer"})
+        self._save_state()
+        return acts
+
+    def cancel(self, by: str = "human") -> None:
+        self._require_job()
+        self._engine.cancel(self._job_id, by=by)
+        self._save_state()
+
     def inject(self, event: dict | BaseModel) -> dict:
         """Drop ONE judge event into the running world (ruling R46, ``harness/inject.py``).
 
@@ -980,6 +994,8 @@ class Simulation:
             return "inbound"
         if kind == "scope_override":  # a human lifted the scope refusal since the last step
             return "scope_override"
+        if kind == "human_answer":  # a person answered one of the job's questions
+            return "human_answer"
         if kind == "duplicate_delivery":
             mid = p["data"]["message_id"]
             message = self._store.get("message", mid)

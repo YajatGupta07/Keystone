@@ -8,6 +8,7 @@ reaches an email: its ``reason`` is kept in the ledger only.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
@@ -26,6 +27,8 @@ __all__ = [
     "chase_text",
     "late_card",
     "late_threshold",
+    "only_late",
+    "parties_named",
     "pick",
 ]
 
@@ -99,6 +102,50 @@ def late_threshold(goal: str) -> tuple[int, bool]:
     return LATE_AFTER_DAYS, False
 
 
+# "the late submittals", "every overdue electrical submittal": lateness limits the scope
+_ONLY_LATE = re.compile(r"\b(?:late|overdue|past[- ]due)\s+(?:[\w-]+\s+){0,2}submittals?\b"
+                        r"|\bsubmittals?\s+(?:that|which)\s+(?:is|are)\s+(?:late|overdue|past[- ]due)\b"
+                        r"|\bwhose\s+submittals?\s+(?:is|are)\s+(?:late|overdue|past[- ]due)\b", re.IGNORECASE)
+
+
+def only_late(goal: str) -> bool:
+    """The goal asks for late submittals, not for all of them ("ask Volta about its submittal")."""
+    return bool(_ONLY_LATE.search(goal)) or late_threshold(goal)[1]
+
+
+# first words of a company name that a goal uses as plain words: the second word must follow
+_PLAIN = frozenset(
+    ["advanced", "air", "all", "american", "applied", "building", "central", "clean", "climate", "control", "cooling", "critical", "data", "delta", "digital", "electric", "electrical", "energy", "engineered", "factory", "first", "general", "global", "high", "industrial", "integrated", "key", "late", "main", "major", "mechanical", "metal", "modern", "national", "new", "north", "open", "power", "precision", "premier", "prime", "project", "quality", "rapid", "south", "standard", "steel", "submittal", "superior", "system", "systems", "thermal", "total", "united", "universal", "west", "east"])
+_EXCEPT = re.compile(r"\b(?:except|excluding|other than|apart from|but not|leave out|skip|ignore|without|"
+                     r"(?:do not|don't|never)\s+(?:include|chase|contact|email|ask))\b[^.;]*$", re.IGNORECASE)
+
+
+def _plain_text(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).casefold()
+
+
+def parties_named(goal: str, parties: list[dict]) -> tuple[set[str], set[str]]:
+    """(named, excluded) party ids of a goal: by id, contact name, or company name (its first
+    word is enough unless that is an everyday word). "except Volta" puts Volta in ``excluded``."""
+    text = _plain_text(goal)
+    firsts = [re.findall(r"\w+", _plain_text(p.get("org") or ""))[:1] for p in parties]
+    named: set[str] = set()
+    excluded: set[str] = set()
+    for p, first in zip(parties, firsts, strict=True):
+        if p.get("role") in ("agent", "owner", "internal"):  # the requester's side holds no submittal
+            continue
+        words = re.findall(r"\w+", _plain_text(p.get("org") or ""))
+        forms = [_plain_text(p["id"]), _plain_text(p.get("name") or "")]
+        if words and len(words[0]) > 2 and words[0] not in _PLAIN and firsts.count(first) == 1:
+            forms.append(words[0])
+        forms.append(" ".join(words[:2]) if len(words) > 1 else "")
+        for form in filter(None, forms):
+            if m := re.search(rf"(?<![\w-]){re.escape(form)}(?![\w-])", text):
+                (excluded if _EXCEPT.search(text[: m.start()]) else named).add(p["id"])
+                break
+    return named, excluded
+
+
 def pick(gateway: Gateway, card: str) -> tuple[LateChoice, CallRecord]:
     return gateway.complete_json(
         "planner",
@@ -108,16 +155,16 @@ def pick(gateway: Gateway, card: str) -> tuple[LateChoice, CallRecord]:
 
 
 def chase_text(
-    kind: str, name: str, n: int, sids: list[str], subs: list[dict]
+    kind: str, name: str, n: int, sids: list[str], subs: list[dict], late: bool = True
 ) -> tuple[str, str]:
     """(subject, body) of a templated chase, filled only from records and the request number.
-    ``follow_up`` is the R71 text."""
+    ``follow_up`` is the R71 text. ``late`` False: not all are past due, so none is called late."""
     listed = ", ".join(sids)
     noun = "submittal" if len(sids) == 1 else "submittals"
     lines = "".join(f"- {sid} (spec section {sub['spec_section']})\n" for sid, sub in zip(sids, subs, strict=True))
     tail = f"Regards,\nKeystone (synthetic)\n\nReference: {listed}"
     if kind == "reviewer_nudge":
-        ask = (f"Our log shows {noun} {listed} with you for review and now holding up the schedule. "
+        ask = (f"Our log shows {noun} {listed} with you for review{' and now holding up the schedule' if late else ''}. "
                "Please return the review or a date for it.\n\n")
         return f"Review pending: {noun} {listed}", f"Hello {name},\n\n{ask}{tail}"
     if kind == "reconfirm":
@@ -128,5 +175,6 @@ def chase_text(
         ask = f"date for {noun} {listed} (spec section {subs[0]['spec_section']}).\n\n"
     else:
         ask = f"date for each of these submittals:\n{lines}\n"
-    subject = f"Late {noun} {listed}" if kind == "first_chase" else f"Follow-up: {noun} {listed}"
+    opening = f"Late {noun} {listed}" if late else f"Date needed: {noun} {listed}"
+    subject = opening if kind == "first_chase" else f"Follow-up: {noun} {listed}"
     return subject, f"Hello {name},\n\nThis is our request number {n}. Please send a resubmittal {ask}{tail}"

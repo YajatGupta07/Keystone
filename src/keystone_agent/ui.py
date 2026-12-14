@@ -339,6 +339,13 @@ class UiApp:
 
         self.act("Sending it, once" if approve else "Recording your no", go)
 
+    def answer(self, body: dict) -> None:
+        self._need_run()
+        ref, text = str(body.get("ref", "")), str(body.get("answer") or "").strip()
+        if not text:
+            raise UiError("Write or pick an answer.")
+        self.act("Recording your answer", lambda: self.host.answer(ref, text))
+
     def _review_time(self, approval_id: str) -> None:
         if self.host.mode != "replay":
             return
@@ -505,6 +512,7 @@ def build_app(ui: UiApp) -> Starlette:
             post("/api/resume", action(ui.resume)),
             post("/api/advance", action(ui.advance)),
             post("/api/decide", action(ui.decide)),
+            post("/api/answer", action(ui.answer)),
             post("/api/crash", action(ui.crash)),
             post("/api/inject", action(ui.inject)),
             Route("/sample.csv", lambda _r: FileResponse(

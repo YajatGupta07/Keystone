@@ -140,6 +140,8 @@ or delivers a vendor reply you type.
   network. A recording stops if the run leaves it; killing A3 mid-run does that, the other three survive.
 - On Groq's free tier a job no playbook fits can take minutes to plan, because of the token limit.
 - In your own job vendors do not reply by themselves; type their reply under **Give it trouble**.
+- When Keystone asks a person something, pick or write an answer. It is kept in the ledger. The
+  general agent also acts on it, even after it said it cannot do the job.
 
 ## Try more
 
@@ -244,6 +246,12 @@ uv run keystone serve-world
 A typical session: `sim_load_scenario("A3")`, `start_job(...)`, `sim_advance(until_quiet=true)`,
 `list_approvals`, `approve(...)`, `sim_advance(until_quiet=true)`, `get_report`. Tools and the
 judge event injector are listed [below](#use-it-from-another-agent-mcp).
+
+**Another agent as the client (MCP Tasks).** A client that declares the extension
+`io.modelcontextprotocol/tasks` gets a task from `start_job` and needs no `sim_advance`. It polls
+`tasks/get`; each poll moves the job on by one event. What needs a person comes back as
+`input_required`, with the exact email to approve in a form, and `tasks/update` sends the decision.
+The task id still works after the server is killed and started again (`mcp/tasks.py`).
 
 **No key?** The server itself starts without one, but `start_job` calls a model. A session needs
 no key only in two cases: a recorded scenario (`A3-late-submittals`, `G-po-ack`,
@@ -803,7 +811,13 @@ All data is synthetic and labelled as synthetic. Project Alpha's seed has 7 part
   negation words (a negated goal is compiled, R72e), and a goal that mixes
   submittals with purchase orders is a submittal job. A goal goes to the FAT watch only if it
   names the factory test AND asks to watch, track, monitor or follow it (R78); other FAT goals
-  compile.
+  compile. A submittal goal that names a vendor, a contact or an equipment tag works on their open
+  submittals only, and "except Volta" leaves Volta out. A vendor whose name starts with an everyday
+  word ("Critical Power") needs its first two words.
+- **An answer to a question is not a new instruction for a playbook.** The late-submittal and
+  tracked-item jobs keep it on record and do not act on it; only the general agent does.
+- **MCP Tasks.** `start_job` answers after the job's first wake, so with a live model the handle takes
+  a few seconds. There are no push notifications (`subscriptions/listen`); the client polls. One job at a time.
 - **The demo recording's latency includes rate-limit waits.** The A3 cassette was recorded on
   the free tier before R78. Re-record it (`--mode record --profile groq`) for real latency.
 - **Rule-raised escalations are certain by design.** Escalations raised by deterministic

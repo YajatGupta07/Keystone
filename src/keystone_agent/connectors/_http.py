@@ -8,6 +8,9 @@ import httpx
 from keystone_agent.connectors.base import ConnectorAuthError
 from keystone_agent.harness.faults import ToolUnavailable
 
+# connect is per address: a dead IPv6 route must not cost the whole 20 s before IPv4 is tried
+TIMEOUT = httpx.Timeout(20.0, connect=4.0)
+
 
 def call(
     client: httpx.Client, token: Callable[[], str], channel: str, method: str, url: str,

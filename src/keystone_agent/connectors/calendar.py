@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import httpx
 
-from keystone_agent.connectors._http import call
+from keystone_agent.connectors._http import TIMEOUT, call
 from keystone_agent.connectors.base import InboundItem
 from keystone_agent.harness.faults import ToolUnavailable
 
@@ -42,7 +42,7 @@ class CalendarAdapter:
     ) -> None:
         self._token = token
         self._events = f"{API}/{quote(calendar_id, safe='')}/events"
-        self._client = client or httpx.Client(timeout=20.0)
+        self._client = client or httpx.Client(timeout=TIMEOUT)
 
     def _call(self, method: str, url: str, expect: tuple[int, ...] = (), **kw) -> tuple[int, dict]:
         return call(self._client, self._token, "calendar", method, url, expect, **kw)

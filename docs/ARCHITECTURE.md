@@ -287,6 +287,7 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 | `job_status(job_id)` | Status: active / waiting / blocked_on_human / done |
 | `list_approvals(job_id)` | Pending Tier-2 actions, with a digest of each |
 | `approve(approval_id, digest?)` / `reject(approval_id, note)` | The human decision |
+| `answer_question(ref, answer)` | A person answers an escalation (`E-<seq>`), once. The general agent acts on it; a playbook keeps it on record. It never approves a send or lifts a refusal |
 | `override_scope(job_id, note)` | Human un-refuses a refused job (forbidden actions stay blocked) |
 | `get_trail(job_id, …)` | The ledger, i.e. the audit log |
 | `get_report(job_id)` | The claim-checked report |
@@ -298,6 +299,8 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 | `list_playbooks()` | Every playbook (builtin and learned) with id, title, route, status and steps (read-only, R72d) |
 | `approve_plan(job_id?)` / `reject_plan(job_id, note)` | The human decision on a composed plan (wrappers over `approve` / `reject`; `list_approvals` shows the plan text) |
 | `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` | Simulation control for demos and judges |
+
+**MCP Tasks** (`mcp/tasks.py`, SEP-2663, protocol 2026-07-28). For a client that declares `io.modelcontextprotocol/tasks`, `start_job` returns a task. `tasks/get` runs one event and returns `working`, `input_required`, `completed`, `failed` or `cancelled`. Each approval is one `elicitation/create` form keyed `<approval id>:<digest>`, so an answer holds only for the exact action that was shown. `tasks/cancel` rejects what waits and stops the job. The task id is derived from the run id and job id in the ledger, so it survives a restart. A finished task has `isError: true` when the job stopped without an answer.
 
 ### 9.2 `alpha-world` MCP server
 The simulated project's systems of record (mail, submittals, schedule, contacts); read-only unless `--world-writes`.
@@ -322,7 +325,7 @@ Runs on Windows/macOS/Linux with `uv` (Python 3.12 pinned). Each run gets `runs/
 ## 11. Fitting into Kaya / Amber later
 | Ready now | Likely later |
 |---|---|
-| MCP server, stateless protocol, typed JSON tools, approvals, audit trail | MCP Tasks extension (job handle Amber polls), approvals pushed to Amber, `traceparent` propagation, auth on the HTTP server, real data connectors instead of Project Alpha |
+| MCP server, stateless protocol, typed JSON tools, approvals, audit trail, bearer token on the HTTP server, MCP Tasks (a job handle Amber polls, with approvals as forms) | Push notifications for tasks, OAuth on the HTTP server, several jobs at once, `traceparent` propagation, real data connectors instead of Project Alpha |
 
 Because all state lives in Keystone's Host and every tool is typed, these sit on top without changing the core.
 
