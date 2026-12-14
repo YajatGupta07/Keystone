@@ -76,13 +76,14 @@ wizard (keys optional, default profile, connectors optional). Check with `uv run
 ## Approving Tier-2 actions
 
 Anything external or irreversible (sending mail, issuing a PO) waits in the ledger until a person
-approves it. For a daemon run:
+approves it. For a job or daemon run:
 
     keystone approvals [--workdir DIR]            # what waits (read only)
     keystone approve <approval_id> [--workdir DIR] [--deny --note "why"]
 
-`approve` waits up to 30 s (`--wait`) for a running tick to let go of the lock, applies the decision,
-and the run continues at the daemon's next tick. The ledger records `KEYSTONE_APPROVER` as the
+`approve` waits up to 30 s (`--wait`) for a running tick to let go of the lock and applies the decision.
+A daemon run continues at the daemon's next tick. A `keystone job` run has no daemon, so `approve` itself
+takes it to its next stop, with the job's own model. The ledger records `KEYSTONE_APPROVER` as the
 approver (else the OS user); a different OS user is kept as `claimed_by`. An action whose world
 changed since it was asked comes back `stale`: nothing is sent and Keystone asks again.
 Through the MCP server (`keystone serve`) the same decisions are the `approvals`, `approve` and
@@ -126,7 +127,7 @@ again. Publish the app (or use an internal Workspace app) to avoid the weekly re
 
 ## Not yet
 
-- `approve`/`approvals` work on daemon runs only, not on `keystone job` runs or `serve` runs.
+- `approve` works on `job` and daemon runs, not on `serve` runs (use the MCP tools there).
 - The lock covers `job`, `run`, `resume`, `serve`, `serve-world`, `daemon` and `approve`.
 - No service wrapper (systemd / Windows service); run the daemon under your own supervisor.
 - `import` covers the seed tables only (no policies or documents); no incremental re-import.

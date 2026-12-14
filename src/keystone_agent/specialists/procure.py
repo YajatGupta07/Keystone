@@ -300,13 +300,21 @@ def looks_like_quote(text: str) -> bool:
     return _is_line(text) or bool(_TOTAL.search(text))
 
 
+# a table cell with a money-shaped number and no currency ("| Freight | 4,500 |"), unless a technical
+# unit follows it ("3,000 A"). An unknown unit still counts as money: a human looks, nothing is dropped.
+_TABLE_MONEY = re.compile(
+    r"(?<![\d.,])(?>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2})"
+    r"(?!\d|\s*-?(?:A|AF|AT|AIC|[Aa]mps?|kA|kAIC|V|kV|W|kW|MW|VA|kVA|MVA|Hz|lbs?|kg|tons?|tonnes?|mm|cm|psi|rpm|RPM"
+    r"|cfm|CFM|gpm|GPM|BTU|Btu)(?!\w|-|/(?!h)))")  # "A/R", "W/ install" are no units
+
+
 def stray_amounts(text: str) -> list[str]:
     """Lines that state money (any currency symbol or code) but are neither a parsed line item nor
     the exact ``Total:`` line ("Freight: $48,000.00"): money the parser would otherwise drop
     silently (R75 review)."""
     return [
         ln.strip() for ln in text.splitlines()
-        if (find_money(ln) or STRAY_MONEY.search(ln) or (ln.lstrip().startswith("|") and re.search(r"\d,\d{3}|\d\.\d{2}(?!\d)", ln)))
+        if (find_money(ln) or STRAY_MONEY.search(ln) or (ln.lstrip().startswith("|") and _TABLE_MONEY.search(ln)))
         and not (_is_line(ln) or _TOTAL.fullmatch(ln))
     ]
 

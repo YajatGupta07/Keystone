@@ -113,3 +113,20 @@ def test_plain_week_is_a_duration(t):
 @pytest.mark.parametrize("row", ["| Breakers | 10 | 8 weeks |", "| 26 24 13 | Switchboard |", "| Item | 2027-03-01 |"])
 def test_table_row_without_money_is_not_stray(row):
     assert stray_amounts(row) == []
+
+
+@pytest.mark.parametrize("row", [
+    "| Bus rating | 3,000 A |", "| Bus rating | 3,000A |", "| Weight | 4,500 lb |", "| Interrupting | 65,000 AIC |",
+    "| Cooling | 1,234,000 BTU/h |", "| Output | 12.50 kW |",
+])
+def test_table_row_with_a_technical_number_is_not_stray(row):
+    assert stray_amounts(row) == []
+
+
+@pytest.mark.parametrize("row", [
+    "| Freight | 4,500 |", "| Freight | 4,500", "| Freight | 1,200.00 each |", "| Freight 3,000 A gear | 4,500 |",
+    "| Credit | (1,200.00) |", "| Freight | 1,200.00 in total |", "| Net | 4,500 A/R |",
+    "| Labor | 1,000 W/ install |",
+])
+def test_table_row_with_unmarked_money_stays_stray(row):
+    assert stray_amounts(row) == [row]

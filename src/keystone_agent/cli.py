@@ -473,7 +473,7 @@ def _job_lines(sim: Simulation) -> list[str]:
     return lines
 
 
-_JOB_FILE = "job.json"  # a `job` run's goal, seeds, start and days (same shape as daemon.json)
+_JOB_FILE = "job.json"  # a `job` run's goal, seeds, start and days (as daemon.json), plus its model config
 
 
 def _job_next(sim: Simulation, run_dir: Path) -> list[str]:
@@ -490,6 +490,17 @@ def _job_next(sim: Simulation, run_dir: Path) -> list[str]:
         lines.append("note: vendor replies are not simulated in `job` mode, so waiting items end as "
                      "vendor_silent; `keystone run <scenario>` or `keystone demo` play scripted vendor replies")
     return lines
+
+
+def _no_model(cfg: Config, e: LLMUnavailable) -> None:
+    """Say why a job's model call failed, and what to set."""
+    urls = _unreachable_local(cfg, e)
+    if urls:  # one clear line instead of the raw ConnectError
+        typer.echo(f"no model available: no local Ollama at {urls[0]} and no API key set. "
+                   f"{NEEDS_KEY_JOB}", err=True)
+    else:
+        typer.echo(NEEDS_KEY_JOB, err=True)
+        typer.echo(str(e), err=True)
 
 
 def _job_scenario(goal: str, seed: list[Path] | None, start: str, days: int, auto_approve: bool) -> Scenario:
@@ -543,7 +554,9 @@ def job(
         _archive_previous_run(run_dir, force)
         planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
         sim = Simulation(scenario, run_dir, planner, extractor, repo_root=REPO_ROOT)
-        meta = {"goal": goal, "seeds": [str(p.resolve()) for p in seed or []], "start": start, "days": days}
+        meta = {"goal": goal, "seeds": [str(p.resolve()) for p in seed or []], "start": start, "days": days,
+                "profile": cfg.profile, "config": str(config.resolve()) if config else None}
+        (run_dir / _DAEMON_FILE).unlink(missing_ok=True)  # an archived daemon's settings are not this job's
         (run_dir / _JOB_FILE).write_text(json.dumps(meta), encoding="utf-8")  # lets approve reopen it
         try:
             sim.start_job()
@@ -553,13 +566,7 @@ def job(
             for line in _job_next(sim, run_dir):
                 typer.echo(line)
         except LLMUnavailable as e:
-            urls = _unreachable_local(cfg, e)
-            if urls:  # one clear line instead of the raw ConnectError
-                typer.echo(f"no model available: no local Ollama at {urls[0]} and no API key set. "
-                           f"{NEEDS_KEY_JOB}", err=True)
-            else:
-                typer.echo(NEEDS_KEY_JOB, err=True)
-                typer.echo(str(e), err=True)
+            _no_model(cfg, e)
             raise typer.Exit(2) from None
         finally:
             sim.close()
@@ -585,9 +592,13 @@ def _daemon_scenario(run_dir: Path) -> Scenario:
 def _resume_daemon_run(run_dir: Path, planner, extractor, recover: bool = True,
                        readonly: bool = False) -> Simulation:
     ccfg = load_connector_config()
+    kw = {}
+    # a scenario run (`keystone run`) has neither file: its scenario is named in run.json (read-only use)
+    if not readonly or any((run_dir / f).exists() for f in (_DAEMON_FILE, _JOB_FILE)):
+        kw["scenario"] = _daemon_scenario(run_dir)
     return Simulation.resume(
-        run_dir, planner, extractor, scenario=_daemon_scenario(run_dir), repo_root=REPO_ROOT,
-        connectors=(ccfg, build_adapters(ccfg)) if ccfg else None, recover=recover, readonly=readonly)
+        run_dir, planner, extractor, repo_root=REPO_ROOT,
+        connectors=(ccfg, build_adapters(ccfg)) if ccfg else None, recover=recover, readonly=readonly, **kw)
 
 
 @app.command()
@@ -723,7 +734,7 @@ def refusals(workdir: WorkdirOpt = None) -> None:
 def approvals(
     workdir: WorkdirOpt = None,
 ) -> None:
-    """List the Tier-2 actions of a daemon run that still wait for a person. Reads only."""
+    """List the Tier-2 actions of a job or daemon run that still wait for a person. Reads only."""
     run_dir = workdir if workdir is not None else _default_run()
     try:
         recs = records_for(run_dir)
@@ -748,9 +759,10 @@ def approve(
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
 ) -> None:
-    """Approve (or --deny) one waiting Tier-2 action of a daemon run. The ledger records who:
+    """Approve (or --deny) one waiting Tier-2 action of a job or daemon run. The ledger records who:
     $KEYSTONE_APPROVER, else the OS user; a different OS user is kept as claimed_by. The action
-    is carried out right away; the run continues at the daemon's next tick."""
+    is carried out right away. A job run then goes on to its next stop, with the job's own model
+    unless --profile or --config is given; a daemon run continues at the daemon's next tick."""
     from keystone_agent.host import clean_approver
 
     run_dir = workdir if workdir is not None else _default_run()
@@ -758,6 +770,10 @@ def approve(
     user = clean_approver(getpass.getuser())
     who = server or user or "unidentified"
     claimed = user if server and user != server else None
+    is_job = (run_dir / _JOB_FILE).is_file() and not (run_dir / _DAEMON_FILE).is_file()  # no daemon to continue it
+    if is_job and not (profile or config):
+        meta = json.loads((run_dir / _JOB_FILE).read_text(encoding="utf-8"))
+        profile, config = meta.get("profile"), Path(meta["config"]) if meta.get("config") else None
     cfg = _load(config, profile, mode)
     planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
     try:
@@ -773,6 +789,15 @@ def approve(
                 else:
                     outcome = sim.approve(approval_id, by=who, claimed_by=claimed)
                     typer.echo(f"approved {approval_id} as {who}: {outcome.status if outcome else 'restarted'}")
+                if is_job:
+                    try:
+                        sim.step_until(until_quiet=True)
+                    except LLMUnavailable as e:
+                        typer.echo("your decision is saved, but the job could not go on", err=True)
+                        _no_model(cfg, e)
+                        raise typer.Exit(2) from None
+                    for line in _job_lines(sim) + _job_next(sim, run_dir):
+                        typer.echo(line)
             finally:
                 sim.close()
     except LockHeld as e:
