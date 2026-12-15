@@ -10,6 +10,7 @@ queued there and its request returns at once; the page polls ``/api/state``, whi
 database files read-only while the worker is busy, so cards appear while the model is thinking.
 
 Security: 127.0.0.1 only, local Host header, JSON POSTs from the same origin, capped bodies.
+Shared online (``keystone ui --share``): only the named web addresses, and a password on every request.
 Story cards are escaped by ``story``; everything else is sent as JSON and set as text.
 
 Replay: a recording holds the decisions at ``asked + delay_hours``, so in recorded mode a decision
@@ -18,6 +19,8 @@ first moves the simulated clock there. Anything off the recording needs the live
 
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 import re
 import sqlite3
@@ -507,7 +510,7 @@ def _counts(paths: list[Path]) -> dict[str, int]:
     return out
 
 
-def build_app(ui: UiApp) -> Starlette:
+def build_app(ui: UiApp, hosts: list[str] | None = None, password: str = "") -> Starlette:
     """The ASGI app: the static page plus the JSON API."""
 
     def reply(fn):
@@ -555,7 +558,8 @@ def build_app(ui: UiApp) -> Starlette:
                 ui.repo_root / "examples" / "project.csv", filename="keystone-sample.csv")),
             Mount("/", StaticFiles(directory=WEB, html=True)),
         ],
-        middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"]),
+        middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", *(hosts or [])]),
+                    *([Middleware(_Password, password=password)] if password else []),
                     Middleware(_Headers)],
     )
 
@@ -579,6 +583,29 @@ async def _body(request: Request) -> dict:
     if not isinstance(data, dict):
         raise UiError("Send a JSON object.")
     return data
+
+
+class _Password:
+    """Shared online: every request needs the password (the browser asks; any user name)."""
+
+    def __init__(self, app, password: str) -> None:
+        self.app, self.password = app, password.encode()
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and not self._ok(dict(scope["headers"]).get(b"authorization", b"")):
+            await send({"type": "http.response.start", "status": 401, "headers": [
+                (b"www-authenticate", b'Basic realm="Keystone"'), (b"content-type", b"text/plain")]})
+            await send({"type": "http.response.body", "body": b"Keystone needs the password."})
+            return
+        await self.app(scope, receive, send)
+
+    def _ok(self, header: bytes) -> bool:
+        scheme, _, token = header.partition(b" ")
+        try:
+            given = base64.b64decode(token, validate=True).partition(b":")[2]
+        except ValueError:
+            return False
+        return scheme.lower() == b"basic" and hmac.compare_digest(given, self.password)
 
 
 class _Headers:

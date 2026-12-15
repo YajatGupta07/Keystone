@@ -1,0 +1,11 @@
+.venv
+.git
+runs
+docs
+tests
+bench
+**/__pycache__
+*.db
+.env
+.env.*
+*.key

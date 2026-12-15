@@ -1074,7 +1074,7 @@ def serve(
 
 @app.command()
 def ui(
-    port: Annotated[int, typer.Option(help="Port (bound to 127.0.0.1).")] = 8770,
+    port: Annotated[int, typer.Option(envvar="PORT", help="Port (bound to 127.0.0.1 unless --share).")] = 8770,
     config: ConfigOpt = None,
     profile: ProfileOpt = None,
     approver: Annotated[
@@ -1082,6 +1082,11 @@ def ui(
     ] = None,
     fake: FakeOpt = False,
     open_browser: Annotated[bool, typer.Option("--open/--no-open", help="Open the page in a browser.")] = True,
+    share: Annotated[
+        str | None, typer.Option(envvar="KEYSTONE_UI_SHARE",
+                                 help="Serve online at this web address (e.g. keystone.onrender.com); "
+                                      "needs KEYSTONE_UI_PASSWORD.")
+    ] = None,
 ) -> None:
     """Open the web app: give Keystone a job, watch it work, approve or reject each action.
     Recorded example jobs need no key; your own jobs need the live model's key."""
@@ -1098,12 +1103,17 @@ def ui(
     workdir = _runs() / "ui"
     with _locked(workdir):
         web = UiApp(cfg, workdir, REPO_ROOT, approver=approver or getpass.getuser())
-        url = f"http://127.0.0.1:{port}"
+        password = os.environ.get("KEYSTONE_UI_PASSWORD", "") if share else ""
+        if share and len(password) < 8:
+            raise typer.BadParameter("Set KEYSTONE_UI_PASSWORD (8+ characters) to share the page online.")
+        url = f"https://{share}" if share else f"http://127.0.0.1:{port}"
         typer.echo(f"Keystone is at {url}  (Ctrl+C stops it; the job is kept and can be carried on)")
-        if open_browser:
+        if open_browser and not share:
             threading.Timer(1, webbrowser.open, [url]).start()
         try:
-            uvicorn.run(build_app(web), host="127.0.0.1", port=port, log_level="warning")
+            uvicorn.run(build_app(web, hosts=[share] if share else None, password=password),
+                        host="0.0.0.0" if share else "127.0.0.1", port=port, log_level="warning",
+                        proxy_headers=bool(share))
         finally:
             web.close()
 

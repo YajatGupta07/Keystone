@@ -1,0 +1,14 @@
+# Render blueprint for the shared keystone ui page. Keys and the password are set in the
+# Render dashboard (sync: false), never in this file.
+services:
+  - type: web
+    name: keystone
+    runtime: docker
+    plan: free
+    envVars:
+      - key: KEYSTONE_UI_PASSWORD
+        sync: false
+      - key: GROQ_API_KEYS
+        sync: false
+      - key: KEYSTONE_APPROVER
+        value: friend

@@ -252,3 +252,16 @@ def test_proof_rechecks_the_running_job(make):
     page.post("start", example="A3", mode="replay")
     r = page.get("receipt")
     assert r["ok"] and len(r["seal"]["sha256"]) == 64 and r["did"]["approvals"] == 0
+
+
+def test_shared_online_needs_the_password(make):
+    ui = make().ui
+    http = TestClient(build_app(ui, hosts=["keystone.example.test"], password="pass-word-1"),
+                      base_url="https://keystone.example.test")
+    r = http.get("/api/setup")
+    assert r.status_code == 401 and r.headers["www-authenticate"].startswith("Basic")
+    assert http.get("/api/setup", auth=("friend", "wrong-pass")).status_code == 401
+    assert http.get("/api/setup", auth=("friend", "pass-word-1")).status_code == 200
+    other = TestClient(build_app(ui, hosts=["keystone.example.test"], password="pass-word-1"),
+                       base_url="https://evil.example.test")
+    assert other.get("/api/setup", auth=("friend", "pass-word-1")).status_code == 400  # other address
