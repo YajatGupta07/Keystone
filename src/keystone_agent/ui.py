@@ -447,7 +447,8 @@ class UiApp:
 
         plan = [{**s, "state": step_state(s)} for s in job["plan"]]
         return {**base, "status": job["status"], "plan": plan, "waits": job["waits"], "approvals": approvals,
-                "questions": job["escalations"], "report": host.report(), "refusals": host.refusals(),
+                "questions": sorted(job["escalations"], key=lambda q: q["last_safe"][0]["date"] if q["last_safe"] else "9"),
+                "report": host.report(), "refusals": host.refusals(),
                 "finished": finished,
                 "can_continue": not self._off_recording and not approvals and not finished and nxt is not None and nxt <= sim.end}
 

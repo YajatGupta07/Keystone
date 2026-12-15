@@ -306,3 +306,9 @@ unique and the newest run sorts last (pruning never takes it). The new test free
 - **Review of these fixes** found side effects, fixed before any commit: a vendor's quoted copy of our own mail withheld a valid date; "account manager", "bank holiday" and "your account information" froze a vendor; a date in the goal (2027-01-15) was taken for a mistyped id when ids are numbers like 26-13-001.
 - **Known limit.** Our own mail quoted back Outlook-style (no `>` marks) still counts as the vendor's words, so a date may be asked about instead of recorded. The fraud words lean to false alarms: a person then checks.
 - **Not fixed.** Killing the A3 recording mid-run still ends it at most points (8 of 10 tried); the other three recordings recovered at all 16.
+
+**R126: the last safe day (keystome-tempo).** Asked for by Rishit. Beside each waiting approval and open question about a submittal, Keystone says until which day it can wait.
+- **Sum.** `runtime/lastsafe.py`: late start of the activity that needs the equipment, minus factory days, minus review days. It is the risk check turned around, and a test holds the two together. Once the vendor has sent it, the day is the reviewer's, without the review days. No model is used.
+- **Where.** Web page, MCP `list_approvals` and `job_status` (`last_safe`), and the MCP Tasks form. It is shown, not approved: the digest does not cover it. Not in the `keystone approvals` command or the report.
+- **Order.** In a live job the soonest day comes first. A recording keeps its own order: A3 approved in any other order leaves its recording (tried).
+- **Limits.** Submittals with a schedule only: nothing for purchase orders, quotes or a plain imported log. Calendar days, as the risk check. Not claimed as new: Leadline, another entry, shows a last safe day to place an order.

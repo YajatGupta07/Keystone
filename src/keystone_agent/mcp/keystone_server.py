@@ -96,6 +96,15 @@ class JobStatus(BaseModel):
     report_ready: bool
 
 
+class LastSafe(BaseModel):
+    """R126: from the schedule, not a model. After ``date`` the project finishes late."""
+
+    submittal_id: str
+    date: str
+    days_left: int  # negative: the day has passed
+    text: str  # the same in plain words, to show beside the decision
+
+
 class Approval(BaseModel):
     approval_id: str
     key: str
@@ -117,6 +126,7 @@ class Approval(BaseModel):
     attendees: list[str] = Field(default_factory=list)
     agenda: str | None = None
     args: dict | None = None  # update_schedule, post_team_update, file_document
+    last_safe: list[LastSafe] = Field(default_factory=list)  # soonest first; not covered by the digest
     plan: str | None = None  # a composed plan's numbered steps, tiers and matched records (R72d)
 
 
@@ -322,7 +332,8 @@ def build_keystone_server(host: Host) -> MCPServer:
     @mcp.tool()
     async def list_approvals(job_id: str | None = None) -> ApprovalList:
         """Tier-2 actions waiting for a human: for emails, the recipient party, subject,
-        body and the submittals it is about, plus the digest of the exact action. Review
+        body and the submittals it is about, plus the digest of the exact action. `last_safe`
+        says after which day the project finishes late; in a live job the soonest comes first. Review
         each, then approve or reject."""
         return ApprovalList(
             approvals=[Approval(**a) for a in tool_call(lambda: host.approvals(job_id))]

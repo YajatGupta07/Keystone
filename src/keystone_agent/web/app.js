@@ -349,6 +349,9 @@ function drawApprovals(list) {
   box.replaceChildren(...(list.length ? [el("h2", {}, "Waiting for your yes")] : []), ...list.map(letter));
 }
 
+/** The last day each item can still move without making the project late. */
+const lastSafe = (x) => x.last_safe.map((s) => el("p", { className: s.days_left < 1 ? "when now" : "when" }, s.text));
+
 function letter(a) {
   const [title, yes] = ASKS[a.type] ?? [`Allow this: ${words(a.type)}?`, "Approve"];
   const decide = (approve, note) => act("decide", { approval_id: a.approval_id, digest: a.digest, approve, note });
@@ -362,10 +365,11 @@ function letter(a) {
     } }, "Reject"),
     el("button", { className: "link", disabled: state.busy, onclick: () => why(a.approval_id) }, "Why?"));
   // every field the engine sent that has no place of its own above: the yes must cover all of it
-  const shown = ["approval_id", "key", "type", "target", "step_id", "status", "rationale", "digest", "subject", "body", "about", "to"];
+  const shown = ["approval_id", "key", "type", "target", "step_id", "status", "rationale", "digest", "subject", "body", "about", "to", "last_safe"];
   const rest = Object.fromEntries(Object.entries(a).filter(([k, v]) => !shown.includes(k) && v !== null && v !== undefined));
   return el("article", { className: "letter" }, el("h3", {}, title),
     a.to ? el("p", { className: "to" }, `To ${a.to.name}, ${a.to.org} (${a.to.email})`) : null,
+    ...lastSafe(a),
     a.subject ? el("p", { className: "subject" }, a.subject) : null,
     a.body ? el("div", { className: "body" }, a.body) : null,
     Object.keys(rest).length ? facts(rest) : null,
@@ -378,7 +382,7 @@ function drawQuestions(list) {
   if (box.dataset.sig === sig) return; // keep a half-written answer on the page
   box.dataset.sig = sig;
   box.replaceChildren(...(list.length ? [el("h2", {}, "It asked a person")] : []), ...list.map((q) =>
-    el("article", { className: "question" }, el("p", {}, q.question),
+    el("article", { className: "question" }, el("p", {}, q.question), ...lastSafe(q),
       ...(q.answer ? [el("p", { className: "sources" }, `${q.answer.by} answered: ${q.answer.answer}`)] : answerForm(q)))));
 }
 

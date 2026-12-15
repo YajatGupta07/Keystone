@@ -285,7 +285,7 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 |---|---|
 | `start_job(goal)` | Create the job and run its first wake |
 | `job_status(job_id)` | Status: active / waiting / blocked_on_human / done |
-| `list_approvals(job_id)` | Pending Tier-2 actions, with a digest of each |
+| `list_approvals(job_id)` | Pending Tier-2 actions, with a digest of each and the last safe day of every submittal it is about (`runtime/lastsafe.py`); in a live job the soonest comes first |
 | `approve(approval_id, digest?)` / `reject(approval_id, note)` | The human decision |
 | `load_project(project, goal, …)` | The caller's own project (plain submittal log or JSON tables) instead of a scenario; simulated channels only |
 | `get_receipt()` | Re-checks the run from its raw records (`receipt.py`): sent text against the recorded action and the approved digest, approvals, duplicates, sources; counts and a seal |

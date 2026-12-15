@@ -41,10 +41,12 @@ from keystone_agent.receipt import receipt
 from keystone_agent.runarchive import archive_run, check_archivable
 from keystone_agent.runtime.explain import Explainer, policy_records
 from keystone_agent.runtime.gate import INTERNAL_ROLES, TIER_BY_ACTION
+from keystone_agent.runtime.lastsafe import last_safe
 from keystone_agent.runtime.ledger import EventKind
 from keystone_agent.runtime.playbooks import default_playbooks
-from keystone_agent.runtime.policy import PolicyRecord, RateLimit, RequireBefore
+from keystone_agent.runtime.policy import PolicyRecord, RateLimit, RequireBefore, action_items
 from keystone_agent.runtime.state import IntentRecord
+from keystone_agent.specialists.extract import has_id
 from keystone_agent.world.service import WorldService
 from keystone_agent.world.store import ENTITIES
 
@@ -413,6 +415,7 @@ class Host:
 
     def job(self, job_id: str | None = None) -> dict:
         state = self.sim.engine.state(self._job(job_id))
+        safe = self._last_safe()
         return {
             "job_id": state.job_id,
             "goal": state.goal,
@@ -422,7 +425,9 @@ class Host:
             "awaiting_approvals": self.sim.awaiting_approvals(),
             "escalations": [
                 {**e.model_dump(mode="json"), "ref": ref, "answer": state.answers.get(ref),
-                 "acts": self.sim.engine.acts_on(state.job_id, ref)}
+                 "acts": self.sim.engine.acts_on(state.job_id, ref),
+                 "last_safe": [] if state.answers.get(ref) else
+                 [x for x in safe if has_id(x["submittal_id"], f"{e.about} {e.question}")]}
                 for e, ref in zip(state.escalations, state.escalation_refs, strict=True)
             ],
             "report_ready": state.report is not None,
@@ -445,6 +450,11 @@ class Host:
         return out
 
     # ---- approvals -------------------------------------------------------------
+
+    def _last_safe(self) -> list[dict]:
+        """R126: the last safe day of each open submittal, the soonest first."""
+        sim = self.sim
+        return sorted(last_safe(sim.store, sim.engine.day0, sim.clock.now().date()).values(), key=lambda x: x["date"])
 
     @staticmethod
     def _approval_view(intent: IntentRecord) -> dict:
@@ -477,7 +487,9 @@ class Host:
         return view
 
     def approvals(self, job_id: str | None = None) -> list[dict]:
-        """The Tier-2 actions awaiting a human decision (a composed plan shows its text)."""
+        """The Tier-2 actions awaiting a human decision (a composed plan shows its text), the one
+        with the soonest last safe day first; those without one keep their order, at the end.
+        A recording keeps its own order: it has no model answer for another one."""
         job = self._job(job_id)
         state = self.sim.engine.state(job)
         plans = {
@@ -491,12 +503,16 @@ class Host:
             if (n := e.payload.get("approval_overdue")) and "to" in n
             for aid in n["approvals"]
         }
-        return [
-            {**self._approval_view(i), **({"plan": plans[i.key]} if i.key in plans else {}),
+        safe = self._last_safe()
+        ids = {x["submittal_id"] for x in safe}
+        views = [
+            {**self._approval_view(i), "last_safe": [x for x in safe if x["submittal_id"] in action_items(i.action, ids)],
+             **({"plan": plans[i.key]} if i.key in plans else {}),
              **({"routed_to": routed[i.approval_id]} if i.approval_id in routed else {})}
             for i in state.intents.values()
             if i.status == "awaiting_approval" and i.approval_id
         ]
+        return views if self.mode != "live" else sorted(views, key=lambda v: v["last_safe"][0]["date"] if v["last_safe"] else "9")
 
     # ---- playbooks and composed plans (R72d) ---------------------------------------------
 

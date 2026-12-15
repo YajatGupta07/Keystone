@@ -38,6 +38,11 @@ class UpdateParams(TaskParams):
     input_responses: dict[str, dict[str, Any]] = Field(alias="inputResponses")
 
 
+def _when(x: dict) -> str:
+    """The last safe days of a decision, under its text."""
+    return "".join(f"\n\n{s['text']}" for s in x["last_safe"])
+
+
 class JobTasks(Extension):
     identifier = TASKS_EXTENSION
 
@@ -88,6 +93,7 @@ class JobTasks(Extension):
         for a in self.host.approvals():
             text = a.get("plan") or "\n\n".join(filter(None, (a.get("subject"), a.get("body")))) or json.dumps(
                 {k: a[k] for k in ("title", "start", "end", "attendees", "about", "agenda", "args") if a.get(k)}, default=str)
+            text += _when(a)
             to = a["target"].get("party_id")
             out[f"{a['approval_id']}:{a['digest'] or ''}"] = _form(
                 f"Approve this {a['type']}{f' to {to}' if to else ''}?\n\n{text}",
@@ -97,7 +103,7 @@ class JobTasks(Extension):
         if job["status"] == "blocked_on_human" and not out:
             for q in job["escalations"]:
                 if q["answer"] is None and q["acts"]:
-                    out[q["ref"]] = _form(q["question"], {"answer": {"type": "string"}}, ["answer"])
+                    out[q["ref"]] = _form(q["question"] + _when(q), {"answer": {"type": "string"}}, ["answer"])
         return out
 
     def _state(self) -> dict:
