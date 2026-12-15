@@ -204,10 +204,12 @@ $("new-job").onclick = () => {
 $("continue").onclick = () => act("advance", {});
 $("one-step").onclick = () => act("advance", { one_step: true });
 $("crash").onclick = () => act("crash", {});
+$("go-live").onclick = () => act("go-live", {});
 
 function headline(r) {
   if (state.busy) return `${state.doing}… ${state.seconds} s`;
   if (state.error) return "Stopped. See the message above.";
+  if (r.off_recording) return "The recording ran out. The live model can take it from here";
   const n = r.approvals?.length ?? 0;
   if (n) return `${plural(n, "thing")} ${n === 1 ? "waits" : "wait"} for your yes`;
   if (r.status === "failed") return "It could not finish this job";
@@ -224,6 +226,8 @@ function drawRun(r) {
   $("arch-text").textContent = headline(r);
   $("continue").disabled = $("one-step").disabled = state.busy || !r.can_continue;
   $("crash").disabled = state.busy || !r.status || r.finished;
+  $("go-live").hidden = !(r.off_recording && r.mode === "replay");
+  $("go-live").disabled = state.busy || !setup?.live_ready;
   drawArch(r);
   $("plan").replaceChildren(...(r.plan ?? []).map((s, i) => {
     const li = el("li", { className: s.state }, s.state === "asked" ? `${s.description} (asked, not confirmed)` : s.description);

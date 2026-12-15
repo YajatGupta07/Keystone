@@ -124,8 +124,8 @@ class UiApp:
         if isinstance(exc, ReplayMiss):
             self._off_recording = True
             return {"code": "not_recorded", "message":
-                    "The run left its recording: it needs an answer the model never gave. Start the job again, "
-                    "or use the live model."}
+                    "The run left its recording: it needs an answer the model never gave. Press "
+                    "'Carry on with the live model', or start the job again."}
         if isinstance(exc, LLMUnavailable):
             wait = f" It asks to wait {exc.retry_after_s:.0f} s." if exc.retry_after_s else ""
             return {"code": "model_unavailable", "message":
@@ -304,6 +304,28 @@ class UiApp:
 
         self.act("Reading the ledger and picking up the job", go)
 
+    def go_live(self, _body: dict) -> None:
+        """A recording ran out (a pulled plug or a new event asks what it never answered): reopen
+        the same run from its ledger with the live model, so the job carries on instead of ending."""
+        run = self._need_run()
+        if run["mode"] != "replay" or not self._off_recording:
+            raise UiError("Only a recording that ran out can switch to the live model.")
+        if missing := self.setup()["missing_keys"]:
+            raise UiError(f"The live model needs a key. Set {', '.join(missing)} and start the app again.", "no_key")
+
+        def go() -> None:
+            # a restart in place, as after a pulled plug, but with the live model: the open run
+            # stays whole even if the model then cannot be reached (Continue retries)
+            self.host.mode = "live"
+            sim = self.host.sim
+            sim.planner, sim.extractor = self.host._gateways(self._scenario)
+            self._run = {**run, "mode": "live"}
+            self._off_recording = False
+            self.host.kill_and_restart()
+            self.host.advance(until_quiet=True)
+
+        self.act("Picking up the job with the live model", go)
+
     # ---- driving the job ----------------------------------------------------------------
 
     def _need_run(self) -> dict:
@@ -391,7 +413,7 @@ class UiApp:
                "seconds": round(time.monotonic() - self._since) if busy else 0,
                "error": None if busy else self._error, "run": None}
         if run is not None:
-            out["run"] = {**run, **(self._snap or {}), **self._record(run["id"])}
+            out["run"] = {**run, **(self._snap or {}), **self._record(run["id"]), "off_recording": self._off_recording}
         return out
 
     def _record(self, run_id: str) -> dict:
@@ -523,6 +545,7 @@ def build_app(ui: UiApp) -> Starlette:
             post("/api/project", reply(ui.add_project)),
             post("/api/start", action(ui.start)),
             post("/api/resume", action(ui.resume)),
+            post("/api/go-live", action(ui.go_live)),
             post("/api/advance", action(ui.advance)),
             post("/api/decide", action(ui.decide)),
             post("/api/answer", action(ui.answer)),

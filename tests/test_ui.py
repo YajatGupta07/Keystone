@@ -8,6 +8,7 @@ from starlette.testclient import TestClient
 from keystone_agent.cli import _fake_config
 from keystone_agent.config import load_config
 from keystone_agent.harness.simulation import REPO_ROOT
+from keystone_agent.host import build_gateways
 from keystone_agent.ui import MAX_BODY, UiApp, build_app
 
 RECORDED = ["A3", "C2-procure-disagreement", "C2-procure-switchgear", "G-po-ack"]
@@ -130,6 +131,26 @@ def test_a_run_that_leaves_its_recording_stops(make):
     assert s["error"]["code"] == "not_recorded" and not s["run"]["can_continue"]
     s = page.finish(page.post("start", example="A3", mode="replay", force=True))
     assert s["run"]["status"] == "done"
+
+
+def test_a_run_that_left_its_recording_carries_on_live(make, monkeypatch):
+    page = make()
+    assert page.refused("go-live")["message"] == "Start a job first."
+    page.post("start", example="A3", mode="replay")
+    assert page.refused("go-live")["message"].startswith("Only a recording that ran out")
+    s = page.post("crash")
+    assert s["run"]["off_recording"] and s["run"]["mode"] == "replay"
+    assert page.refused("go-live")["code"] == "no_key"  # nothing changed: the run waits for a key
+    monkeypatch.setenv("GROQ_API_KEY", "test-only")  # the scripted policy answers; no network
+    fake = _fake_config(None, "live")
+    monkeypatch.setattr(page.ui.host, "_gateways",
+                        lambda sc: build_gateways(fake, sc.id, "live", REPO_ROOT))
+    s = page.post("go-live")
+    assert s["error"] is None and s["run"]["mode"] == "live" and not s["run"]["off_recording"]
+    assert s["run"]["restarts"] == 2
+    s = page.finish(s)
+    assert s["run"]["status"] == "done"
+    assert all(not c["problems"] for c in page.get("receipt")["checks"])  # still sent once each
 
 
 def test_own_project_and_own_job(make):
