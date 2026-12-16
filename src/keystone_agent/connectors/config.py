@@ -5,11 +5,13 @@ unknown channels and ambiguous identities raise ValueError instead of being igno
 """
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from keystone_agent.config import state_path
 
@@ -18,8 +20,15 @@ FILE_NAME = "connectors.toml"
 CHANNELS = ("gmail", "calendar", "slack")
 _TOP_KEYS = {
     "enabled", "keystone_email", "calendar_id", "slack_team_channel",
-    "slack_jobs_channel", "parties",
+    "slack_jobs_channel", "slack_approvers", "parties", "webhooks",
 }
+WEBHOOK_EVENTS = (
+    "approval_needed", "approval_decided", "date_recorded", "escalation",
+    "report_ready", "job_finished", "refusal",
+)
+_WEBHOOK_KEYS = {"url", "events"}  # the secret is a file (auth.py), never a key here
+_SLACK_ID = re.compile(r"[UW][A-Z0-9]{8,}")
+_LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 _PARTY_KEYS = {"email", "slack_user"}
 
 
@@ -30,12 +39,39 @@ class PartyMap:
 
 
 @dataclass(frozen=True)
+class WebhookConfig:
+    url: str
+    events: tuple[str, ...] = WEBHOOK_EVENTS
+
+
+def _webhooks(raw: object) -> WebhookConfig:
+    if not isinstance(raw, dict):
+        raise ValueError("'webhooks' must be a table")  # noqa: TRY004
+    if bad := sorted(set(raw) - _WEBHOOK_KEYS):
+        raise ValueError(f"unknown key {bad[0]!r} in webhooks (the secret is a file, not a setting)")
+    url = raw.get("url")
+    if not isinstance(url, str):
+        raise ValueError("webhooks 'url' must be a string")  # noqa: TRY004
+    parts = urlsplit(url)
+    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in _LOCAL_HOSTS):
+        raise ValueError("webhooks 'url' must be https (http only for localhost or 127.0.0.1)")
+    events = raw.get("events", list(WEBHOOK_EVENTS))
+    if not isinstance(events, list) or not all(isinstance(e, str) for e in events):
+        raise ValueError("webhooks 'events' must be a list of names")
+    if bad := [e for e in events if e not in WEBHOOK_EVENTS]:
+        raise ValueError(f"unknown webhooks event {bad[0]!r}")
+    return WebhookConfig(url, tuple(events))
+
+
+@dataclass(frozen=True)
 class ConnectorConfig:
     enabled: set[Literal["gmail", "calendar", "slack"]]
     keystone_email: str | None = None
     calendar_id: str = "primary"
     slack_team_channel: str | None = None
     slack_jobs_channel: str | None = None
+    slack_approvers: tuple[str, ...] = ()
+    webhooks: WebhookConfig | None = None
     parties: dict[str, PartyMap] = field(default_factory=dict)
 
     def party_for_email(self, addr: str) -> str | None:
@@ -75,6 +111,11 @@ def load_config(path: Path | None = None) -> ConnectorConfig | None:
     for key in ("keystone_email", "calendar_id", "slack_team_channel", "slack_jobs_channel"):
         if key in raw and not isinstance(raw[key], str):
             raise ValueError(f"{key!r} must be a string")
+    approvers = raw.get("slack_approvers", [])
+    if not isinstance(approvers, list) or not all(
+        isinstance(a, str) and _SLACK_ID.fullmatch(a) for a in approvers
+    ):
+        raise ValueError("'slack_approvers' must be a list of Slack user ids (U...)")
     parties_raw = raw.get("parties", {})
     if not isinstance(parties_raw, dict):
         raise ValueError("'parties' must be a table")  # noqa: TRY004
@@ -104,5 +145,7 @@ def load_config(path: Path | None = None) -> ConnectorConfig | None:
         calendar_id=raw.get("calendar_id", "primary"),
         slack_team_channel=raw.get("slack_team_channel"),
         slack_jobs_channel=raw.get("slack_jobs_channel"),
+        slack_approvers=tuple(approvers),
+        webhooks=_webhooks(raw["webhooks"]) if "webhooks" in raw else None,
         parties=parties,
     )
