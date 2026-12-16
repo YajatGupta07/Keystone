@@ -315,3 +315,15 @@ def test_protection_note_per_platform(monkeypatch):
     assert auth.protection_note(True) == "mode 0600"
     monkeypatch.setattr(auth, "sys", types.SimpleNamespace(platform="win32"))
     assert auth.protection_note(True) == "user-only ACL"
+
+
+def test_webhook_secret_round_trip_is_owner_only(tmp_path):
+    import os
+    import sys
+
+    p = tmp_path / "webhook_secret"
+    assert auth.webhook_secret(p) is None
+    auth.webhook_save("  abc  ", p)
+    assert auth.webhook_secret(p) == "abc"
+    if sys.platform != "win32":
+        assert os.stat(p).st_mode & 0o777 == 0o600

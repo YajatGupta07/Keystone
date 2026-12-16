@@ -79,6 +79,52 @@ class SlackAdapter:
                 raise ToolUnavailable("slack: unexpected response")
         return out, True
 
+    @property
+    def jobs_channel(self) -> str | None:
+        return self._jobs
+
+    def bot_user(self) -> str:
+        """Our own Slack user id (auth.test), so our own reactions are never counted."""
+        uid = self._call("GET", "auth.test").get("user_id")
+        if not isinstance(uid, str) or not uid:
+            raise ToolUnavailable("slack: auth.test returned no user_id")
+        return uid
+
+    def post(self, channel: str, text: str, key: str, thread_ts: str | None = None) -> str:
+        """A plain post (no mention), tagged with ``key`` so ``find`` can recover it after a crash.
+        ``text`` must already be escaped."""
+        self._check(key)
+        body = {"channel": channel, "text": text, "link_names": False,
+                "metadata": {"event_type": "keystone_action", "event_payload": {"key": key}}}
+        if thread_ts:
+            body["thread_ts"] = thread_ts
+        ts = self._call("POST", "chat.postMessage", json=body).get("ts")
+        if not isinstance(ts, str) or not ts:
+            raise ToolUnavailable("slack: post returned no ts")
+        return ts
+
+    def find(self, channel: str, key: str) -> str | None:
+        """ts of a message OUR BOT posted in ``channel`` with this key, else None. A message
+        without ``bot_id`` is never ours, whatever its metadata says."""
+        self._check(key)
+        params = {"channel": channel, "include_all_metadata": "true", "limit": 200}
+        for m in self._pages("conversations.history", params)[0]:
+            meta = m.get("metadata")
+            ev = meta.get("event_payload") if isinstance(meta, dict) else None
+            if m.get("bot_id") and isinstance(ev, dict) and ev.get("key") == key and isinstance(m.get("ts"), str):
+                return m["ts"]
+        return None
+
+    def reactions(self, channel: str, ts: str) -> dict[str, list[str]]:
+        """``{emoji name: [user ids]}`` on one message (reactions.get)."""
+        data = self._call("GET", "reactions.get", params={"channel": channel, "timestamp": ts, "full": "true"})
+        msg = data.get("message")
+        out: dict[str, list[str]] = {}
+        for r in (msg.get("reactions") if isinstance(msg, dict) else None) or []:
+            if isinstance(r, dict) and isinstance(r.get("name"), str):
+                out[r["name"]] = [u for u in r.get("users", []) if isinstance(u, str)]
+        return out
+
     def _check(self, key: str) -> None:
         if not _KEY.fullmatch(key):
             raise ValueError("external key must be 64 lowercase hex chars")

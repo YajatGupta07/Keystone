@@ -44,10 +44,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 import typer
 from mcp.server import MCPServer
 
 from keystone_agent import setup as ks_setup
+from keystone_agent import webhooks
 from keystone_agent.config import (
     PROFILE_ENV,
     PROFILES,
@@ -58,10 +60,12 @@ from keystone_agent.config import (
     load_config,
     state_path,
 )
-from keystone_agent.connectors import auth, build_adapters
+from keystone_agent.connectors import auth, build_adapters, build_approvals_slack, slack_approvals
+from keystone_agent.connectors.base import ConnectorAuthError
 from keystone_agent.connectors.config import load_config as load_connector_config
 from keystone_agent.daemon import utc_now
 from keystone_agent.export import export_run, records_for
+from keystone_agent.harness.faults import ToolUnavailable
 from keystone_agent.harness.runner import RunResult, grade, run_scenario
 from keystone_agent.harness.scenario import Scenario
 from keystone_agent.harness.simulation import REPO_ROOT, CrashHook, Simulation
@@ -70,7 +74,7 @@ from keystone_agent.llm import bench, routing_eval
 from keystone_agent.llm.cassette import CassetteCorrupt
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss, read_keys
 from keystone_agent.lock import LockHeld, single_writer
-from keystone_agent.logs import setup_logging
+from keystone_agent.logs import log, setup_logging
 from keystone_agent.mcp.keystone_server import build_keystone_server
 from keystone_agent.mcp.specialists_server import build_specialists_server
 from keystone_agent.mcp.world_server import build_world_server
@@ -572,6 +576,45 @@ def _job_lines(sim: Simulation) -> list[str]:
     return lines
 
 
+def _slack_client() -> httpx.Client:
+    return httpx.Client(timeout=webhooks.TIMEOUT)
+
+
+def _slack_approvals(sim: Simulation, run_dir: Path) -> int:
+    """Post waiting approvals to Slack and act on reactions. Never raises: Slack down must not
+    stop a daemon tick. Returns the decisions made."""
+    try:
+        ccfg = load_connector_config()
+        client = _slack_client()
+        try:
+            slack = build_approvals_slack(ccfg, client) if ccfg else None
+            return slack_approvals.run_pass(sim, run_dir, slack, ccfg.slack_approvers) if slack else 0
+        finally:
+            client.close()
+    except Exception as e:  # noqa: BLE001 - logged by type only; messages can carry URLs
+        log.warning("slack approvals skipped: %s", type(e).__name__)
+        return 0
+
+
+def _webhook_client() -> httpx.Client:
+    return httpx.Client(timeout=webhooks.TIMEOUT)
+
+
+def _push_webhooks(run_dir: Path) -> None:
+    """Send new ledger events to the configured webhook. Never raises: it must not stop a run."""
+    try:
+        ccfg = load_connector_config()
+    except ValueError:  # a bad connectors.toml is reported by the commands that need it
+        return
+    if ccfg is None or ccfg.webhooks is None:
+        return
+    client = _webhook_client()
+    try:
+        webhooks.push(run_dir, ccfg, client)
+    finally:
+        client.close()
+
+
 _JOB_FILE = "job.json"  # a `job` run's goal, seeds, start and days (as daemon.json), plus its model config
 
 
@@ -669,6 +712,7 @@ def job(
             raise typer.Exit(2) from None
         finally:
             sim.close()
+            _push_webhooks(run_dir)
 
 
 _DAEMON_FILE = "daemon.json"  # what a daemon run was asked to do: goal, seeds, start and days
@@ -763,9 +807,11 @@ def daemon(
             first[0] = False
             try:
                 res = sim.step_until(utc_now())
+                _slack_approvals(sim, run_dir)
                 return f"{res['stopped']}, {len(sim.awaiting_approvals())} approval(s) waiting"
             finally:
                 sim.close()
+                _push_webhooks(run_dir)
 
     old = {sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -899,9 +945,67 @@ def approve(
                         typer.echo(line)
             finally:
                 sim.close()
+                _push_webhooks(run_dir)
     except LockHeld as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(2) from None
+
+
+@app.command("slack-approvals")
+def slack_approvals_cmd(
+    workdir: WorkdirOpt = None,
+    wait: Annotated[float, typer.Option(help="Seconds to wait for a running daemon tick to let go.")] = 30,
+    mode: ModeOpt = "live",
+    config: ConfigOpt = None,
+    profile: ProfileOpt = None,
+) -> None:
+    """One pass of Slack reaction approvals for a job or daemon run: post waiting approvals to
+    slack_jobs_channel, then act on reactions from slack_approvers (white_check_mark approves,
+    x denies). A daemon does this by itself every tick; use this for `keystone job` runs."""
+    run_dir = workdir if workdir is not None else _default_run()
+    try:
+        ccfg = load_connector_config()
+    except ValueError as e:
+        typer.echo(f"connectors: bad config: {e}", err=True)
+        raise typer.Exit(2) from None
+    client = _slack_client()
+    slack = build_approvals_slack(ccfg, client) if ccfg else None
+    if slack is None:
+        client.close()
+        typer.echo("slack approvals are off: set slack_jobs_channel and slack_approvers in connectors.toml", err=True)
+        raise typer.Exit(2)
+    is_job = (run_dir / _JOB_FILE).is_file() and not (run_dir / _DAEMON_FILE).is_file()
+    if is_job and not (profile or config):
+        meta = json.loads((run_dir / _JOB_FILE).read_text(encoding="utf-8"))
+        profile, config = meta.get("profile"), Path(meta["config"]) if meta.get("config") else None
+    cfg = _load(config, profile, mode)
+    planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
+    try:
+        with single_writer(run_dir, wait=wait):
+            sim = _resume_daemon_run(run_dir, planner, extractor, recover=False)
+            try:
+                n = slack_approvals.run_pass(sim, run_dir, slack, ccfg.slack_approvers)
+                typer.echo(f"slack approvals: {n} decision(s) made, {len(sim.awaiting_approvals())} still waiting")
+                if is_job and n:
+                    try:
+                        sim.step_until(until_quiet=True)
+                    except LLMUnavailable as e:
+                        typer.echo("your decision is saved, but the job could not go on", err=True)
+                        _no_model(cfg, e)
+                        raise typer.Exit(2) from None
+                    for line in _job_lines(sim) + _job_next(sim, run_dir):
+                        typer.echo(line)
+            finally:
+                sim.close()
+                _push_webhooks(run_dir)
+    except LockHeld as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    except (ConnectorAuthError, ToolUnavailable) as e:
+        typer.echo(f"slack: {e}", err=True)
+        raise typer.Exit(2) from None
+    finally:
+        client.close()
 
 
 @app.command()
@@ -1415,6 +1519,46 @@ def connect_slack() -> None:
         typer.echo("warning: env SLACK_BOT_TOKEN overrides the stored file")
 
 
+@connect_app.command("webhook")
+def connect_webhook() -> None:
+    """Read the webhook signing secret from a hidden prompt and store it (owner-only)."""
+    secret = getpass.getpass("Webhook signing secret: ").strip()
+    if not secret:
+        raise typer.BadParameter("empty secret")
+    typer.echo(f"webhook: secret stored ({auth.protection_note(auth.webhook_save(secret))})")
+
+
+webhooks_app = typer.Typer(help="Outgoing webhooks to your other tools.", no_args_is_help=True)
+app.add_typer(webhooks_app, name="webhooks")
+
+
+@webhooks_app.command("test")
+def webhooks_test() -> None:
+    """Send one signed `ping` event to the configured webhook and print the HTTP status."""
+    try:
+        ccfg = load_connector_config()
+        secret = auth.webhook_secret()
+    except (ValueError, auth.ConnectorAuthError) as e:
+        typer.echo(f"webhooks: {e}", err=True)
+        raise typer.Exit(2) from None
+    if ccfg is None or ccfg.webhooks is None:
+        typer.echo("webhooks: no [webhooks] table in connectors.toml", err=True)
+        raise typer.Exit(2)
+    if not secret:
+        typer.echo("webhooks: no secret yet: run `keystone connect webhook`", err=True)
+        raise typer.Exit(2)
+    client = _webhook_client()
+    try:
+        status = webhooks.send_ping(ccfg.webhooks, client, secret)
+    except httpx.HTTPError as e:
+        typer.echo(f"webhooks: could not reach the receiver ({type(e).__name__})", err=True)
+        raise typer.Exit(1) from None
+    finally:
+        client.close()
+    typer.echo(f"ping sent: receiver answered HTTP {status}")
+    raise typer.Exit(0 if 200 <= status < 300 else 1)
+
+
 @connectors_app.command("status")
 def connectors_status() -> None:
     """Show enabled channels, credential state and mapped party ids. Never prints secrets."""
@@ -1431,6 +1575,9 @@ def connectors_status() -> None:
         typer.echo(f"google credential: {auth.google_status()}")
     if "slack" in cfg.enabled:
         typer.echo(f"slack credential: {auth.slack_state()}")
+    if cfg.webhooks:
+        host = cfg.webhooks.url.split("/")[2]  # the path often holds a token: show the host only
+        typer.echo(f"webhooks: {host} ({len(cfg.webhooks.events)} events)")
     for pid, m in cfg.parties.items():
         chans = [c for c, v in (("gmail", m.email), ("slack", m.slack_user)) if v]
         typer.echo(f"  {pid}: {', '.join(chans)}")

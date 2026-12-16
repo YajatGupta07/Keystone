@@ -28,6 +28,7 @@ GOOGLE_SCOPES = [
 ]
 GOOGLE_TOKEN = "google_token.json"
 SLACK_TOKEN = "slack_token"
+WEBHOOK_SECRET = "webhook_secret"
 
 
 def _current_principal() -> str:
@@ -179,4 +180,21 @@ def slack_token(path: Path | None = None) -> str | None:
     except (OSError, UnicodeDecodeError):  # never echo the content: it is a secret
         raise ConnectorAuthError(
             f"cannot read the Slack token file {path}: run `keystone connect slack`", "slack"
+        ) from None
+
+
+def webhook_save(secret: str, path: Path | None = None) -> bool:
+    return _write_secret(path or DEFAULT_DIR / WEBHOOK_SECRET, secret.strip())
+
+
+def webhook_secret(path: Path | None = None) -> str | None:
+    """The webhook signing secret from its owner-only file, or None. Never from connectors.toml."""
+    path = path or DEFAULT_DIR / WEBHOOK_SECRET
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):  # never echo the content: it is a secret
+        raise ConnectorAuthError(
+            f"cannot read the webhook secret file {path}: run `keystone connect webhook`", "webhook"
         ) from None

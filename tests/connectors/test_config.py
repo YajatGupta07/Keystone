@@ -134,3 +134,30 @@ def test_team_and_jobs_channel_must_differ(tmp_path):
                         'slack_team_channel = "C0000000000"\nslack_jobs_channel = "C0000000000"')
     with pytest.raises(ValueError, match="slack_jobs_channel"):
         load_config(_write(tmp_path, same))
+
+
+def test_slack_approvers_and_webhooks_parse(tmp_path):
+    # top-level keys must precede tables
+    text = GOOD.replace("[parties.P-PM]", 'slack_approvers = ["U0AAAAAAA1"]\n\n[parties.P-PM]', 1)
+    text += '\n[webhooks]\nurl = "https://hooks.example.test/x"\nevents = ["approval_needed"]\n'
+    cfg = load_config(_write(tmp_path, text))
+    assert cfg.slack_approvers == ("U0AAAAAAA1",)
+    assert cfg.webhooks.url == "https://hooks.example.test/x"
+    assert cfg.webhooks.events == ("approval_needed",)
+
+
+def test_webhook_events_default_to_all_and_http_only_for_localhost(tmp_path):
+    ok = GOOD + '\n[webhooks]\nurl = "http://127.0.0.1:9/x"\n'
+    cfg = load_config(_write(tmp_path, ok))
+    assert "job_finished" in cfg.webhooks.events and len(cfg.webhooks.events) == 7
+    for bad in ('url = "http://hooks.example.test/x"', 'url = "ftp://x"', "url = 3",
+                'url = "https://h.example.test"\nevents = ["nope"]',
+                'url = "https://h.example.test"\nsecret = "x"'):
+        with pytest.raises(ValueError, match="(?i)webhook|url|events|secret"):
+            load_config(_write(tmp_path, GOOD + f"\n[webhooks]\n{bad}\n"))
+
+
+def test_slack_approvers_must_be_user_ids(tmp_path):
+    text = GOOD.replace("[parties.P-PM]", 'slack_approvers = ["bob"]\n\n[parties.P-PM]', 1)
+    with pytest.raises(ValueError, match="slack_approvers"):
+        load_config(_write(tmp_path, text))

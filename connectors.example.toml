@@ -5,6 +5,8 @@ keystone_email = "keystone@example.test"
 calendar_id = "primary"
 slack_team_channel = "C0000000000"
 slack_jobs_channel = "C0000000001"
+# Slack user ids allowed to approve (white_check_mark) or deny (x) by reacting in the jobs channel.
+slack_approvers = ["U0000000000"]
 
 [parties.P-PM]
 email = "pm@example.test"
@@ -15,3 +17,9 @@ email = "volta@example.test"
 
 [parties.P-CARRIER]
 email = "carrier@example.test"
+
+# Outgoing webhooks: https only (http allowed for localhost). The signing secret is NOT here:
+# run `keystone connect webhook` (stored owner-only). `events` defaults to all seven.
+[webhooks]
+url = "https://hooks.example.test/keystone"
+events = ["approval_needed", "approval_decided", "date_recorded", "escalation", "report_ready", "job_finished", "refusal"]
