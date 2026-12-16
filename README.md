@@ -435,6 +435,29 @@ inject through MCP (or add the event to a scenario file).
 
 ---
 
+## Bring your own data
+
+```
+# a submittal log from a CSV or straight from a Google Sheet (headings in the first row)
+uv run keystone import log.csv --out seed.json
+uv run keystone import --sheet <spreadsheet id> --range 'Submittals!A1:Z' --out seed.json
+
+# add the plan (Primavera P6 .xer or Microsoft Project .xml); a "Needed for" column holds each activity id
+uv run keystone import log.csv --schedule plan.xer --out seed.json
+uv run keystone import --schedule plan.xml            # alone: prints the activities as seed JSON
+
+uv run keystone job "Review the submittal log" --seed seed.json
+
+# after (or during) a run: write recorded promised dates and statuses back into the sheet
+uv run keystone sheet-sync --sheet <id> --workdir <run dir>            # dry run: prints each cell
+uv run keystone sheet-sync --sheet <id> --workdir <run dir> --apply    # writes them
+```
+
+Sheets needs one extra Google permission: run `keystone connect google --client-secrets <json>` again
+(and enable the **Google Sheets API** in your Cloud project). Gmail and Calendar keep working on the old
+token meanwhile. Plans with start-to-start, finish-to-finish or lagged links are refused, not guessed.
+Walkthrough: `docs/walkthroughs/data-sources.md`.
+
 ## Real channels (optional)
 
 Off by default: with no config file Keystone runs exactly as above. To let writes to named

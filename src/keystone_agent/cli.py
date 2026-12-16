@@ -368,21 +368,39 @@ def import_cmd(
     date_format: Annotated[str | None, typer.Option(help="Dates in a plain log, e.g. %m/%d/%Y.")] = None,
     sheet: Annotated[str | None, typer.Option(help="A Google Sheets id: read the submittal log from it instead of a file.")] = None,
     range_: Annotated[str, typer.Option("--range", help="With --sheet: the cells to read, headings in the first row.")] = "A1:Z",
+    schedule: Annotated[Path | None, typer.Option(
+        help="A Primavera P6 .xer or Microsoft Project .xml plan. Alone: print its activities as seed JSON.")] = None,
 ) -> None:
-    """Turn your project table, a submittal log, or a Google Sheet into a seed file, checked before anything runs."""
+    """Turn your project table, a submittal log, a Google Sheet or a plan into a seed file, checked before anything runs."""
     from keystone_agent.importer import ImportErrors, import_sheet, import_table
+    from keystone_agent.schedule_import import merge_schedule, read_schedule
 
-    if (file is None) == (sheet is None):
-        raise typer.BadParameter("give either a file or --sheet <id>")
-    if out is None:
-        raise typer.BadParameter("--out is required")
+    if file is not None and sheet is not None:
+        raise typer.BadParameter("give either a file or --sheet <id>, not both")
+    if file is None and sheet is None and schedule is None:
+        raise typer.BadParameter("give a file, --sheet <id> or --schedule <plan>")
     cols = dict(c.split("=", 1) if "=" in c else (c, "") for c in col or [])
-    label = str(file) if file else f"sheet {sheet}"
+    label = str(file) if file else f"sheet {sheet}" if sheet else str(schedule)
     try:
-        seed = import_table(file, cols, date_format) if file else import_sheet(_sheet_rows(sheet, range_), cols, date_format)
+        acts = read_schedule(schedule) if schedule else None
+        if file is None and sheet is None:
+            seed = merge_schedule({}, acts)
+        else:
+            seed = import_table(file, cols, date_format) if file else import_sheet(_sheet_rows(sheet, range_), cols, date_format)
+            if acts is not None:
+                seed = merge_schedule(seed, acts)
+            elif "needed_for" in seed.get("_columns", {}):  # a plain log names activities, but there is no schedule
+                seed["submittal"] = [{**s, "needed_for": ""} for s in seed["submittal"]]
+                seed["_ignored"] = ", ".join(filter(None, [seed.get("_ignored"), f"{seed['_columns']['needed_for']} (no --schedule)"]))
+                del seed["_columns"]["needed_for"]
     except (ImportErrors, OSError, ValueError) as e:
         typer.echo(f"{label}: cannot import: {e}", err=True)
         raise typer.Exit(2) from None
+    if out is None and file is None and sheet is None:
+        typer.echo(json.dumps(seed, indent=2))
+        return
+    if out is None:
+        raise typer.BadParameter("--out is required")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(seed, indent=2), encoding="utf-8")
     for field, heading in seed.get("_columns", {}).items():

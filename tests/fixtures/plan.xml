@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Project xmlns="http://schemas.microsoft.com/project">
+  <Name>Fictional Annex</Name>
+  <Tasks>
+    <Task><UID>0</UID><ID>0</ID><Name>Fictional Annex</Name><Summary>1</Summary><Duration>PT160H0M0S</Duration></Task>
+    <Task><UID>1</UID><ID>1</ID><Name>Mobilise site crew</Name><Duration>PT80H0M0S</Duration></Task>
+    <Task><UID>2</UID><ID>2</ID><Name>Install chiller plinths</Name><Duration>PT36H0M0S</Duration>
+      <PredecessorLink><PredecessorUID>1</PredecessorUID><Type>1</Type><LinkLag>0</LinkLag></PredecessorLink></Task>
+    <Task><UID>3</UID><ID>3</ID><Name>Set chiller units</Name><Duration>PT40H0M0S</Duration>
+      <PredecessorLink><PredecessorUID>2</PredecessorUID></PredecessorLink></Task>
+    <Task><UID>4</UID><ID>4</ID><Name>Hand over plant room</Name><Duration>PT0H0M0S</Duration>
+      <PredecessorLink><PredecessorUID>3</PredecessorUID><Type>1</Type></PredecessorLink></Task>
+  </Tasks>
+</Project>

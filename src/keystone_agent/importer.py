@@ -45,6 +45,7 @@ _HEADINGS = {
     "title": ("title", "description", "submittaltitle"),
     "spec_section": ("spec", "section", "specsection", "specification", "specificationsection"),
     "equipment": ("equipment", "equipmentid", "equipmenttag", "tag"),
+    "needed_for": ("neededfor", "neededforactivity", "activity", "activityid", "scheduleactivity", "requiredfor"),
 }
 _NEEDED = ("id", "vendor", "email", "due")
 _STATUS = {"": "pending", "open": "pending", "draft": "pending", "in_review": "submitted", "under_review": "submitted",
@@ -125,7 +126,7 @@ def _log_tables(rows: list[dict], cols: dict[str, str], date_format: str | None)
         status = re.sub(r"[^a-z]+", "_", r.get("status", "").lower()).strip("_")
         submittals.append({"id": r["id"], "spec_section": r.get("spec_section") or "not given", "equipment_id": tag,
                            "vendor_id": parties[key]["id"], "status": _STATUS.get(status, status), "due": due,
-                           "review_days": 0, "fab_lead_days": 0, "needed_for": ""})
+                           "review_days": 0, "fab_lead_days": 0, "needed_for": r.get("needed_for", "")})
     if not submittals and not errors:
         errors = ["the file has headings but no rows"]
     if errors:
