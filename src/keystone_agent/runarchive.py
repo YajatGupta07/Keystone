@@ -11,12 +11,12 @@ from pathlib import Path
 
 __all__ = ["archive_run", "check_archivable", "prune_archive", "unconfirmed_intents"]
 
-_RUN_FILES = ("ledger.db", "world.db", "run.json", "sim_state.json")
+_RUN_FILES = ("ledger.db", "world.db", "run.json", "slack_approvals.json", "webhooks.json", "sim_state.json")
 _DB_SUFFIXES = ("", "-wal", "-shm", "-journal")
 # everything a run writes into its directory; user files next to them are never moved
 _ARTIFACTS = (
     *(f + s for f in ("ledger.db", "world.db") for s in _DB_SUFFIXES),
-    "run.json", "sim_state.json", "sim_state.tmp", "playbooks",
+    "run.json", "slack_approvals.json", "webhooks.json", "sim_state.json", "sim_state.tmp", "playbooks",
 )
 _UNREADABLE = "<unreadable ledger>"
 _STAMP = "%Y%m%dT%H%M%S%fZ"

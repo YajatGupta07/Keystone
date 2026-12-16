@@ -26,8 +26,8 @@ DENY = ("x",)
 _MAX_BODY = 2500
 
 
-def _key(approval_id: str) -> str:
-    return external_key("slack-approval", approval_id)
+def _key(run_id: str, approval_id: str) -> str:
+    return external_key(run_id, f"slack-approval:{approval_id}")
 
 
 def _load(run_dir: Path) -> dict:
@@ -61,9 +61,9 @@ def _text(rec) -> str:
     return "\n".join(lines)
 
 
-def _reply(slack: SlackAdapter, channel: str, ts: str, aid: str, text: str, tag: str) -> None:
+def _reply(slack: SlackAdapter, channel: str, ts: str, aid: str, text: str, tag: str, run_id: str) -> None:
     try:
-        slack.post(channel, text, external_key("slack-approval-reply", f"{aid}:{tag}"), ts)
+        slack.post(channel, text, external_key(run_id, f"slack-approval-reply:{aid}:{tag}"), ts)
     except Exception as e:  # noqa: BLE001 - the ledger is the record; a lost reply is only cosmetic
         log.warning("slack approval %s: reply failed (%s)", aid, type(e).__name__)
 
@@ -75,17 +75,20 @@ def run_pass(sim, run_dir: Path, slack: SlackAdapter, approvers: tuple[str, ...]
         return 0
     run_dir = Path(run_dir)
     state = _load(run_dir)
+    if state.get("run_id") != sim.run_id:  # left by an earlier run in this dir: never reuse its messages
+        state = {"run_id": sim.run_id}
     waiting = set(sim.awaiting_approvals())
     recs = {r.approval_id: r for r in sim.engine.state(sim.job_id).intents.values() if r.approval_id}
     for aid in sorted(waiting):  # post: once per approval, found again after a crash
         if aid not in state:
-            ts = slack.find(channel, _key(aid)) or slack.post(channel, _text(recs[aid]), _key(aid))
+            key = _key(sim.run_id, aid)
+            ts = slack.find(channel, key) or slack.post(channel, _text(recs[aid]), key)
             state[aid] = {"ts": ts}
             _save(run_dir, state)
     bot = None
     decided = 0
     for aid, st in state.items():
-        if st.get("done"):
+        if aid == "run_id" or st.get("done"):
             continue
         if aid not in waiting:  # decided elsewhere (CLI, UI): stop watching
             st["done"] = True
@@ -108,7 +111,7 @@ def run_pass(sim, run_dir: Path, slack: SlackAdapter, approvers: tuple[str, ...]
                 st["conflict"] = True
                 _save(run_dir, state)
                 _reply(slack, channel, st["ts"], aid, "Both :white_check_mark: and :x: are on this message. "
-                       "Remove one so there is one decision.", "conflict")
+                       "Remove one so there is one decision.", "conflict", sim.run_id)
             continue
         st.pop("conflict", None)
         if not (ok or no):
@@ -130,5 +133,5 @@ def run_pass(sim, run_dir: Path, slack: SlackAdapter, approvers: tuple[str, ...]
         st["done"] = True
         _save(run_dir, state)
         decided += 1
-        _reply(slack, channel, st["ts"], aid, msg, "decision")
+        _reply(slack, channel, st["ts"], aid, msg, "decision", sim.run_id)
     return decided

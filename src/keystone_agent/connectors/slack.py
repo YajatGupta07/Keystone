@@ -105,13 +105,14 @@ class SlackAdapter:
 
     def find(self, channel: str, key: str) -> str | None:
         """ts of a message OUR BOT posted in ``channel`` with this key, else None. A message
-        without ``bot_id`` is never ours, whatever its metadata says."""
+        without ``bot_id``, or from another bot's user, is never ours, whatever its metadata says."""
         self._check(key)
+        me = self.bot_user()
         params = {"channel": channel, "include_all_metadata": "true", "limit": 200}
         for m in self._pages("conversations.history", params)[0]:
             meta = m.get("metadata")
             ev = meta.get("event_payload") if isinstance(meta, dict) else None
-            if m.get("bot_id") and isinstance(ev, dict) and ev.get("key") == key and isinstance(m.get("ts"), str):
+            if m.get("bot_id") and m.get("user") == me and isinstance(ev, dict) and ev.get("key") == key and isinstance(m.get("ts"), str):
                 return m["ts"]
         return None
 

@@ -58,3 +58,21 @@ def test_slack_down_does_not_fail_the_tick(tmp_path, monkeypatch):
 def test_command_explains_when_approvals_are_off(tmp_path):
     res = runner.invoke(app, ["slack-approvals", "--workdir", str(tmp_path)])
     assert res.exit_code == 2 and "slack_approvers" in res.output
+
+
+def test_shadow_run_posts_nothing_to_slack(tmp_path, monkeypatch):
+    fake = setup_slack(monkeypatch)
+    res = runner.invoke(app, ["daemon", A3_GOAL, "--workdir", str(tmp_path / "d"), "--shadow",
+                              "--config", str(write_config(tmp_path)), "--interval", "0",
+                              "--max-iterations", "2", "--start", "2027-01-11T09:00:00"])
+    assert res.exit_code == 0, res.output
+    assert fake.posts == []
+
+
+def test_daemon_shadow_on_an_existing_normal_run_is_refused(tmp_path):
+    base = ["daemon", "--workdir", str(tmp_path / "d"), "--config", str(write_config(tmp_path)),
+            "--interval", "0", "--max-iterations", "1"]
+    assert runner.invoke(app, [base[0], A3_GOAL, *base[1:], "--start", "2027-01-11T09:00:00"]).exit_code == 0
+    res = runner.invoke(app, [*base, "--shadow"])
+    assert res.exit_code != 0 and "not a shadow run" in res.output
+    assert "SHADOW" not in res.output.replace("not a shadow run", "")

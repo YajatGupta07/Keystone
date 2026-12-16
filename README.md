@@ -567,16 +567,19 @@ events = ["approval_needed", "report_ready"]  # default: all seven
 uv run keystone connect webhook   # type the signing secret (hidden prompt, stored owner-only)
 uv run keystone webhooks test     # sends one signed ping, prints the HTTP status
 ```
-Each request has `X-Keystone-Signature: sha256=<hex>`, `X-Keystone-Event` and
-`X-Keystone-Delivery` (the same id on a retry: dedupe on it). The body is `{event, run_id, job_id,
-seq, at, data}`. A failing endpoint is retried with backoff on a later tick and never blocks a run.
-Verify a request (5 lines):
+Each request has `X-Keystone-Signature: sha256=<hex>`, `X-Keystone-Timestamp` (unix seconds),
+`X-Keystone-Event` and `X-Keystone-Delivery` (the same id on a retry). The signature is an HMAC of
+`"<timestamp>." + raw body`. The body is `{event, run_id, job_id, seq, at, shadow, data}`; `shadow`
+is `true` for a `--shadow` run (drafts only, nothing was really sent), so a receiver can ignore
+it. A failing endpoint is retried with backoff on a later tick and never blocks a run.
+Verify a request (reject anything older than 5 minutes, and dedupe on `run_id` + `seq` + `event`
+from the signed body, since a retry can arrive twice):
 
 ```python
-import hashlib, hmac
-def valid(secret: str, raw_body: bytes, header: str) -> bool:
-    want = "sha256=" + hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(want, header)
+import hashlib, hmac, time
+def valid(secret: str, raw_body: bytes, sig: str, ts: str) -> bool:
+    want = "sha256=" + hmac.new(secret.encode(), ts.encode() + b"." + raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, sig) and abs(time.time() - int(ts)) < 300
 ```
 How both work, file by file: [`docs/walkthroughs/slack-approvals-and-webhooks.md`](docs/walkthroughs/slack-approvals-and-webhooks.md).
 

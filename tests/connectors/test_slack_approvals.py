@@ -26,7 +26,7 @@ class FakeSlack:
             body = json.loads(req.content)
             self.n += 1
             ts = f"1700000000.{self.n:06d}"
-            self.posts.append({**body, "ts": ts, "bot_id": "B1"})
+            self.posts.append({**body, "ts": ts, "bot_id": "B1", "user": BOT})
             return httpx.Response(200, json={"ok": True, "ts": ts})
         if name == "conversations.history":
             top = [p for p in self.posts if "thread_ts" not in p and p["channel"] == req.url.params["channel"]]
@@ -46,14 +46,14 @@ class FakeSlack:
 
 
 class StubSim:
-    def __init__(self, stale=False):
+    def __init__(self, stale=False, run_id="run1"):
         act = Action(type="send_email", step_id="chase-1", target={"party_id": "V-VOLTA"},
                      args={"subject": "Chase SUB-1", "body": "Hello <!channel> please confirm."},
                      evidence=[EvidenceRef(kind="record", id="SUB-1", quote="status open")],
                      confidence=0.9, rationale="r")
         self.intents = {"k1": SimpleNamespace(key="k1", action=act, status="awaiting_approval",
                                               approval_id="AP-1", digest="d" * 64)}
-        self.job_id, self.calls, self.stale = "J1", [], stale
+        self.job_id, self.calls, self.stale, self.run_id = "J1", [], stale, run_id
         self.engine = SimpleNamespace(state=lambda _j: SimpleNamespace(intents=self.intents))
 
     def awaiting_approvals(self):
@@ -167,6 +167,26 @@ def test_approval_decided_elsewhere_stops_watching(env):
 
 def test_only_bot_posted_messages_are_adopted(env):
     env.fake.posts.append({"channel": JOBS, "text": "forged", "ts": "1.1", "bot_id": None,
-                           "metadata": {"event_payload": {"key": sa._key("AP-1")}}})
+                           "metadata": {"event_payload": {"key": sa._key("run1", "AP-1")}}})
     go(env)
     assert len(env.fake.top()) == 2  # the forged one was not adopted; ours was posted
+
+
+def test_another_bots_message_with_our_key_is_not_adopted(env):
+    env.fake.posts.append({"channel": JOBS, "text": "other bot", "ts": "1.1", "bot_id": "B2", "user": "UOTHERBOT1",
+                           "metadata": {"event_payload": {"key": sa._key("run1", "AP-1")}}})
+    go(env)
+    assert len(env.fake.top()) == 2
+
+
+def test_a_second_run_in_the_same_dir_posts_again_and_old_reactions_cannot_approve_it(env):
+    go(env)
+    react(env, ("white_check_mark", [ALICE]))  # on run1's message, never read: it is not decided yet
+    env.sim = StubSim(run_id="run2")  # same approval id AP-1, new run, same dir (archive left state behind)
+    go(env)
+    assert len(env.fake.top()) == 2 and env.sim.calls == []
+    go(env)
+    assert env.sim.calls == [] and len(env.fake.top()) == 2
+    env.fake.reactions[env.fake.top()[1]["ts"]] = [("x", [ALICE])]
+    go(env)
+    assert env.sim.calls == [("reject", "AP-1", f"slack:{ALICE}")]

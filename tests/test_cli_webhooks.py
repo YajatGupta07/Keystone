@@ -23,7 +23,8 @@ def setup_hooks(tmp_path, monkeypatch, statuses=None):
     got = []
 
     def handler(req):
-        want = "sha256=" + hmac.new(SECRET.encode(), req.content, hashlib.sha256).hexdigest()
+        signed = (req.headers["x-keystone-timestamp"] + ".").encode() + req.content
+        want = "sha256=" + hmac.new(SECRET.encode(), signed, hashlib.sha256).hexdigest()
         assert req.headers["x-keystone-signature"] == want
         got.append(json.loads(req.content))
         return httpx.Response((statuses or [204]).pop(0) if statuses else 204)
@@ -72,3 +73,11 @@ def test_daemon_tick_pushes(tmp_path, monkeypatch):
                               "--interval", "0", "--max-iterations", "1", "--start", "2027-01-11T09:00:00"])
     assert res.exit_code == 0, res.output
     assert got
+
+
+def test_connectors_status_hides_url_userinfo(tmp_path):
+    (config.DEFAULT_DIR).mkdir(parents=True, exist_ok=True)
+    (config.DEFAULT_DIR / "connectors.toml").write_text(
+        '[webhooks]\nurl = "https://user:tok3n@hooks.example.test:8443/in"\n', encoding="utf-8")
+    out = runner.invoke(app, ["connectors", "status"]).output
+    assert "hooks.example.test" in out and "tok3n" not in out and "user" not in out.replace("hooks", "")

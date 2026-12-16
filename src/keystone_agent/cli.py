@@ -43,6 +43,7 @@ import webbrowser
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 import httpx
 import typer
@@ -585,7 +586,9 @@ def _slack_client() -> httpx.Client:
 
 def _slack_approvals(sim: Simulation, run_dir: Path) -> int:
     """Post waiting approvals to Slack and act on reactions. Never raises: Slack down must not
-    stop a daemon tick. Returns the decisions made."""
+    stop a daemon tick. Returns the decisions made. Shadow runs never post: nothing leaves."""
+    if sim.shadow:
+        return 0
     try:
         ccfg = load_connector_config()
         client = _slack_client()
@@ -798,6 +801,8 @@ def daemon(
         raise typer.BadParameter("this run already exists: drop the goal/--seed/--start, or use a new --workdir")
     if not resuming and not goal:
         raise typer.BadParameter("a goal is needed to start a new daemon run")
+    if resuming and shadow and not _is_shadow(run_dir):  # resume reads shadow from run.json only
+        raise typer.BadParameter("this run is not a shadow run; start one in a new --workdir")
     cfg = _load(config, profile, mode)
     setup_logging()
     stop = threading.Event()
@@ -820,7 +825,7 @@ def daemon(
             finally:
                 sim.close()
 
-    if shadow or _is_shadow(run_dir):
+    if _is_shadow(run_dir):
         typer.echo(SHADOW_BANNER)
     first = [True]  # the first tick after this process starts recovers (a crash may have left work half done)
 
@@ -1645,7 +1650,7 @@ def connectors_status() -> None:
     if "slack" in cfg.enabled:
         typer.echo(f"slack credential: {auth.slack_state()}")
     if cfg.webhooks:
-        host = cfg.webhooks.url.split("/")[2]  # the path often holds a token: show the host only
+        host = urlsplit(cfg.webhooks.url).hostname  # the path and userinfo can hold a token: host only
         typer.echo(f"webhooks: {host} ({len(cfg.webhooks.events)} events)")
     for pid, m in cfg.parties.items():
         chans = [c for c, v in (("gmail", m.email), ("slack", m.slack_user)) if v]

@@ -30,3 +30,20 @@ def test_facts_come_only_from_applied_update_records(tmp_path):
     sid = next(iter(facts))
     changes, _ = plan_sync([["Submittal No"], [sid]], "A1:Z", facts)
     assert {c.value for c in changes} >= {v for v, _ in facts[sid].values()}
+
+
+def test_a_bare_tab_name_means_that_tab_from_a1():
+    from keystone_agent.sheet_sync import _start
+
+    assert _start("Log") == ("Log!", 0, 1)
+    assert _start("Submittals!B3:Z") == ("Submittals!", 1, 3)
+    assert _start("A1:D9") == ("", 0, 1)
+
+
+def test_an_unparseable_range_is_a_clear_error():
+    import pytest
+
+    from keystone_agent.sheet_sync import ImportErrors, _start
+
+    with pytest.raises(ImportErrors, match="cannot read the range"):
+        _start("Tab!A1x")

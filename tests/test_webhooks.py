@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import logging
+import time
 from datetime import datetime
 
 import httpx
@@ -51,8 +52,10 @@ class Receiver:
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         body = req.content
-        want = "sha256=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+        signed = (req.headers["x-keystone-timestamp"] + ".").encode() + body
+        want = "sha256=" + hmac.new(SECRET.encode(), signed, hashlib.sha256).hexdigest()
         assert req.headers["x-keystone-signature"] == want
+        assert abs(int(req.headers["x-keystone-timestamp"]) - time.time()) < 60
         self.got.append((req.headers, json.loads(body)))
         return httpx.Response(self.statuses.pop(0) if self.statuses else 204)
 
@@ -155,3 +158,24 @@ def test_cursor_skips_trailing_unwanted_events(tmp_path):
     webhooks.deliver_pending(rd, WebhookConfig(URL, ("approval_needed",)), client(recv), secret=SECRET)
     assert json.loads((rd / "webhooks.json").read_text())["seq"] == 8
     assert len(recv.got) == 1
+
+
+def test_every_payload_says_whether_the_run_is_shadow(tmp_path):
+    rd, recv = run_dir(tmp_path), Receiver()
+    webhooks.deliver_pending(rd, CFG, client(recv), secret=SECRET)
+    assert {b["shadow"] for _, b in recv.got} == {False}
+    (tmp_path / "s").mkdir()
+    other, recv2 = run_dir(tmp_path / "s"), Receiver()
+    (other / "run.json").write_text(json.dumps({"run_id": "run1", "shadow": True}))
+    webhooks.deliver_pending(other, CFG, client(recv2), secret=SECRET)
+    assert recv2.got and {b["shadow"] for _, b in recv2.got} == {True}
+
+
+def test_a_new_run_in_the_same_dir_delivers_from_seq_1(tmp_path):
+    rd, recv = run_dir(tmp_path), Receiver()
+    webhooks.deliver_pending(rd, CFG, client(recv), secret=SECRET)
+    first = len(recv.got)
+    (rd / "run.json").write_text(json.dumps({"run_id": "run2"}))  # same ledger, new run id
+    webhooks.deliver_pending(rd, CFG, client(recv), secret=SECRET)
+    assert len(recv.got) == 2 * first and recv.got[first][1]["run_id"] == "run2"
+    assert json.loads((rd / "webhooks.json").read_text())["run_id"] == "run2"

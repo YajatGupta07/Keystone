@@ -141,3 +141,7 @@ def test_failed_move_rolls_back_and_names_the_dir(tmp_path, monkeypatch):
         archive_run(tmp_path / "X", keep=5)
     assert (tmp_path / "X" / "run.json").is_file() and (tmp_path / "X" / "world.db").is_file()
     assert not (tmp_path / "archive").exists()
+
+
+def test_slack_and_webhook_state_move_with_the_run():
+    assert {"slack_approvals.json", "webhooks.json"} <= set(runarchive._ARTIFACTS)

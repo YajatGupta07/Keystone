@@ -73,15 +73,18 @@ def _events_of(e: LedgerEvent, intents: dict[str, dict], approvals: dict[str, st
     return []
 
 
-def _sign(secret: str, body: bytes) -> str:
-    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+def _sign(secret: str, ts: str, body: bytes) -> str:
+    """HMAC over ``"<ts>." + body``: the timestamp is signed, so a captured request cannot be
+    replayed later with a fresh one."""
+    return "sha256=" + hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
 
 
 def _post(client: httpx.Client, cfg: WebhookConfig, secret: str, payload: dict, delivery: str) -> int:
     body = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ts = str(int(time.time()))
     r = client.post(cfg.url, content=body, timeout=TIMEOUT, headers={
         "Content-Type": "application/json", "User-Agent": "keystone-webhook",
-        "X-Keystone-Signature": _sign(secret, body),
+        "X-Keystone-Timestamp": ts, "X-Keystone-Signature": _sign(secret, ts, body),
         "X-Keystone-Event": payload["event"], "X-Keystone-Delivery": delivery})
     return r.status_code
 
@@ -112,10 +115,13 @@ def deliver_pending(
             log.warning("webhooks configured but no secret file: run `keystone connect webhook`")
         return 0
     now = time.time() if now is None else now
+    meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    run_id, shadow = meta["run_id"], bool(meta.get("shadow"))
     state = _load(run_dir)
+    if state.get("run_id") != run_id:  # a cursor left by an earlier run in this dir: start from seq 1
+        state = {"run_id": run_id}
     if now < state.get("next_at", 0):
         return 0
-    run_id = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["run_id"]
     led = Ledger(run_dir / "ledger.db")
     try:
         events = led.events()
@@ -131,7 +137,7 @@ def deliver_pending(
             if name not in cfg.events:
                 continue
             payload = {"event": name, "run_id": run_id, "job_id": e.job_id, "seq": e.seq,
-                       "at": e.wall_time.isoformat(), "data": data}
+                       "at": e.wall_time.isoformat(), "shadow": shadow, "data": data}
             delivery = hashlib.sha256(f"{run_id}:{e.seq}:{name}".encode()).hexdigest()
             try:
                 status = _post(client, cfg, secret, payload, delivery)
@@ -158,7 +164,7 @@ def deliver_pending(
 def send_ping(cfg: WebhookConfig, client: httpx.Client, secret: str) -> int:
     """One signed ``ping``; returns the receiver's HTTP status."""
     payload = {"event": "ping", "run_id": "ping", "job_id": "ping", "seq": 0,
-               "at": datetime.now(UTC).isoformat(), "data": {}}
+               "at": datetime.now(UTC).isoformat(), "shadow": False, "data": {}}
     return _post(client, cfg, secret, payload, hashlib.sha256(payload["at"].encode()).hexdigest())
 
 

@@ -58,7 +58,10 @@ def _letters(n: int) -> str:  # 0 -> A, 26 -> AA
 
 def _start(a1: str) -> tuple[str, int, int]:
     """Sheet prefix ("Tab!" or ""), first column index and first row number of a range."""
-    m = re.fullmatch(r"(?:(?P<tab>.+)!)?(?:(?P<col>[A-Za-z]+)(?P<row>\d*))?(?::.*)?", a1.strip())
+    a1 = a1.strip()
+    if "!" not in a1 and ":" not in a1 and not re.fullmatch(r"[A-Za-z]+\d+", a1):
+        a1 += "!A1"  # a bare name is a tab, not column letters
+    m = re.fullmatch(r"(?:(?P<tab>.+)!)?(?:(?P<col>[A-Za-z]+)(?P<row>\d*))?(?::.*)?", a1)
     if not m:
         raise ImportErrors([f"cannot read the range {a1!r}; use e.g. 'Submittals!A1:Z'"])
     col = 0

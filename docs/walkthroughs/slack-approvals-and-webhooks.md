@@ -18,7 +18,8 @@ host. Reactions are read with the bot token we already use, so it works from a l
   1. For each waiting approval with no entry in our state: look for our message by key
      (`find`); if there is none, post it. The key is a hash of the approval id, so a crash between
      posting and saving the state means the next pass finds the message instead of posting twice.
-  2. Save `{approval id: message ts}` to `slack_approvals.json` in the run dir. A file, not a
+  2. Save `{approval id: message ts}` plus the `run_id` to `slack_approvals.json` in the run dir
+     (message keys are run-scoped, and a different run id resets the file; shadow runs never post). A file, not a
      ledger event: it is bookkeeping about Slack, not a fact about the job. The ledger stays
      exactly what the engine wrote.
   3. For each open message read the reactions. Drop the bot and anyone not in `slack_approvers`
@@ -53,7 +54,11 @@ sheet, anything, if Keystone can call a URL.
     an escalation is `refusal` if the engine classifies it as a refusal (same classifier as
     `keystone refusals`), else `escalation`; a stale approval is a `refusal`; the report is
     `report_ready` and `job_finished`.
-  - Signing: HMAC-SHA256 of the exact body bytes, header `X-Keystone-Signature: sha256=<hex>`.
+  - Signing: HMAC-SHA256 of `"<ts>." + body`, headers `X-Keystone-Signature: sha256=<hex>` and
+    `X-Keystone-Timestamp` (unix seconds). The receiver rejects requests older than 5 minutes
+    (a captured request cannot be replayed later) and dedupes on `run_id` + `seq` + `event`.
+  - Every body carries `"shadow": true/false` from `run.json`; shadow runs have drafts only.
+  - The cursor file also stores the `run_id`; a different run in the same dir starts from seq 1.
   - Delivery id: a hash of run id, ledger seq and event name, so a re-send has the same id.
   - Cursor and backoff: `webhooks.json` in the run dir stores the last fully delivered seq. It
     moves only after a 2xx. The first failure stops the pass (order is kept) and sets a wait of
