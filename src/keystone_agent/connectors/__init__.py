@@ -44,3 +44,22 @@ def build_adapters(config: ConnectorConfig) -> dict:
             config.slack_jobs_channel,
         )
     return adapters
+
+
+def build_approvals_slack(config: ConnectorConfig, client=None):
+    """The Slack adapter for reaction approvals, or None unless ``slack_approvers`` and
+    ``slack_jobs_channel`` are both set. It does not need ``slack`` in ``enabled``: approvals
+    are a separate switch from the team-message channel."""
+    if not config.slack_approvers or not config.slack_jobs_channel:
+        return None
+    from keystone_agent.connectors import auth
+    from keystone_agent.connectors.base import ConnectorAuthError
+    from keystone_agent.connectors.slack import SlackAdapter
+
+    def token() -> str:
+        if not (t := auth.slack_token()):
+            raise ConnectorAuthError("no Slack token: run `keystone connect slack`", "slack")
+        return t
+
+    return SlackAdapter(token, config.slack_team_channel or config.slack_jobs_channel,
+                        config.slack_jobs_channel, client=client)

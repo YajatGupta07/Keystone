@@ -480,6 +480,56 @@ all-internal meetings go out directly. No reply is made up on their behalf. How 
 
 ---
 
+## Connect it to your tools
+
+Two integrations that work behind a laptop firewall: no public URL, no inbound port.
+
+**Approve from Slack (reactions).** When a run is waiting on a Tier-2 action, Keystone posts one
+message per approval to `slack_jobs_channel` (action, recipient, the exact subject and text, the
+evidence quotes, the approval id). A person in `slack_approvers` reacts :white_check_mark: to
+approve or :x: to deny. Reactions from anyone else, or from the bot itself, are ignored and
+logged; both reactions on one message does nothing and Keystone asks for one decision. The
+ledger records `slack:<user id>` as the approver, and a stale approval (the world changed after it
+was asked) is not sent, with the reason in the thread. A daemon does this every tick; for
+`keystone job` runs use `keystone slack-approvals --workdir runs/job`.
+
+```toml
+# ~/.config/keystone/connectors.toml
+slack_jobs_channel = "C0000000001"
+slack_approvers = ["U0000000000"]
+```
+Bot scopes: `reactions:read`, `chat:write`, `channels:history` (add `groups:history` for a private
+channel). Invite the bot to the jobs channel. Real Block Kit buttons would need a public HTTPS
+endpoint; reactions need only the bot token you already have.
+
+**Signed webhooks (Zapier, n8n, Power Automate, anything).** Keystone POSTs ledger events as JSON
+to your URL: `approval_needed`, `approval_decided`, `date_recorded`, `escalation`, `report_ready`,
+`job_finished`, `refusal`.
+
+```toml
+[webhooks]
+url = "https://hooks.example.test/keystone"   # https only; http only for localhost
+events = ["approval_needed", "report_ready"]  # default: all seven
+```
+```bash
+uv run keystone connect webhook   # type the signing secret (hidden prompt, stored owner-only)
+uv run keystone webhooks test     # sends one signed ping, prints the HTTP status
+```
+Each request has `X-Keystone-Signature: sha256=<hex>`, `X-Keystone-Event` and
+`X-Keystone-Delivery` (the same id on a retry: dedupe on it). The body is `{event, run_id, job_id,
+seq, at, data}`. A failing endpoint is retried with backoff on a later tick and never blocks a run.
+Verify a request (5 lines):
+
+```python
+import hashlib, hmac
+def valid(secret: str, raw_body: bytes, header: str) -> bool:
+    want = "sha256=" + hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, header)
+```
+How both work, file by file: [`docs/walkthroughs/slack-approvals-and-webhooks.md`](docs/walkthroughs/slack-approvals-and-webhooks.md).
+
+---
+
 ## How it works
 
 ```
