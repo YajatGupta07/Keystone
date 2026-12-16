@@ -56,7 +56,7 @@ class Page:
 
 @pytest.fixture
 def make(tmp_path, monkeypatch):
-    for key in ("GROQ_API_KEY", "GEMINI_API_KEY"):
+    for key in ("GROQ_API_KEY", "GROQ_API_KEYS", "GEMINI_API_KEY", "GEMINI_API_KEYS"):
         monkeypatch.delenv(key, raising=False)
     open_pages = []
 
