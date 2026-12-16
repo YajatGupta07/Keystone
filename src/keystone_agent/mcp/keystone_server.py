@@ -190,6 +190,30 @@ class InjectResult(BaseModel):
     status: SimStatus
 
 
+class VendorRow(BaseModel):
+    vendor: str
+    org: str | None = None
+    label: str  # unresponsive | watch | reliable | insufficient data (rule in label_rule)
+    chases_sent: int
+    chases_drafted: int  # shadow runs: chases kept as drafts, never sent
+    replies_received: int
+    median_reply_hours: float | None = None  # None = n/a (no reply to a sent chase)
+    reply_time_basis: str
+    promises_recorded: int
+    promises_kept: int
+    promises_slipped: int
+    promises_unknown: int
+    silence_escalations: int
+    bank_change_flags: int
+    refs: dict  # the ledger / message refs each count came from
+
+
+class VendorScores(BaseModel):
+    runs: list[str]
+    vendors: list[VendorRow]
+    label_rule: str
+
+
 class RefusalList(BaseModel):
     refusals: list[Refusal]
 
@@ -446,6 +470,15 @@ def build_keystone_server(host: Host) -> MCPServer:
         escalations raised. `notes` names anything the record does not hold. An unknown
         ref is a tool error."""
         return Explanation(**tool_call(lambda: host.explain(ref, job_id)))
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def vendor_scores(runs: list[str] | None = None) -> VendorScores:
+        """How reliable is each vendor, from what Keystone's runs recorded: chases sent, replies
+        and median reply time (plain hours), promised dates kept / slipped / unknown, silence
+        escalations and bank-change flags, each with the ledger refs it was counted from. Counts
+        and "n/a" only, no invented score; `label` follows the rule in `label_rule`. `runs`
+        names run folders under the workdir (default: the loaded run). Read-only."""
+        return VendorScores(**tool_call(lambda: host.vendor_scores(runs)))
 
     @mcp.tool(annotations=READ_ONLY)
     async def list_refusals(job_id: str | None = None) -> RefusalList:

@@ -47,6 +47,7 @@ from keystone_agent.runtime.playbooks import default_playbooks
 from keystone_agent.runtime.policy import PolicyRecord, RateLimit, RequireBefore, action_items
 from keystone_agent.runtime.state import IntentRecord
 from keystone_agent.specialists.extract import has_id
+from keystone_agent.vendors import vendor_scores
 from keystone_agent.world.service import WorldService
 from keystone_agent.world.store import ENTITIES
 
@@ -629,6 +630,19 @@ class Host:
 
     def receipt(self) -> dict:
         return receipt(self.sim.workdir)
+
+    def vendor_scores(self, runs: list[str] | None = None) -> dict:
+        """Per-vendor reliability counts (``vendors.py``) from the loaded run, or from the named
+        run folders. A name is a folder under the workdir: nothing outside it is ever read."""
+        root = self.workdir.resolve()
+        if not runs:
+            dirs = [self.sim.workdir]
+        else:
+            dirs = [(root / r).resolve() for r in runs]
+            for d in dirs:
+                if root not in d.parents or not (d / "ledger.db").is_file():
+                    raise ValueError(f"no run {d.name!r} under the workdir")
+        return vendor_scores(dirs)
 
     # ---- why: explain and refusals (R49) -------------------------------------------
 

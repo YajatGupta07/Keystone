@@ -912,6 +912,25 @@ def receipt(
         raise typer.Exit(1)
 
 
+@app.command()
+def vendors(
+    workdir: Annotated[list[Path] | None, typer.Option(
+        help="A run directory; repeat for several (default runs/job, else runs/daemon).")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON (with the ledger refs).")] = False,
+) -> None:
+    """How reliable is each vendor, from what your runs recorded: chases, replies, median reply
+    time, promises kept or slipped, silence and bank-change flags. Counts only, no invented
+    score. Reads only."""
+    from keystone_agent.vendors import render_text, vendor_scores
+
+    try:
+        rep = vendor_scores(workdir or [_default_run()])
+    except RunMissing as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    typer.echo(json.dumps(rep, indent=2) if as_json else render_text(rep))
+
+
 @app.command("shadow-report")
 def shadow_report_cmd(
     workdir: WorkdirOpt = None,
