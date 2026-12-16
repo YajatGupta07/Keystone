@@ -11,7 +11,7 @@ job, emails vendors (after a human approves), reads their replies, updates the s
 computes schedule risk with an exact critical-path model, and reports back. It keeps going across
 simulated days (late replies, silence, outages, duplicate mail, being killed and restarted) and
 never sends the same email twice. Everything runs inside **Project Alpha**, a synthetic project
-world: every vendor, person and address is fictional (`@example.test`).
+world: every vendor, person and address is fictional 
 
 Live held-out results: [`docs/RESULTS.md`](docs/RESULTS.md).
 
