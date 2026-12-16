@@ -47,6 +47,7 @@ from keystone_agent.runtime.playbooks import default_playbooks
 from keystone_agent.runtime.policy import PolicyRecord, RateLimit, RequireBefore, action_items
 from keystone_agent.runtime.state import IntentRecord
 from keystone_agent.specialists.extract import has_id
+from keystone_agent.vendors import vendor_scores
 from keystone_agent.world.service import WorldService
 from keystone_agent.world.store import ENTITIES
 
@@ -179,14 +180,16 @@ class Host:
 
     def load_scenario(
         self, scenario_id: str, seed: int | None = None, auto_approve: bool = False,
-        live_channels: bool = False, force: bool = False,
+        live_channels: bool = False, force: bool = False, shadow: bool = False,
     ) -> dict:
         """Load ``scenarios/<id>`` into a fresh run directory (any previous run there is moved
         to ``<workdir>/archive/<UTC time>/``; a ValueError if it has unconfirmed outbox intents
         and ``force`` is False). ``auto_approve=False`` (the default) leaves every Tier-2 approval to
         the caller; True approves after the scenario's delay. ``live_channels=True`` wires the
         real Gmail/Calendar/Slack channels from ``connectors.toml`` (mapped parties become real
-        people); it is a ValueError when there is no config."""
+        people); it is a ValueError when there is no config. ``shadow=True`` is a zero-risk pilot: nothing is
+        ever sent, every outgoing action is kept as a draft, approvals are automatic (the run
+        stays shadow across restarts)."""
         connectors = None
         if live_channels:
             if self.fake and self.connectors is None:  # no real mail, calendar or Slack from a scripted policy (injected adapters are the caller's)
@@ -219,6 +222,7 @@ class Host:
             repo_root=self.repo_root,
             specialists=self.specialists,
             connectors=connectors,
+            shadow=shadow,
         )
         self._scenario_id, self._seed = scenario.id, seed
         return {
@@ -229,6 +233,7 @@ class Host:
             "auto_approve": self._sim.auto_approve,
             "seed": seed,
             "fake": self.fake,
+            "shadow": self._sim.shadow,
         }
 
     def load_project(
@@ -625,6 +630,19 @@ class Host:
 
     def receipt(self) -> dict:
         return receipt(self.sim.workdir)
+
+    def vendor_scores(self, runs: list[str] | None = None) -> dict:
+        """Per-vendor reliability counts (``vendors.py``) from the loaded run, or from the named
+        run folders. A name is a folder under the workdir: nothing outside it is ever read."""
+        root = self.workdir.resolve()
+        if not runs:
+            dirs = [self.sim.workdir]
+        else:
+            dirs = [(root / r).resolve() for r in runs]
+            for d in dirs:
+                if root not in d.parents or not (d / "ledger.db").is_file():
+                    raise ValueError(f"no run {d.name!r} under the workdir")
+        return vendor_scores(dirs)
 
     # ---- why: explain and refusals (R49) -------------------------------------------
 

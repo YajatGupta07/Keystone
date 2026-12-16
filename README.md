@@ -205,6 +205,35 @@ uv run keystone run A3-late-submittals --profile groq --crash-at after_execute:s
 Exit codes for `run`: **0** all checkpoints pass with no violations, **1** something failed,
 **2** the run needed a model it could not reach.
 
+## Pilot safely and measure
+
+Two read-and-learn tools for trying Keystone on a real company without risk.
+
+**Shadow mode: nothing leaves.** Add `--shadow` to `keystone job` or `keystone daemon` (or
+`shadow=true` on the MCP `sim_load_scenario`). Keystone reads your real inbox as usual, but every
+email, Slack post, calendar invite or PO is kept as a **draft** in the ledger: full text, who it
+was for, the evidence, and the time it would have gone. Approvals are granted automatically
+because nothing can leave (the ledger says so). A shadow run stays shadow after a crash, a
+restart or `keystone approve`: the flag lives in `run.json` and cannot be switched off. Every
+output says `SHADOW: nothing was sent`. After a week:
+
+```
+uv run keystone daemon "chase late submittals" --seed my.json --shadow
+uv run keystone shadow-report --workdir runs/daemon --out shadow.md
+```
+
+The report lists, per submittal, when Keystone would have first chased, the due date and how
+late the item was then, each draft with its evidence, and what it would have escalated and why.
+It uses only recorded facts: it never projects savings.
+
+**Vendor scores: every chase becomes data.** `uv run keystone vendors --workdir runs/job
+[--workdir runs/other] [--json]` (also the MCP tool `vendor_scores`) counts, per vendor: chases
+sent, replies, median reply time (plain hours), promised dates kept, slipped or unknown,
+silence escalations and bank-change flags. Each count carries the ledger refs it came from. There
+is no 0 to 100 score: with little data you see counts and `n/a`. A one-word label follows a fixed
+rule (unresponsive, watch, reliable, insufficient data), printed with the result. Walkthrough:
+`docs/walkthroughs/shadow-and-vendor-scores.md`.
+
 ## Connect it to Amber or any MCP client
 
 Keystone is an MCP server. Start it on stdio, which is what most clients launch themselves:

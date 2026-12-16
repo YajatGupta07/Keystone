@@ -83,6 +83,7 @@ from keystone_agent.receipt import check_receipt
 from keystone_agent.receipt import receipt as make_receipt
 from keystone_agent.runarchive import archive_run
 from keystone_agent.runtime.ledger import EventKind
+from keystone_agent.runtime.outbox import SHADOW_LOCAL_TYPES
 from keystone_agent.runtime.specialists_client import McpSpecialists
 from keystone_agent.story import HINT, RunMissing, load_run, render_story
 
@@ -548,7 +549,8 @@ def _job_lines(sim: Simulation) -> list[str]:
     route = next((e.payload["routed_by"] for e in events if e.kind is EventKind.specialist_call
                   and e.payload.get("name") == "jobspec_validate"), None)
     general = any(e.kind is EventKind.engine_note and "general" in e.payload for e in events)
-    lines = [f"job {sim.job_id}: {state.goal}",
+    lines = [SHADOW_BANNER] if sim.shadow else []
+    lines += [f"job {sim.job_id}: {state.goal}",
              f"route: {'general agent (no playbook fits)' if general else route or 'built-in path'}",
              f"status: {state.status}"]
     if state.plan:
@@ -562,7 +564,8 @@ def _job_lines(sim: Simulation) -> list[str]:
         what = a.args.get("subject") or a.args.get("text") or json.dumps(a.args)[:80]
         to = a.target.get("party_id") or a.target.get("id") or ""
         lines.append(f"action: {a.type} {to} \"{what}\" -> {i.status}"
-                     + (f" (approval {i.approval_id})" if i.status == "awaiting_approval" else ""))
+                     + (f" (approval {i.approval_id})" if i.status == "awaiting_approval" else "")
+                     + (" [shadow: drafted, not sent]" if sim.shadow and a.type not in SHADOW_LOCAL_TYPES else ""))
     for x in state.escalations:
         lines.append(f"question for a person [{x.reason}]: {x.question}")
     if state.report:
@@ -613,6 +616,16 @@ def _push_webhooks(run_dir: Path) -> None:
         webhooks.push(run_dir, ccfg, client)
     finally:
         client.close()
+
+
+SHADOW_BANNER = "SHADOW: nothing was sent. Every outgoing action is kept as a draft; see `keystone shadow-report`."
+
+
+def _is_shadow(run_dir: Path) -> bool:
+    try:
+        return bool(json.loads((run_dir / "run.json").read_text()).get("shadow"))
+    except (OSError, ValueError):
+        return False
 
 
 _JOB_FILE = "job.json"  # a `job` run's goal, seeds, start and days (as daemon.json), plus its model config
@@ -673,6 +686,10 @@ def job(
     auto_approve: Annotated[
         bool, typer.Option(help="Simulation only: approve every action 2 h after it is asked.")
     ] = False,
+    shadow: Annotated[
+        bool, typer.Option(help="Pilot safely: nothing is ever sent. Every email, post, invite or PO "
+                           "is recorded as a draft (see `keystone shadow-report`); approvals are automatic.")
+    ] = False,
     mode: Annotated[str, typer.Option(help="live or record.")] = "live",
     workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/job).")] = None,
     config: ConfigOpt = None,
@@ -695,14 +712,14 @@ def job(
     with _locked(run_dir):
         _archive_previous_run(run_dir, force)
         planner, extractor = build_gateways(cfg, "job", mode, REPO_ROOT)  # type: ignore[arg-type]
-        sim = Simulation(scenario, run_dir, planner, extractor, repo_root=REPO_ROOT)
+        sim = Simulation(scenario, run_dir, planner, extractor, repo_root=REPO_ROOT, shadow=shadow)
         meta = {"goal": goal, "seeds": [str(p.resolve()) for p in seed or []], "start": start, "days": days,
                 "profile": cfg.profile, "config": str(config.resolve()) if config else None}
         (run_dir / _DAEMON_FILE).unlink(missing_ok=True)  # an archived daemon's settings are not this job's
         (run_dir / _JOB_FILE).write_text(json.dumps(meta), encoding="utf-8")  # lets approve reopen it
         try:
             sim.start_job()
-            sim.step_until(until_quiet=not auto_approve)
+            sim.step_until(until_quiet=not (auto_approve or shadow))
             for line in _job_lines(sim):
                 typer.echo(line)
             for line in _job_next(sim, run_dir):
@@ -752,6 +769,10 @@ def daemon(
     interval: Annotated[float, typer.Option(help="Seconds between ticks.")] = 300,
     days: Annotated[int, typer.Option(help="How long the job may run, in days.")] = 365,
     max_iterations: Annotated[int | None, typer.Option(help="Stop after this many ticks (default: run until stopped).")] = None,
+    shadow: Annotated[
+        bool, typer.Option(help="Pilot safely: nothing is ever sent. Every email, post, invite or PO "
+                           "is recorded as a draft (see `keystone shadow-report`); approvals are automatic.")
+    ] = False,
     mode: Annotated[str, typer.Option(help="live or record.")] = "live",
     workdir: Annotated[Path | None, typer.Option(help="Run directory (default runs/daemon).")] = None,
     config: ConfigOpt = None,
@@ -793,12 +814,14 @@ def daemon(
             (run_dir / _DAEMON_FILE).write_text(json.dumps(meta), encoding="utf-8")
             ccfg = load_connector_config()
             sim = Simulation(_daemon_scenario(run_dir), run_dir, planner, extractor, repo_root=REPO_ROOT,
-                             connectors=(ccfg, build_adapters(ccfg)) if ccfg else None)
+                             connectors=(ccfg, build_adapters(ccfg)) if ccfg else None, shadow=shadow)
             try:
                 sim.start_job()
             finally:
                 sim.close()
 
+    if shadow or _is_shadow(run_dir):
+        typer.echo(SHADOW_BANNER)
     first = [True]  # the first tick after this process starts recovers (a crash may have left work half done)
 
     def tick() -> str:
@@ -1067,6 +1090,8 @@ def receipt(
     except (OSError, ValueError, KeyError, TypeError) as e:
         typer.echo(f"{check}: not a receipt ({e})", err=True)
         raise typer.Exit(2) from None
+    if r.get("shadow"):
+        typer.echo(SHADOW_BANNER)
     for c in r["checks"]:
         typer.echo(f"{'FAIL' if c['problems'] else 'ok  '}  {c['check']}")
         for p in c["problems"]:
@@ -1081,6 +1106,50 @@ def receipt(
         typer.echo(f"wrote {out}")
     if not r["ok"] or same is False:
         raise typer.Exit(1)
+
+
+@app.command()
+def vendors(
+    workdir: Annotated[list[Path] | None, typer.Option(
+        help="A run directory; repeat for several (default runs/job, else runs/daemon).")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON (with the ledger refs).")] = False,
+) -> None:
+    """How reliable is each vendor, from what your runs recorded: chases, replies, median reply
+    time, promises kept or slipped, silence and bank-change flags. Counts only, no invented
+    score. Reads only."""
+    from keystone_agent.vendors import render_text, vendor_scores
+
+    try:
+        rep = vendor_scores(workdir or [_default_run()])
+    except RunMissing as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    typer.echo(json.dumps(rep, indent=2) if as_json else render_text(rep))
+
+
+@app.command("shadow-report")
+def shadow_report_cmd(
+    workdir: WorkdirOpt = None,
+    out: Annotated[Path | None, typer.Option(help="Write the report here as Markdown.")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON instead of Markdown.")] = False,
+) -> None:
+    """What a `--shadow` run would have done, per submittal: when it would have first chased,
+    how late the item was then, each draft with its evidence, and what it would have escalated.
+    Reads only; nothing was ever sent."""
+    from keystone_agent.shadow import render_markdown, shadow_report
+
+    run_dir = workdir if workdir is not None else _default_run()
+    try:
+        rep = shadow_report(run_dir)
+    except RunMissing as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
+    text = json.dumps(rep, indent=2) if as_json else render_markdown(rep)
+    if out is not None:
+        out.write_text(text, encoding="utf-8")
+        typer.echo(f"wrote {out}")
+    else:
+        typer.echo(text)
 
 
 @app.command()

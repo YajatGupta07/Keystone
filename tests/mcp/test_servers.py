@@ -38,6 +38,7 @@ KEYSTONE_TOOLS = {
     "explain",
     "get_receipt",
     "list_refusals",
+    "vendor_scores",
     "list_playbooks",
     "approve_plan",
     "reject_plan",
@@ -1155,3 +1156,15 @@ async def test_records_query_filter_named_entity_is_a_tool_error(host):
             "records_query", {"entity": "submittal", "filters": {"entity": "x"}}
         )
     assert result.is_error and "entity" in result.content[0].text
+
+
+@pytest.mark.anyio
+async def test_vendor_scores_tool_is_read_only_and_confined(host):
+    async with Client(build_keystone_server(host)) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+        assert tools["vendor_scores"].annotations.read_only_hint is True
+        await call(c, "sim_load_scenario", {"scenario_id": "A3"})
+        await call(c, "start_job")
+        out = await call(c, "vendor_scores")
+        assert {v["vendor"] for v in out["vendors"]} >= {"V-VOLTA", "V-STEADY"} and out["label_rule"]
+        assert (await c.call_tool("vendor_scores", {"runs": ["../../etc"]})).is_error

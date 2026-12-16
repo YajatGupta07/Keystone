@@ -96,8 +96,12 @@ def load_run(run_dir: Path) -> dict:
     finally:
         led.close()
         wld.close()
+    try:
+        shadow = bool(json.loads((run_dir / "run.json").read_text()).get("shadow"))
+    except (OSError, ValueError):
+        shadow = False
     return {"events": events, "messages": messages, "parties": parties, "policies": policies,
-            "meetings": meetings}
+            "meetings": meetings, "shadow": shadow}
 
 
 # ---------------------------------------------------------------- small html helpers
@@ -268,7 +272,11 @@ def _status(s: dict) -> str:
 
 def render_story(scenario: str, data: dict) -> str:
     """The whole run as one self-contained step-through page."""
-    return _page(scenario, **build_story(data))
+    page = _page(scenario, **build_story(data))
+    if data.get("shadow"):  # a pilot: say so before anything else
+        page = page.replace("<header>", "<header><p class='band'>SHADOW: nothing was sent. Every card "
+                            "below that looks like a send is a draft that stayed inside.</p>", 1)
+    return page
 
 
 _REASONS = {"approval_stale": "the records changed after it was drafted",
@@ -430,7 +438,8 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 s = slot(approvals.get(p.get("approval_id", ""), ""), ev)
                 if k == "approval_granted":
                     by = p.get("by")
-                    stats["auto" if by == "auto" else "human"] += 1
+                    auto = by == "auto" or str(by).startswith("shadow-auto")
+                    stats["auto" if auto else "human"] += 1
                     s["by"] = by
                     who = "you" if by == YOU else by
                     hours = 0.0
@@ -438,7 +447,8 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                         hours = (datetime.fromisoformat(ev["sim_time"])
                                  - datetime.fromisoformat(asked_at[p["approval_id"]])).total_seconds() / 3600
                     after = f" ({hours:g} simulated hours after it was asked)" if hours and by != "auto" else ""
-                    s["log"].append(("t", "auto-approved (simulation)" if by == "auto"
+                    s["log"].append(("t", "auto-approved (shadow: nothing is sent)" if str(by).startswith("shadow-auto")
+                                     else "auto-approved (simulation)" if by == "auto"
                                      else f"approved by {who}{after}"))
                 else:
                     s["log"].append(("t", "DENIED" + (f": {p['note']}" if p.get("note") else "")))
@@ -449,7 +459,9 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 r = p.get("result") or {}
                 mid = r.get("message_id")
                 s["bad"] = False
-                if r.get("duplicate"):
+                if r.get("shadow"):
+                    s["log"].append(("t", f"SHADOW: drafted, nothing was sent (would have gone {r.get('would_send_at')})"))
+                elif r.get("duplicate"):
                     s["dup"] = True
                     s["msg"] = s.get("msg") or mid
                     s["log"].append(("t", f"already sent {mid or s.get('msg')}, not resent"))
