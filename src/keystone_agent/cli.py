@@ -332,21 +332,56 @@ def run(
         raise typer.Exit(0 if ok else 1)
 
 
+def _sheets():
+    from keystone_agent.connectors.sheets import SheetsClient
+
+    return SheetsClient(lambda: auth.google_access_token(channel="sheets"))
+
+
+def _refused(sheet: str, e: Exception) -> str:
+    if "keystone connect" in str(e):  # the token itself says what to run
+        return f"sheet {sheet}: {e}"
+    return (f"sheet {sheet}: Google refused access ({e}). Run `keystone connect google --client-secrets "
+            "<your OAuth client json>`, approve Sheets, and share the sheet with that Google account.")
+
+
+def _sheet_rows(sheet: str, range_: str) -> list[list[str]]:
+    """The sheet's cells, or exit 2 with one clear line (no token, no access, no network)."""
+    from keystone_agent.connectors.base import ConnectorAuthError
+    from keystone_agent.harness.faults import ToolUnavailable
+
+    try:
+        return _sheets().read(sheet, range_)
+    except ConnectorAuthError as e:
+        typer.echo(_refused(sheet, e), err=True)
+    except ToolUnavailable as e:
+        typer.echo(f"sheet {sheet}: cannot read it ({e}). Check the id and the range.", err=True)
+    raise typer.Exit(2)
+
+
 @app.command("import")
 def import_cmd(
-    file: Annotated[Path, typer.Argument(help="Project table: .csv (with a table column) or .json.")],
-    out: Annotated[Path, typer.Option(help="Seed JSON to write; pass it to `keystone job --seed`.")],
+    file: Annotated[Path | None, typer.Argument(help="Project table: .csv (with a table column) or .json.")] = None,
+    out: Annotated[Path | None, typer.Option(help="Seed JSON to write; pass it to `keystone job --seed`.")] = None,
     col: Annotated[list[str] | None, typer.Option(
         help="For a plain submittal log: field=Heading, e.g. --col due=\"Final Due Date\". Repeat.")] = None,
     date_format: Annotated[str | None, typer.Option(help="Dates in a plain log, e.g. %m/%d/%Y.")] = None,
+    sheet: Annotated[str | None, typer.Option(help="A Google Sheets id: read the submittal log from it instead of a file.")] = None,
+    range_: Annotated[str, typer.Option("--range", help="With --sheet: the cells to read, headings in the first row.")] = "A1:Z",
 ) -> None:
-    """Turn your project table, or a plain submittal log, into a seed file, checked before anything runs."""
-    from keystone_agent.importer import ImportErrors, import_table
+    """Turn your project table, a submittal log, or a Google Sheet into a seed file, checked before anything runs."""
+    from keystone_agent.importer import ImportErrors, import_sheet, import_table
 
+    if (file is None) == (sheet is None):
+        raise typer.BadParameter("give either a file or --sheet <id>")
+    if out is None:
+        raise typer.BadParameter("--out is required")
+    cols = dict(c.split("=", 1) if "=" in c else (c, "") for c in col or [])
+    label = str(file) if file else f"sheet {sheet}"
     try:
-        seed = import_table(file, dict(c.split("=", 1) if "=" in c else (c, "") for c in col or []), date_format)
+        seed = import_table(file, cols, date_format) if file else import_sheet(_sheet_rows(sheet, range_), cols, date_format)
     except (ImportErrors, OSError, ValueError) as e:
-        typer.echo(f"{file}: cannot import: {e}", err=True)
+        typer.echo(f"{label}: cannot import: {e}", err=True)
         raise typer.Exit(2) from None
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(seed, indent=2), encoding="utf-8")
@@ -355,6 +390,45 @@ def import_cmd(
     if seed.get("_ignored"):
         typer.echo(f"  not used: {seed['_ignored']}")
     typer.echo(f"wrote {out}: " + ", ".join(f"{len(v)} {k}" for k, v in seed.items() if isinstance(v, list)))
+
+
+@app.command("sheet-sync")
+def sheet_sync_cmd(
+    sheet: Annotated[str, typer.Option(help="The Google Sheets id of your submittal log.")],
+    workdir: Annotated[Path, typer.Option(help="The run directory (holds ledger.db and world.db).")],
+    range_: Annotated[str, typer.Option("--range", help="The cells to read, headings in the first row.")] = "A1:Z",
+    col: Annotated[list[str] | None, typer.Option(help="If the id column is not obvious: id=Heading.")] = None,
+    apply: Annotated[bool, typer.Option("--apply", help="Write the cells. Without it, only print them.")] = False,
+) -> None:
+    """Write Keystone's recorded promised dates and statuses into two columns of your sheet."""
+    from keystone_agent.connectors.base import ConnectorAuthError
+    from keystone_agent.harness.faults import ToolUnavailable
+    from keystone_agent.importer import ImportErrors
+    from keystone_agent.sheet_sync import plan_sync, recorded_facts
+    from keystone_agent.story import RunMissing
+
+    given = dict(c.split("=", 1) for c in col or [] if "=" in c).get("id")
+    try:
+        facts = recorded_facts(workdir)
+        rows = _sheet_rows(sheet, range_)
+        changes, notes = plan_sync(rows, range_, facts, given)
+        if apply and changes:
+            _sheets().update_cells(sheet, [(c.cell, c.value) for c in changes])
+    except (RunMissing, ImportErrors) as e:
+        typer.echo(f"sheet-sync: {e}", err=True)
+        raise typer.Exit(2) from None
+    except ConnectorAuthError as e:
+        typer.echo(_refused(sheet, e), err=True)
+        raise typer.Exit(2) from None
+    except ToolUnavailable as e:
+        typer.echo(f"sheet {sheet}: write failed ({e})", err=True)
+        raise typer.Exit(2) from None
+    for n in notes:
+        typer.echo(f"  note: {n}")
+    for c in changes:
+        typer.echo(f"  {c.cell} <- {c.value}   ({c.why})")
+    verb = "wrote" if apply else "would write (dry run, add --apply)"
+    typer.echo(f"{verb} {len(changes)} cell(s)" if changes else "nothing to change: the sheet is up to date")
 
 
 @app.command("gen-world")

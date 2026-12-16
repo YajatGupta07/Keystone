@@ -19,10 +19,12 @@ from keystone_agent.connectors.base import ConnectorAuthError
 from keystone_agent.connectors.config import DEFAULT_DIR
 from keystone_agent.logs import log
 
+SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 GOOGLE_SCOPES = [
     "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/calendar.events",
+    SHEETS_SCOPE,
 ]
 GOOGLE_TOKEN = "google_token.json"
 SLACK_TOKEN = "slack_token"
@@ -114,7 +116,8 @@ def _load_google(token_path: Path, channel: str = "gmail") -> Credentials:
         info = json.loads(token_path.read_text(encoding="utf-8"))
         if not isinstance(info, dict):
             raise TypeError("token file is not a JSON object")
-        return Credentials.from_authorized_user_info(info, GOOGLE_SCOPES)
+        # the token's own scopes: an older token (no Sheets) must keep refreshing for Gmail/Calendar
+        return Credentials.from_authorized_user_info(info)
     except Exception as e:  # any unreadable or malformed token is an auth problem, never a crash
         raise ConnectorAuthError("no usable Google token: run `keystone connect google`",
                                  channel) from e
@@ -123,6 +126,9 @@ def _load_google(token_path: Path, channel: str = "gmail") -> Credentials:
 def google_access_token(token_path: Path | None = None, channel: str = "gmail") -> str:
     token_path = token_path or DEFAULT_DIR / GOOGLE_TOKEN
     creds = _load_google(token_path, channel)
+    if channel == "sheets" and SHEETS_SCOPE not in (creds.scopes or []):
+        raise ConnectorAuthError("this Google token has no Sheets access: run `keystone connect google "
+                                 "--client-secrets <your OAuth client json>` again and approve Sheets", channel)
     if not creds.valid:
         try:
             creds.refresh(Request())

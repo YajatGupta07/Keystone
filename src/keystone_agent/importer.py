@@ -24,7 +24,7 @@ from pydantic import ValidationError
 
 from keystone_agent.world.seed import _MODELS
 
-__all__ = ["ImportErrors", "import_table"]
+__all__ = ["ImportErrors", "id_column", "import_sheet", "import_table"]
 
 _KINDS = {k: m for k, m in _MODELS.items() if k not in ("policy", "doc")}
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -57,13 +57,30 @@ class ImportErrors(ValueError):
         self.errors = errors
 
 
+def _norm(heading: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", heading.lower())
+
+
+def id_column(headers: list[str], given: str | None = None) -> int:
+    """Index of the submittal id column, found the way an import finds it."""
+    if given:
+        if given not in headers:
+            raise ImportErrors([f"id: the sheet has no column {given!r}"])
+        return headers.index(given)
+    hits = [i for i, h in enumerate(headers) if _norm(h) in _HEADINGS["id"]]
+    if len(hits) != 1:
+        raise ImportErrors([f"id: could be {' or '.join(repr(headers[i]) for i in hits)}; say which one (--col id=<heading>)"
+                            if hits else f"cannot tell which column holds: id. The sheet has: {', '.join(headers)}"])
+    return hits[0]
+
+
 def _log_columns(headers: list[str], given: dict[str, str]) -> dict[str, str]:
     """Which heading holds which of our fields; an unsure one is asked for, never guessed."""
     errors = [f"unknown field {f!r}; known: {', '.join(_HEADINGS)}" for f in given if f not in _HEADINGS]
     errors += [f"{f}: the file has no column {h!r}" for f, h in given.items() if h not in headers]
     found = {f: h for f, h in given.items() if f in _HEADINGS}
     for field, names in _HEADINGS.items():
-        hits = [h for h in headers if re.sub(r"[^a-z0-9]", "", h.lower()) in names and h not in given.values()]
+        hits = [h for h in headers if _norm(h) in names and h not in given.values()]
         if field in found or not hits:
             continue
         if len(hits) > 1:
@@ -166,9 +183,28 @@ def import_table(path: Path, columns: dict[str, str] | None = None, date_format:
     """The validated seed dict for ``path``; raises ImportErrors listing every problem.
     ``columns`` (our field -> the file's heading) and ``date_format`` (strptime) are for a plain
     submittal log; the headings used come back under ``_columns``, the others under ``_ignored``."""
+    return _validated(_read(Path(path), columns or {}, date_format))
+
+
+def import_sheet(rows: list[list[str]], columns: dict[str, str] | None = None, date_format: str | None = None) -> dict:
+    """The same as ``import_table`` for a spreadsheet's cells; the first row holds the headings."""
+    if not rows:
+        raise ImportErrors(["the sheet range is empty"])
+    heads = [h.strip() for h in rows[0]]
+    dicts = []
+    for r in rows[1:]:  # a cell beyond the heading goes under None, as csv.DictReader does
+        d = {h: (r[i] if i < len(r) else "") for i, h in enumerate(heads) if h}
+        if len(r) > len(heads):
+            d[None] = r[len(heads):]
+        dicts.append(d)
+    cols = _log_columns([h for h in heads if h], columns or {})
+    return _validated({"_columns": cols, "_ignored": ", ".join(h for h in heads if h and h not in cols.values()),
+                       **_log_tables(dicts, cols, date_format)})
+
+
+def _validated(tables: dict) -> dict:
     errors: list[str] = []
     seed: dict = {"synthetic": False}
-    tables = _read(Path(path), columns or {}, date_format)
     if used := tables.pop("_columns", None):
         seed |= {"_columns": used, "_ignored": tables.pop("_ignored")}
     for kind, rows in tables.items():
