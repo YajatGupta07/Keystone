@@ -91,6 +91,13 @@ def _days_late(world: WorldStore, day0: date) -> dict[str, int]:
             for r in submittal_schedule_risk(subs, compute(activities), day0, {}) if r.at_risk}
 
 
+def _is_shadow(run_dir: Path) -> bool:
+    try:
+        return bool(json.loads((run_dir / "run.json").read_text()).get("shadow"))
+    except (OSError, ValueError):
+        return False
+
+
 def receipt(run_dir: Path) -> dict:
     """The receipt of ``run_dir`` as plain data: ``ok``, ``checks``, ``did`` and ``seal``."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -103,7 +110,8 @@ def receipt(run_dir: Path) -> dict:
         db.close()
         ledger, world = Ledger(folder / "ledger.db"), WorldStore(folder / "world.db")
         try:
-            return _receipt(ledger, world, delivered) | {"seal": seal}
+            return _receipt(ledger, world, delivered) | {
+                "seal": seal, "shadow": _is_shadow(Path(run_dir))}
         finally:
             ledger.close()
             world.close()
@@ -121,6 +129,7 @@ def _receipt(ledger: Ledger, world: WorldStore, delivered: dict[str, dict]) -> d
     granted: dict[str, object] = {}
     key_of: dict[str, str] = {}
     done: dict[str, None] = {}
+    drafted: set[str] = set()  # shadow run: kept as a draft, never sent, so no world message
     for e in events:
         p = e.payload
         if e.kind == "intent":
@@ -131,7 +140,10 @@ def _receipt(ledger: Ledger, world: WorldStore, delivered: dict[str, dict]) -> d
         elif e.kind == "approval_granted":
             granted[key_of.get(p["approval_id"], "")] = e
         elif e.kind in ("effect_executed", "effect_confirmed"):
-            done[p["key"]] = None
+            if (p.get("result") or {}).get("shadow"):
+                drafted.add(p["key"])
+            elif p["key"] not in drafted:
+                done[p["key"]] = None
 
     have = {m.get("idempotency_key") for m in ours}
     changed = [f"{key[:8]}: sent, but the message is gone" for key in done
@@ -176,6 +188,7 @@ def _receipt(ledger: Ledger, world: WorldStore, delivered: dict[str, dict]) -> d
         "ok": not any(c["problems"] for c in checks),
         "checks": checks,
         "did": {
+            "shadow_drafts": len(drafted),
             "messages_sent_outside": sum(m["to_party"] not in inside for m in ours),
             "messages_read": sum(m["to_party"] == AGENT_ID for m in messages),
             "contacts_written_to": len({m["to_party"] for m in ours} - inside),

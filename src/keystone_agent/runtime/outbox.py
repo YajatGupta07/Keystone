@@ -48,6 +48,11 @@ _WORLD_EFFECT_TYPES = (
     "send_email", "update_record", "issue_po", "update_schedule", "post_team_update",
     "schedule_meeting", "file_document",
 )
+# Shadow mode (a zero-risk pilot): these run on the local copy of the company's data and
+# never reach a person. Every other type, including unknown ones, becomes a draft.
+SHADOW_LOCAL_TYPES = frozenset(
+    {"read", "note", "approve_plan", "update_record", "update_schedule", "file_document"}
+)
 
 
 class Outcome(BaseModel):
@@ -81,8 +86,10 @@ def _no_hook(point: str) -> None:
 
 class Outbox:
     def __init__(
-        self, ledger: Ledger, world: WorldService, crash_hook: Callable[[str], None] = _no_hook
+        self, ledger: Ledger, world: WorldService, crash_hook: Callable[[str], None] = _no_hook,
+        shadow: bool = False,
     ) -> None:
+        self.shadow = shadow
         self.ledger = ledger
         self.world = world
         self.crash_hook = crash_hook
@@ -277,7 +284,11 @@ class Outbox:
                 self.crash_hook(f"after_stale:{action.type}")
                 return Outcome(status="stale", key=key, error=APPROVAL_STALE)
         try:
-            result = self._call_world(action, key)
+            result = (
+                self._shadow_draft(action, sim_time)
+                if self.shadow and action.type not in SHADOW_LOCAL_TYPES
+                else self._call_world(action, key)
+            )
         except ToolUnavailable:
             return self._fail(job_id, key, "tool_unavailable", sim_time)
         except ConnectorAuthError as exc:
@@ -336,6 +347,8 @@ class Outbox:
         already holds the key though the world has no record yet. Lookup only, never delivers.
         A failing lookup raises (ToolUnavailable / ConnectorAuthError): 'unknown' is never read
         as 'not delivered', so the caller fails the attempt and retries next wake."""
+        if self.shadow:  # nothing was ever sent: no real service is asked
+            return None
         a = action.args
         try:
             if action.type in ("send_email", "issue_po"):
@@ -363,7 +376,22 @@ class Outbox:
         except KeyError:  # an action missing a field has nothing routed to look up
             return None
 
+    @staticmethod
+    def _shadow_draft(action: Action, sim_time: datetime) -> dict:
+        """The result recorded instead of a send: the full text, who it was for, the evidence,
+        and when it would have gone. Nothing is delivered and the world is not touched."""
+        a = action.args
+        return {
+            "shadow": True, "type": action.type, "target": action.target,
+            "subject": a.get("subject") or a.get("title"), "body": a.get("body") or a.get("text"),
+            "args": a, "about": _about(action),
+            "evidence": [e.model_dump(mode="json") for e in action.evidence],
+            "rationale": action.rationale, "would_send_at": sim_time.isoformat(),
+        }
+
     def _call_world(self, action: Action, key: str) -> dict:
+        if self.shadow and action.type not in SHADOW_LOCAL_TYPES:  # unreachable: _execute drafts first
+            raise RuntimeError(f"shadow run: {action.type} must never reach the world")
         if action.type == "send_email":
             sent = self.world.mail_send(
                 action.target["party_id"],

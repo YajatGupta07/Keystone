@@ -55,6 +55,7 @@ class ScenarioLoaded(BaseModel):
     auto_approve: bool
     seed: int | None = None
     fake: bool = False  # the model is the test-only scripted policy
+    shadow: bool = False  # SHADOW: nothing is sent; outgoing actions are kept as drafts
 
 
 class ProjectLoaded(ScenarioLoaded):
@@ -237,7 +238,7 @@ def build_keystone_server(host: Host) -> MCPServer:
     @mcp.tool()
     async def sim_load_scenario(
         scenario_id: str, seed: int | None = None, live_channels: bool = False,
-        force: bool = False,
+        force: bool = False, shadow: bool = False,
     ) -> ScenarioLoaded:
         """Load a scenario into a fresh simulated project. Any previous run is archived under
         runs/archive/ (never deleted); refused while it has unconfirmed outbox intents unless
@@ -246,9 +247,12 @@ def build_keystone_server(host: Host) -> MCPServer:
         is no auto-approval over MCP). seed is recorded but unused (scenarios are fully
         scripted). live_channels=true makes the parties mapped in ~/.config/keystone/
         connectors.toml real people on Gmail, Calendar and Slack (needs that file); the
-        rest of the world stays simulated."""
-        return ScenarioLoaded(**tool_call(
-            lambda: host.load_scenario(scenario_id, seed, live_channels=live_channels, force=force)))
+        rest of the world stays simulated. shadow=true is a zero-risk pilot: NOTHING is ever sent,
+        every outgoing action is kept as a draft in the ledger (read it with `keystone
+        shadow-report`) and approvals are granted automatically because nothing leaves; the run
+        stays shadow across restarts."""
+        return ScenarioLoaded(**tool_call(lambda: host.load_scenario(
+            scenario_id, seed, live_channels=live_channels, force=force, shadow=shadow)))
 
     @mcp.tool()
     async def load_project(

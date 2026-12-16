@@ -62,7 +62,12 @@ def records_for(run_dir: Path) -> list[dict]:
          "approver": (by_key.get(m.get("idempotency_key")) or {}).get("approver")}
         for m in sent if m.get("from_party") == "KEYSTONE"
     ]
-    return events + list(approvals.values()) + outbound
+    try:
+        shadow = bool(json.loads((run_dir / "run.json").read_text()).get("shadow"))
+    except (OSError, ValueError):
+        shadow = False
+    head = [{"record": "run", "shadow": True, "label": "SHADOW: nothing was sent"}] if shadow else []
+    return head + events + list(approvals.values()) + outbound
 
 
 def _flat(rec: dict) -> dict:

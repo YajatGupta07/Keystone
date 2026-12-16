@@ -45,6 +45,7 @@ from keystone_agent.connectors.base import ChannelAdapter
 from keystone_agent.connectors.config import ConnectorConfig
 from keystone_agent.connectors.poller import Poller
 from keystone_agent.connectors.router import ChannelRouter
+from keystone_agent.connectors.shadow import ShadowRouter
 from keystone_agent.harness.clock import Timer, VirtualClock, add_business_days
 from keystone_agent.harness.faults import FaultInjector, FaultRule, SimulatedCrash
 from keystone_agent.harness.inject import (
@@ -152,6 +153,7 @@ class Simulation:
         late_mode: str | None = None,
         approval_window_days: int | None = None,
         connectors: tuple[ConnectorConfig, dict[str, ChannelAdapter]] | None = None,
+        shadow: bool = False,
         _resume: bool = False,
     ) -> None:
         from keystone_agent.config import load_config  # local: config reads keystone.toml
@@ -175,7 +177,9 @@ class Simulation:
         self.crash_hook = CrashHook(crash_at)
         self.branch_id = branch_id
         self.repo_root = Path(repo_root) if repo_root is not None else REPO_ROOT
-        self.auto_approve = (
+        # Shadow (zero-risk pilot): nothing leaves, so every approval is granted automatically
+        self.shadow = shadow
+        self.auto_approve = shadow or (
             scenario.approvals.mode == "auto_after" if auto_approve is None else auto_approve
         )
         self.start = scenario.start
@@ -214,13 +218,15 @@ class Simulation:
         self.workdir.mkdir(parents=True, exist_ok=True)
         self.run_id = (
             json.loads((self.workdir / "run.json").read_text())["run_id"] if _resume
-            else self._new_run_id(connectors is not None)
+            else self._new_run_id(connectors is not None, shadow)
         )
         set_run(self.run_id)
         log.info("run %s scenario=%s", "resumed" if _resume else "started", scenario.id)
         self._router = (
             ChannelRouter(connectors[0], connectors[1], self.run_id) if connectors else None
         )
+        if shadow and self._router is not None:
+            self._router = ShadowRouter(self._router)  # reads stay; delivery raises
         self._poller: Poller | None = None
         self._mapped = frozenset(self._router.config.parties) if self._router else frozenset()
         try:  # a failed start (bad seed) must not leave the databases open
@@ -300,6 +306,7 @@ class Simulation:
             )
         if not meta.get("live_channels"):
             kw["connectors"] = None
+        kw["shadow"] = bool(meta.get("shadow"))  # a shadow run stays shadow: no caller may lift it
         try:
             state = json.loads((workdir / _STATE_FILE).read_text())
             now = datetime.fromisoformat(state["now"])
@@ -425,11 +432,13 @@ class Simulation:
 
     # ---- process lifecycle ------------------------------------------------------
 
-    def _new_run_id(self, live_channels: bool) -> str:
+    def _new_run_id(self, live_channels: bool, shadow: bool = False) -> str:
         """A fresh id for every Simulation (always a fresh seed), so a new rehearsal never
         finds the previous run's real sends. Restarts inside this run reuse ``self.run_id``."""
         run_id = uuid.uuid4().hex
         meta = {"run_id": run_id, "scenario": self.scenario.id, "live_channels": live_channels}
+        if shadow:
+            meta["shadow"] = True
         (self.workdir / "run.json").write_text(json.dumps(meta))
         return run_id
 
@@ -452,7 +461,7 @@ class Simulation:
             self.planner,
             self.extractor,
             self._clock,
-            Outbox(self._ledger, self._service, self.crash_hook),
+            Outbox(self._ledger, self._service, self.crash_hook, shadow=self.shadow),
             Gate(),
             self.start.date(),
             learned_dir=self.learned_dir,
@@ -531,6 +540,8 @@ class Simulation:
 
     def _real_party(self, action: Action) -> bool:
         """The action's recipient or any attendee is a mapped (real) party."""
+        if self.shadow:
+            return False  # nothing leaves, so no real person is affected: auto-approval is safe
         ids = {action.target.get("party_id"), *action.args.get("attendees", [])}
         return bool(ids & self._mapped)
 
@@ -981,7 +992,8 @@ class Simulation:
             ]
             if not awaiting or self._real_party(awaiting[0].action):
                 return None  # a mapped party is a real person: only a human may approve
-            self._call(lambda e: e.approve(p["approval_id"], by="auto"))
+            self._call(lambda e: e.approve(
+                p["approval_id"], by="shadow-auto (nothing is sent)" if self.shadow else "auto"))
             return "approval"
         if kind == "overdue":  # wake only if the approval is still unanswered and not yet escalated
             due = [a for a, _ in self._engine.approval_deadlines(self._job_id)]

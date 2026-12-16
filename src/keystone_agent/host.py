@@ -179,14 +179,16 @@ class Host:
 
     def load_scenario(
         self, scenario_id: str, seed: int | None = None, auto_approve: bool = False,
-        live_channels: bool = False, force: bool = False,
+        live_channels: bool = False, force: bool = False, shadow: bool = False,
     ) -> dict:
         """Load ``scenarios/<id>`` into a fresh run directory (any previous run there is moved
         to ``<workdir>/archive/<UTC time>/``; a ValueError if it has unconfirmed outbox intents
         and ``force`` is False). ``auto_approve=False`` (the default) leaves every Tier-2 approval to
         the caller; True approves after the scenario's delay. ``live_channels=True`` wires the
         real Gmail/Calendar/Slack channels from ``connectors.toml`` (mapped parties become real
-        people); it is a ValueError when there is no config."""
+        people); it is a ValueError when there is no config. ``shadow=True`` is a zero-risk pilot: nothing is
+        ever sent, every outgoing action is kept as a draft, approvals are automatic (the run
+        stays shadow across restarts)."""
         connectors = None
         if live_channels:
             if self.fake and self.connectors is None:  # no real mail, calendar or Slack from a scripted policy (injected adapters are the caller's)
@@ -219,6 +221,7 @@ class Host:
             repo_root=self.repo_root,
             specialists=self.specialists,
             connectors=connectors,
+            shadow=shadow,
         )
         self._scenario_id, self._seed = scenario.id, seed
         return {
@@ -229,6 +232,7 @@ class Host:
             "auto_approve": self._sim.auto_approve,
             "seed": seed,
             "fake": self.fake,
+            "shadow": self._sim.shadow,
         }
 
     def load_project(
