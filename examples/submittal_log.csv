@@ -1,0 +1,5 @@
+Submittal No.,Title,Spec Section,Responsible Contractor,Contact,Email,Status,Due Date
+SW-001,Medium voltage switchgear,26 13 00,Northwind Switchgear (fictional),Omar Haddad,omar.haddad@example.test,Open,2026-12-21
+CH-002,Air cooled chiller,23 64 26,Glacier Cooling (fictional),Mina Sato,mina.sato@example.test,Open,2026-12-28
+GN-003,Diesel generator,26 32 13,Harbor Generators (fictional),Tomas Vega,tomas.vega@example.test,Closed,2026-12-15
+UP-004,UPS modules,26 33 53,Northwind Switchgear (fictional),Omar Haddad,omar.haddad@example.test,Open,2027-03-01

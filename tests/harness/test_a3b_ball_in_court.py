@@ -111,7 +111,9 @@ def chasing_the_vendor_anyway(messages: list[dict]) -> str:
 def run_a3c(workdir: Path, crash_at: str | None = None) -> RunResult:
     careless = Gateway(FakeProvider(chasing_the_vendor_anyway), mode="live", cassette=None,
                        pricing={})
-    return run_scenario(load_scenario(A3C), workdir=workdir, planner=careless, extractor=gw(),
+    # planner mode: the test is about a careless open planner; hybrid code never proposes that chase
+    scenario = load_scenario(A3C).model_copy(update={"late_submittals_mode": "planner"})
+    return run_scenario(scenario, workdir=workdir, planner=careless, extractor=gw(),
                         crash_at=crash_at)
 
 

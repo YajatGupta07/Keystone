@@ -9,6 +9,14 @@ from pydantic import BaseModel, Field
 
 DEFAULT_CONFIG_NAME = "keystone.toml"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+HOME_ENV = "KEYSTONE_HOME"
+
+
+def state_path(sub: str, default: Path) -> Path:
+    """Where runtime state ``sub`` (runs, cassettes, config, logs) lives: ``$KEYSTONE_HOME/<sub>``
+    when that variable is set, else ``default`` (today's location, so unset changes nothing)."""
+    home = os.environ.get(HOME_ENV)
+    return Path(home) / sub if home else default
 
 
 class ProviderConfig(BaseModel):
@@ -48,6 +56,12 @@ class Config(BaseModel):
     llm: LLMConfig
     pricing: dict[str, Price] = Field(default_factory=dict)
     paths: PathsConfig = Field(default_factory=PathsConfig)
+    # late-submittal jobs: "hybrid" (code proposes, the model picks send/wait/flag_pm) or the
+    # open "planner"; a scenario's own ``late_submittals_mode`` overrides it
+    late_submittals_mode: Literal["hybrid", "planner"] = "hybrid"
+    # business days a Tier-2 approval may wait before ``approval_overdue`` is escalated
+    approval_overdue_business_days: int = Field(2, ge=1)
+    archive_keep: int = Field(10, ge=1)  # newest run archives kept per name
     profile: str | None = None  # the named profile this config was loaded with, if any
     profile_from_env: bool = False  # True when it came from $KEYSTONE_PROFILE, not --profile
 

@@ -1,7 +1,6 @@
 """R77a: specialists behind an MCP server; the conductor selects by declared tools and re-verifies."""
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -36,8 +35,12 @@ def events(workdir: Path, job_id: str) -> list[tuple]:
     """Every event but the transport (and the wall-clock latency of a fake model call)."""
     ledger = Ledger(workdir / "ledger.db")
     try:
-        text = json.dumps([(e.kind.value, e.payload) for e in ledger.events(job_id)], default=str, sort_keys=True)
-        return json.loads(re.sub(r'"(transport|latency_ms)": [^,}]+(, )?', "", text))
+        def strip(o):
+            if isinstance(o, dict):
+                return {k: strip(v) for k, v in o.items() if k not in ("transport", "latency_ms", "path")}  # path: the run's own workdir
+            return [strip(v) for v in o] if isinstance(o, list) else o
+
+        return strip(json.loads(json.dumps([(e.kind.value, e.payload) for e in ledger.events(job_id)], default=str)))
     finally:
         ledger.close()
 
@@ -74,12 +77,15 @@ def test_selection_by_declared_tools():
     assert select_tool("compare_bids", wrong) is None
 
 
-@pytest.mark.parametrize("name", ["C2-procure-switchgear", "C2-procure-disagreement", "C2-procure-rfq"])
+@pytest.mark.parametrize("name", ["C2-procure-switchgear", "C2-procure-disagreement", "C2-procure-rfq",
+                                  "P-compose-unseen"])  # composed plans read through the specialists too
 def test_events_equal_in_process_and_over_mcp(name, tmp_path, mcp):
     a = run(name, tmp_path / "a")
     b = run(name, tmp_path / "b", specialists=mcp)
     assert a.checkpoints.score == b.checkpoints.score == 1.0 and b.invariants.violations == []
     assert events(tmp_path / "a", a.job_id) == events(tmp_path / "b", b.job_id)
+    if name == "P-compose-unseen":  # the composed report's lines came through the interface and are equal
+        assert [e["report"] for k, e in events(tmp_path / "b", b.job_id) if k == "report"]
     calls = [e for k, e in events(tmp_path / "b", b.job_id) if k == "specialist_call" and "tool" in e]
     assert calls and all(len(e["input_sha256"]) == 64 and len(e["tool_output_sha256"]) == 64 for e in calls)
 

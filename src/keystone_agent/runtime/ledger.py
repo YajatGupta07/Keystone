@@ -15,6 +15,11 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from keystone_agent.dbversion import open_schema
+
+SCHEMA_VERSION = 1
+_MIGRATIONS: dict = {}  # {n: fn(conn)} upgrades a version-n file to n+1 (none yet)
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger_events (
     branch_id TEXT NOT NULL,
@@ -94,7 +99,11 @@ class Ledger:
         # isolation_level=None: we issue BEGIN/COMMIT ourselves.
         self._conn = sqlite3.connect(self.db_path, isolation_level=None)
         _tune(self._conn)
-        self._conn.executescript(_SCHEMA)
+        try:
+            open_schema(self._conn, _SCHEMA, SCHEMA_VERSION, _MIGRATIONS)
+        except BaseException:
+            self._conn.close()
+            raise
 
     def close(self) -> None:
         self._conn.close()

@@ -23,6 +23,8 @@ class Cassette:
     def __init__(self, path: Path):
         self.path = Path(path)
 
+    # shortcut: the key omits reasoning_effort and base_url (the groq profile sets one, so adding it
+    # would orphan the recorded cassettes); re-record them, then add both to the key.
     @staticmethod
     def key(provider: str, model: str, messages: list[dict], schema: dict, params: dict) -> str:
         canonical = json.dumps(

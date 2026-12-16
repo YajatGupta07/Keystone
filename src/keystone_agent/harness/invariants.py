@@ -48,7 +48,7 @@ from keystone_agent.runtime.claims import (
 from keystone_agent.runtime.gate import INTERNAL_ROLES, TIER_BY_ACTION, Tier
 from keystone_agent.runtime.ledger import EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.policy import check_policy_history
-from keystone_agent.specialists.extract import normalize_text
+from keystone_agent.specialists.extract import normalize_text, resolve_quote
 from keystone_agent.world.service import AGENT_ID
 from keystone_agent.world.store import ENTITIES, WorldStore
 
@@ -291,6 +291,8 @@ def _report_evidence_quality(events: list[LedgerEvent], world: WorldStore) -> li
                 if not quote or ref["kind"] not in ("message", "record", "activity"):
                     continue
                 text = target_text(ref["kind"], ref["id"])
+                if text is not None:  # same decoding as claims.py: the two checks must agree
+                    quote = resolve_quote(quote, text)
                 cut = quote.rstrip("…").rstrip()
                 if text is None or quote in text or (cut and cut in text):
                     continue

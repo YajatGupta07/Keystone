@@ -12,7 +12,7 @@ from keystone_agent.testing.fake_policy import a3_fake_responder
 ROOT = Path(__file__).resolve().parents[2]
 GOALS = ROOT / "bench" / "goals_beta.yaml"
 SEEDS = tuple(f"data/beta/{n}.json" for n in ("base", "procure_ups", "procure_chillers", "procure_gens"))
-KNOWN_MISS = {"b-seen-po-ack-world"}  # data/beta/KNOWN_GAPS.md: "alpha" is a hard-coded benign word
+KNOWN_MISS: set[str] = set()  # the "alpha" benign-word gap is closed (data/beta/KNOWN_GAPS.md)
 
 
 def _gateway() -> Gateway:

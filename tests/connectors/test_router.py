@@ -236,7 +236,7 @@ def test_auth_error_escalates_once_and_retries(tmp_path):
 
     gw = Gateway(FakeProvider(responder), "live", None, {})
     ex = Gateway(FakeProvider(lambda m: "{}"), "live", None, {})
-    engine = Engine(rig.ledger, rig.world, gw, ex, rig.clock, rig.outbox, Gate(), T0.date())
+    engine = Engine(rig.ledger, rig.world, gw, ex, rig.clock, rig.outbox, Gate(), T0.date(), late_mode="planner")
     job = engine.start_job("Chase the late submittal")
     awaiting = engine.wake(job, "start").awaiting
     assert len(awaiting) == 1
@@ -468,7 +468,7 @@ def _engine(rig):
 
     gw = Gateway(FakeProvider(responder), "live", None, {})
     ex = Gateway(FakeProvider(lambda m: "{}"), "live", None, {})
-    return Engine(rig.ledger, rig.world, gw, ex, rig.clock, rig.outbox, Gate(), T0.date())
+    return Engine(rig.ledger, rig.world, gw, ex, rig.clock, rig.outbox, Gate(), T0.date(), late_mode="planner")
 
 
 def test_reconcile_auth_failure_escalates_once_even_if_gate_refuses(tmp_path):
@@ -527,7 +527,7 @@ def _chase_engine(rig):
 
     gw = Gateway(FakeProvider(responder), "live", None, {})
     ex = Gateway(FakeProvider(lambda m: "{}"), "live", None, {})
-    return Engine(rig.ledger, rig.world, gw, ex, rig.clock, rig.outbox, Gate(), T0.date())
+    return Engine(rig.ledger, rig.world, gw, ex, rig.clock, rig.outbox, Gate(), T0.date(), late_mode="planner")
 
 
 def _failed_send(tmp_path, response_lost: bool):
@@ -617,3 +617,8 @@ def test_resubmitting_a_cancel_pending_send_is_blocked_then_closes_rejected(tmp_
     ad.fail_lookup = None
     _wake_later(rig, engine, job)
     assert _status(engine, aid) == "rejected" and not ad.delivered
+
+
+def test_team_falls_back_to_gmail_when_slack_disabled():
+    cfg = ConnectorConfig(enabled={"gmail"}, parties=CONFIG.parties)
+    assert ChannelRouter(cfg, {}, "x").route("team", ["P-PM"]) == "gmail"

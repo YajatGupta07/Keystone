@@ -80,6 +80,7 @@ _COMPILE_MARK = "Compile it into one JobSpec"  # prompts/compile.md (R68)
 _ITEM_MARK = "answers to tracked items"  # prompts/item_answer.md (R68)
 _FAT_MARK = "factory acceptance test (FAT)"  # prompts/fat_read.md (R69)
 _GENERAL_MARK = "Keystone's general agent"  # prompts/general.md (R78)
+_LATE_MARK = "Keystone's late-submittal chase step"  # prompts/late_choice.md
 _PENDING = frozenset({"pending", "revise_resubmit"})
 _SETTLED = frozenset({"resubmit_promised", "submitted", "approved", "approved_as_noted"})
 LATE_DAYS = 7
@@ -92,6 +93,8 @@ def a3_fake_responder(messages: list[dict]) -> str:
     system = messages[0]["content"]
     if _COMPILE_MARK in system:
         return json.dumps(_compile(_last_card(messages)))
+    if _LATE_MARK in system:  # code decided the action is due; the fake always agrees: send it
+        return json.dumps({"choice": "send", "reason": "the action is due", "note": None})
     if _GENERAL_MARK in system:
         return json.dumps(_general(user))
     if _ITEM_MARK in system:
@@ -208,7 +211,8 @@ def _compile_spec(card: str) -> dict:
 
 
 _CLAUSE = re.compile(r"[^.!?;\n]+")
-_ACK = re.compile(r"acknowledg|confirm|received", re.IGNORECASE)
+from keystone_agent.runtime.chase import _ACK_CUE as _ACK
+
 _SENT = re.compile(r"attach|enclos|herewith|sent|uploaded", re.IGNORECASE)
 _LATER = re.compile(r"follow|later|pending|not yet|soon|will|next week", re.IGNORECASE)
 
@@ -242,8 +246,8 @@ def _item_answers(user: str) -> dict:
             "suspicious_instruction": False, "confidence": 0.9}
 
 
-_FAT_FAIL = re.compile(r"\bfail(?:ed|s|ure)?\b|did not pass|not passed", re.IGNORECASE)
-_FAT_PASS = re.compile(r"\bpass(?:ed|es)?\b", re.IGNORECASE)
+from keystone_agent.runtime.fat import _FAIL as _FAT_FAIL
+from keystone_agent.runtime.fat import _PASS as _FAT_PASS
 
 
 def _fat_read(user: str) -> dict:

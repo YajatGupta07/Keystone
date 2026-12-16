@@ -22,32 +22,46 @@ unknown scenario) raise ``ValueError`` with a clear message. ``ReplayMiss`` and
 from __future__ import annotations
 
 import json
-import shutil
+import os
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from keystone_agent.config import PROFILES, Config, LLMConfig, ProviderConfig
+from keystone_agent.config import HOME_ENV, PROFILES, Config, LLMConfig, ProviderConfig, state_path
 from keystone_agent.connectors import build_adapters
 from keystone_agent.connectors.config import CHANNELS
 from keystone_agent.connectors.config import load_config as load_connector_config
 from keystone_agent.harness.scenario import Scenario, load_scenario
 from keystone_agent.harness.simulation import REPO_ROOT, Simulation
+from keystone_agent.importer import import_table
 from keystone_agent.llm.cassette import Cassette
 from keystone_agent.llm.gateway import Gateway, make_fallback, make_provider
+from keystone_agent.receipt import receipt
+from keystone_agent.runarchive import archive_run, check_archivable
 from keystone_agent.runtime.explain import Explainer, policy_records
 from keystone_agent.runtime.gate import INTERNAL_ROLES, TIER_BY_ACTION
+from keystone_agent.runtime.lastsafe import last_safe
 from keystone_agent.runtime.ledger import EventKind
 from keystone_agent.runtime.playbooks import default_playbooks
-from keystone_agent.runtime.policy import PolicyRecord, RateLimit, RequireBefore
+from keystone_agent.runtime.policy import PolicyRecord, RateLimit, RequireBefore, action_items
 from keystone_agent.runtime.state import IntentRecord
+from keystone_agent.specialists.extract import has_id
 from keystone_agent.world.service import WorldService
 from keystone_agent.world.store import ENTITIES
 
-__all__ = ["Host", "build_gateways", "find_scenario"]
+__all__ = ["SAMPLE_SEEDS", "Host", "build_gateways", "clean_approver", "find_scenario"]
 
 Mode = Literal["live", "record", "replay"]
+# Project Alpha with its procurement and factory-test data: the world of a job with no seed of its own
+SAMPLE_SEEDS = ("data/alpha/base.json", "data/alpha/procure.json", "data/alpha/fat.json")
+
+PROJECT_RUN = "project"  # the run of a project the caller handed over
+
+
+def clean_approver(name: str | None) -> str:
+    """A ledger-safe approver name: trimmed, one line, at most 80 characters ('' if empty)."""
+    return " ".join((name or "").split())[:80]
 
 
 def find_scenario(repo_root: Path, ident: str) -> Scenario:
@@ -86,7 +100,14 @@ def build_gateways(
                 "profile_from_env": False})
     if mode != "live":
         path = config.cassette_path(scenario_id)
-        cassette = Cassette(path if path.is_absolute() else Path(repo_root) / path)
+        path = path if path.is_absolute() else Path(repo_root) / path
+        if os.environ.get(HOME_ENV) and not config.cassette_path(scenario_id).is_absolute():
+            # record writes under $KEYSTONE_HOME; replay prefers a recording there
+            home = state_path("cassettes", path) / config.cassette_path(scenario_id).relative_to(
+                config.paths.cassette_dir)
+            if mode == "record" or home.is_file():
+                path = home
+        cassette = Cassette(path)
 
     def gateway(cfg: ProviderConfig) -> Gateway:
         responder = None
@@ -107,10 +128,13 @@ def build_gateways(
 
 
 class Host:
+    _approver: str | None = None
+
     def __init__(
         self, config: Config, workdir: Path, mode: Mode, repo_root: Path | None = None,
-        specialists=None, connectors=None,
+        specialists=None, connectors=None, approver: str | None = None,
     ) -> None:
+        self._approver = approver
         self.connectors = connectors  # (ConnectorConfig, adapters) or None: simulated only
         self.specialists = specialists  # R77a: None = in process; the creator closes an MCP client
         self.config = config
@@ -120,6 +144,27 @@ class Host:
         self._sim: Simulation | None = None
         self._scenario_id = ""
         self._seed: int | None = None
+
+    @property
+    def fake(self) -> bool:
+        """True when either model gateway is the test-only scripted policy."""
+        return "fake" in (self.config.llm.planner.kind, self.config.llm.extractor.kind)
+
+    @property
+    def approver(self) -> str:
+        """Who is recorded as the human on approvals: ``--approver``, else KEYSTONE_APPROVER,
+        else "unidentified"."""
+        return clean_approver(self._approver) or clean_approver(
+            os.environ.get("KEYSTONE_APPROVER")) or "unidentified"
+
+    def _who(self, by: str | None) -> tuple[str, str | None]:
+        """(recorded approver, claimed_by). A server-set approver (--approver or
+        KEYSTONE_APPROVER) wins; a different client-supplied name is kept apart as claimed_by."""
+        asked = clean_approver(by)
+        server = clean_approver(self._approver) or clean_approver(os.environ.get("KEYSTONE_APPROVER"))
+        if server:
+            return server, (asked if asked and asked != server else None)
+        return asked or self.approver, None
 
     # ---- scenarios -----------------------------------------------------------
 
@@ -134,30 +179,36 @@ class Host:
 
     def load_scenario(
         self, scenario_id: str, seed: int | None = None, auto_approve: bool = False,
-        live_channels: bool = False,
+        live_channels: bool = False, force: bool = False,
     ) -> dict:
-        """Load ``scenarios/<id>`` into a fresh run directory (any previous run there is
-        deleted). ``auto_approve=False`` (the default) leaves every Tier-2 approval to
+        """Load ``scenarios/<id>`` into a fresh run directory (any previous run there is moved
+        to ``<workdir>/archive/<UTC time>/``; a ValueError if it has unconfirmed outbox intents
+        and ``force`` is False). ``auto_approve=False`` (the default) leaves every Tier-2 approval to
         the caller; True approves after the scenario's delay. ``live_channels=True`` wires the
         real Gmail/Calendar/Slack channels from ``connectors.toml`` (mapped parties become real
         people); it is a ValueError when there is no config."""
         connectors = None
         if live_channels:
+            if self.fake and self.connectors is None:  # no real mail, calendar or Slack from a scripted policy (injected adapters are the caller's)
+                raise ValueError("live_channels is refused: a --fake (scripted) policy must not "
+                                 "drive real channels")
             cfg = self.connectors[0] if self.connectors else load_connector_config()
             if cfg is None:
                 raise ValueError("live_channels needs ~/.config/keystone/connectors.toml")
             # the Simulation owns the run id and builds its router around these adapters
             connectors = (cfg, self.connectors[1] if self.connectors else build_adapters(cfg))
         path = self._scenarios().get(scenario_id)
+        if path is None and Path(scenario_id).is_file():  # a scenario YAML given by path
+            path = Path(scenario_id)
         if path is None:
             raise ValueError(
                 f"unknown scenario {scenario_id!r}; known: {', '.join(self.list_scenarios())}"
             )
         scenario = load_scenario(path)
-        self.close()
         run_dir = self.workdir / scenario.id
-        if run_dir.exists():
-            shutil.rmtree(run_dir)
+        check_archivable(run_dir, force)  # refuse before closing: a refusal keeps the session usable
+        self.close()
+        archive_run(run_dir, force=force)
         planner, extractor = self._gateways(scenario)
         self._sim = Simulation(
             scenario,
@@ -177,13 +228,46 @@ class Host:
             "job_text": scenario.job,
             "auto_approve": self._sim.auto_approve,
             "seed": seed,
+            "fake": self.fake,
         }
 
-    def resume(self, scenario_id: str | None = None) -> dict:
+    def load_project(
+        self, project: str, goal: str, start: str | None = None, days: int = 30,
+        columns: dict[str, str] | None = None, date_format: str | None = None, force: bool = False,
+    ) -> dict:
+        """Load the caller's own project (CSV or JSON text, see ``importer``) instead of a scenario.
+        Every Tier-2 action waits for approval and every channel is simulated. The scenario made
+        here is kept in the run directory, so a killed server can resume it."""
+        if not 1 <= days <= 365:
+            raise ValueError("days must be between 1 and 365")
+        folder = self.workdir / "projects"
+        folder.mkdir(parents=True, exist_ok=True)
+        project = project.removeprefix("\ufeff")
+        raw = folder / f"{PROJECT_RUN}{'.json' if project.lstrip().startswith('{') else '.csv'}"
+        raw.write_text(project, encoding="utf-8", newline="")
+        data = import_table(raw, columns, date_format)
+        check_archivable(self.workdir / PROJECT_RUN, force)  # before the seed of an unfinished run is replaced
+        seed = folder / f"{PROJECT_RUN}.seed.json"
+        scenario = Scenario.model_validate({
+            "id": PROJECT_RUN, "tier": "G", "job": goal, "end": f"day+{days}", "seed_file": str(seed.resolve()),
+            "start": start or f"{datetime.now():%Y-%m-%d}T09:00:00", "approvals": {"mode": "manual"}})
+        seed.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        path = folder / f"{PROJECT_RUN}.scenario.yaml"  # JSON is YAML
+        path.write_text(json.dumps(scenario.model_dump(mode="json")), encoding="utf-8")
+        loaded = self.load_scenario(str(path), force=force)
+        return loaded | {"columns": data.get("_columns", {}), "ignored": data.get("_ignored", ""),
+                         "records": {k: len(v) for k, v in data.items() if isinstance(v, list)}}
+
+    def resume(self, scenario_id: str | None = None, scenario: Scenario | None = None) -> dict:
         """Reopen a run whose process died (``Simulation.resume``): the newest run directory
         under the workdir, or ``<workdir>/<scenario_id>``. Needs ``connectors.toml`` when the
-        run used live channels. A ValueError ``no run to resume in <dir>`` when there is none."""
-        if scenario_id is not None:  # validated first: never join an arbitrary path
+        run used live channels. A ValueError ``no run to resume in <dir>`` when there is none.
+        ``scenario``: the run's own, for one that is not a file under ``scenarios/``."""
+        if scenario is not None:
+            run_dir = self.workdir / scenario.id
+        elif scenario_id == PROJECT_RUN:
+            run_dir = self.workdir / PROJECT_RUN
+        elif scenario_id is not None:  # validated first: never join an arbitrary path
             run_dir = self.workdir / find_scenario(self.repo_root, scenario_id).id
         else:  # the run that stepped last
             runs = sorted(
@@ -199,7 +283,9 @@ class Host:
             cfg = self.connectors[0] if self.connectors else load_connector_config()
             if cfg is not None:
                 connectors = (cfg, self.connectors[1] if self.connectors else build_adapters(cfg))
-        scenario = find_scenario(self.repo_root, meta["scenario"])
+        if scenario is None and meta["scenario"] == PROJECT_RUN:
+            scenario = load_scenario(self.workdir / "projects" / f"{PROJECT_RUN}.scenario.yaml")
+        scenario = scenario or find_scenario(self.repo_root, meta["scenario"])
         self.close()
         planner, extractor = self._gateways(scenario)
         self._sim = Simulation.resume(
@@ -314,6 +400,7 @@ class Host:
             "restarts": sim.restarts,
             "stopped": sim.last_stop,
             "unobserved_messages": self._unobserved_messages(),
+            "fake": self.fake,
         }
 
     def _unobserved_messages(self) -> list[str]:
@@ -328,14 +415,21 @@ class Host:
 
     def job(self, job_id: str | None = None) -> dict:
         state = self.sim.engine.state(self._job(job_id))
+        safe = self._last_safe()
         return {
             "job_id": state.job_id,
             "goal": state.goal,
-            "status": state.status,
+            "status": "cancelled" if state.cancelled else state.status,
             "plan": [s.model_dump() for s in state.plan.steps] if state.plan else [],
             "waits": [w.model_dump(mode="json") for w in state.waits],
             "awaiting_approvals": self.sim.awaiting_approvals(),
-            "escalations": [e.model_dump(mode="json") for e in state.escalations],
+            "escalations": [
+                {**e.model_dump(mode="json"), "ref": ref, "answer": state.answers.get(ref),
+                 "acts": self.sim.engine.acts_on(state.job_id, ref),
+                 "last_safe": [] if state.answers.get(ref) else
+                 [x for x in safe if has_id(x["submittal_id"], f"{e.about} {e.question}")]}
+                for e, ref in zip(state.escalations, state.escalation_refs, strict=True)
+            ],
             "report_ready": state.report is not None,
             "pm_messages": self._pm_messages(),
             "queue": [
@@ -356,6 +450,11 @@ class Host:
         return out
 
     # ---- approvals -------------------------------------------------------------
+
+    def _last_safe(self) -> list[dict]:
+        """R126: the last safe day of each open submittal, the soonest first."""
+        sim = self.sim
+        return sorted(last_safe(sim.store, sim.engine.day0, sim.clock.now().date()).values(), key=lambda x: x["date"])
 
     @staticmethod
     def _approval_view(intent: IntentRecord) -> dict:
@@ -388,7 +487,9 @@ class Host:
         return view
 
     def approvals(self, job_id: str | None = None) -> list[dict]:
-        """The Tier-2 actions awaiting a human decision (a composed plan shows its text)."""
+        """The Tier-2 actions awaiting a human decision (a composed plan shows its text), the one
+        with the soonest last safe day first; those without one keep their order, at the end.
+        A recording keeps its own order: it has no model answer for another one."""
         job = self._job(job_id)
         state = self.sim.engine.state(job)
         plans = {
@@ -396,11 +497,22 @@ class Host:
             for e in self.sim.ledger.events(job)
             if e.kind is EventKind.plan_approval_requested
         }
-        return [
-            {**self._approval_view(i), **({"plan": plans[i.key]} if i.key in plans else {})}
+        routed = {  # approval_overdue: the delegate the request was routed to
+            aid: n["to"]
+            for e in self.sim.ledger.events(job) if e.kind is EventKind.engine_note
+            if (n := e.payload.get("approval_overdue")) and "to" in n
+            for aid in n["approvals"]
+        }
+        safe = self._last_safe()
+        ids = {x["submittal_id"] for x in safe}
+        views = [
+            {**self._approval_view(i), "last_safe": [x for x in safe if x["submittal_id"] in action_items(i.action, ids)],
+             **({"plan": plans[i.key]} if i.key in plans else {}),
+             **({"routed_to": routed[i.approval_id]} if i.approval_id in routed else {})}
             for i in state.intents.values()
             if i.status == "awaiting_approval" and i.approval_id
         ]
+        return views if self.mode != "live" else sorted(views, key=lambda v: v["last_safe"][0]["date"] if v["last_safe"] else "9")
 
     # ---- playbooks and composed plans (R72d) ---------------------------------------------
 
@@ -435,36 +547,58 @@ class Host:
                 return intent
         raise ValueError(f"unknown approval id {approval_id!r}")
 
-    def approve(self, approval_id: str, digest: str | None = None, by: str = "human") -> dict:
-        """``by``: who approved, as written in the ledger (the live UI passes ``presenter``).
+    def approve(self, approval_id: str, digest: str | None = None, by: str | None = None) -> dict:
+        """``by``: who approved, as written in the ledger (default: ``self.approver``; the live
+        UI passes ``presenter``).
         ``digest`` (optional, R45): the digest shown by ``approvals``; a mismatch is
         refused and nothing is approved. The outcome is ``stale`` when the world changed
         since the approval was asked (nothing sent; Keystone re-plans)."""
         intent = self._intent(approval_id)
         if intent.status != "awaiting_approval":
             raise ValueError(f"approval {approval_id} is {intent.status}, not awaiting")
-        outcome = self.sim.approve(approval_id, by=by, digest=digest)
+        who, claimed = self._who(by)
+        outcome = self.sim.approve(approval_id, by=who, digest=digest, claimed_by=claimed)
         return {
             "approval_id": approval_id,
             "status": outcome.status if outcome else "restarted",
             "key": intent.key,
         }
 
-    def reject(self, approval_id: str, note: str, by: str = "human") -> dict:
+    def reject(self, approval_id: str, note: str, by: str | None = None) -> dict:
         intent = self._intent(approval_id)
         if intent.status not in ("awaiting_approval", "failed"):
             raise ValueError(f"approval {approval_id} is {intent.status}; cannot reject")
-        msg = self.sim.reject(approval_id, note, by=by)
+        who, claimed = self._who(by)
+        msg = self.sim.reject(approval_id, note, by=who, claimed_by=claimed)
         status = "cancel_pending" if msg else "rejected"
         return {"approval_id": approval_id, "status": status, "key": intent.key,
                 **({"message": msg} if msg else {})}
+
+    def answer(self, ref: str, text: str, by: str | None = None) -> dict:
+        """A person answers the question ``ref`` (see ``job()["escalations"]``). ``acts``: the job
+        uses the answer at the next step; else it is only kept on record."""
+        self._job(None)
+        who, claimed = self._who(by)
+        return {"ref": ref, "acts": self.sim.answer(ref, text, by=who, claimed_by=claimed)}
+
+    @property
+    def cancelled(self) -> bool:
+        return self.sim.engine.state(self._job(None)).cancelled
+
+    def cancel(self, by: str | None = None) -> dict:
+        """Stop the job: what waits for approval is rejected, nothing more is planned or sent."""
+        job = self._job(None)
+        for aid in self.sim.awaiting_approvals():
+            self.reject(aid, "the job was cancelled", by=by)
+        self.sim.cancel(by=self._who(by)[0])
+        return {"job_id": job, "status": "cancelled"}
 
     def override_scope(self, job_id: str | None, note: str) -> dict:
         """A human lifts the scope refusal of a refused job (R43 review): the job wakes at
         the next step and plans normally; forbidden action types stay blocked by the gate.
         Raises ``ValueError`` for a job that was never refused."""
         job = self._job(job_id)
-        self.sim.override_scope(note, by="human")
+        self.sim.override_scope(note, by=self.approver)
         return {"job_id": job, "status": "overridden"}
 
     # ---- the record ------------------------------------------------------------
@@ -488,6 +622,9 @@ class Host:
     def report(self, job_id: str | None = None) -> dict | None:
         state = self.sim.engine.state(self._job(job_id))
         return state.report.model_dump(mode="json") if state.report else None
+
+    def receipt(self) -> dict:
+        return receipt(self.sim.workdir)
 
     # ---- why: explain and refusals (R49) -------------------------------------------
 

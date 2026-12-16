@@ -12,9 +12,10 @@ from urllib.parse import quote
 
 import httpx
 
-from keystone_agent.connectors._http import call
+from keystone_agent.connectors._http import TIMEOUT, call
 from keystone_agent.connectors.base import InboundItem
 from keystone_agent.harness.faults import ToolUnavailable
+from keystone_agent.logs import log
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 _HEX = re.compile(r"[0-9a-f]+")
@@ -131,7 +132,7 @@ class GmailAdapter:
     ) -> None:
         self._token = token
         self._me = keystone_email.lower()
-        self._client = client or httpx.Client(timeout=20.0)
+        self._client = client or httpx.Client(timeout=TIMEOUT)
 
     def _call(self, method: str, path: str, **kw) -> dict:
         """One request; every failure becomes ConnectorAuthError or ToolUnavailable."""
@@ -155,8 +156,9 @@ class GmailAdapter:
             raise ToolUnavailable("gmail: send returned no id")  # lookup finds it on retry
         return mid
 
-    def _list(self, params: dict) -> list[dict]:
-        """All pages of a listing."""
+    def _list(self, params: dict, partial: bool = False) -> tuple[list[dict], bool]:
+        """All pages of a listing, and whether it was cut at MAX_PAGES (only if ``partial``;
+        otherwise a cut raises)."""
         refs, token = [], None
         for _ in range(MAX_PAGES):
             data = self._call("GET", "/messages", params={**params, **({"pageToken": token} if token else {})})
@@ -165,7 +167,9 @@ class GmailAdapter:
             if token is not None and not isinstance(token, str):
                 raise ToolUnavailable("gmail: bad page token")
             if not token:
-                return refs
+                return refs, False
+        if partial:
+            return refs, True
         raise ToolUnavailable("gmail: too many result pages")
 
     def lookup(self, kind: str, payload: dict, key: str) -> str | None:
@@ -173,7 +177,7 @@ class GmailAdapter:
             raise ValueError("external key must be hex")
         msgid = f"<{key}@keystone.invalid>"
         for q in (f"in:sent rfc822msgid:{msgid}", f'in:sent "Keystone ref: {key[:20]}"'):
-            if found := self._list({"q": q}):
+            if found := self._list({"q": q})[0]:
                 return found[0]["id"]
         # Search indexing lags a fresh send; the SENT label listing does not.
         data = self._call("GET", "/messages", params={"labelIds": "SENT", "maxResults": 50})
@@ -195,7 +199,14 @@ class GmailAdapter:
         after = int(cursor["after"])
         unauth, malformed = cursor.get("skipped_unauthenticated", 0), cursor.get("skipped_malformed", 0)
         items, newest = [], 0
-        for ref in self._list({"q": f"in:inbox -from:me after:{after}"}):
+        # shortcut: the listing is newest-first, so past MAX_PAGES the older unread messages are
+        # skipped; the alternative is a dead poll. cursor["truncated"] counts cut polls, not messages.
+        refs, cut = self._list({"q": f"in:inbox -from:me after:{after}"}, partial=True)
+        truncated = cursor.get("truncated", 0) + cut
+        if cut:  # older unread mail was skipped: a human must look in the inbox
+            log.warning("gmail: page cap (%d pages) cut the listing; older unread messages were skipped, check "
+                        "the inbox (%d poll(s) cut so far, after=%d)", MAX_PAGES, truncated, after)
+        for ref in refs:
             m = self._call("GET", f"/messages/{quote(ref['id'], safe='')}", params={"format": "full"})
             try:
                 headers = m["payload"]["headers"]
@@ -221,5 +232,8 @@ class GmailAdapter:
                 thread_ref=m.get("threadId"), subject=hdr.get("subject", ""), body=body,
                 message_id=(hdr.get("message-id") or "").strip() or None,
             ))
-        return items, {"after": max(after, newest - OVERLAP), "skipped_unauthenticated": unauth,
-                       "skipped_malformed": malformed}
+        out = {"after": max(after, newest - OVERLAP), "skipped_unauthenticated": unauth,
+               "skipped_malformed": malformed}
+        if truncated:
+            out["truncated"] = truncated
+        return items, out

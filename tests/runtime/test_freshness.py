@@ -447,7 +447,7 @@ def test_list_approvals_shows_digest_and_approve_refuses_mismatch(tmp_path):
     s = started(tmp_path)
     try:
         host = Host.__new__(Host)
-        host._sim = s  # only the approval views are exercised
+        host._sim, host.mode = s, "live"  # only the approval views are exercised
         views = host.approvals()
         assert len(views) == 3 and all(len(v["digest"]) == 64 for v in views)
         aid = views[0]["approval_id"]

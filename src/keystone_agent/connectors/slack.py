@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 
-from keystone_agent.connectors._http import call
+from keystone_agent.connectors._http import TIMEOUT, call
 from keystone_agent.connectors.base import ConnectorAuthError, InboundItem
 from keystone_agent.harness.faults import ToolUnavailable
 
@@ -50,7 +50,7 @@ class SlackAdapter:
         self._token = token
         self._team = team_channel
         self._jobs = jobs_channel
-        self._client = client or httpx.Client(timeout=20.0)
+        self._client = client or httpx.Client(timeout=TIMEOUT)
 
     def _call(self, method: str, name: str, **kw) -> dict:
         """One Web API call. Slack answers 200 with ok:false for most errors."""

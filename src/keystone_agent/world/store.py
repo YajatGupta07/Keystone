@@ -20,6 +20,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from keystone_agent.dbversion import open_schema
 from keystone_agent.world.models import EffectRecord
 
 ENTITIES = frozenset(
@@ -34,6 +35,9 @@ EVENT_KINDS = frozenset(
     {"entity_upsert", "entity_patch", "message_delivered", "effect_recorded", "sim_event"}
 )
 _FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+SCHEMA_VERSION = 1
+_MIGRATIONS: dict = {}  # {n: fn(conn)} upgrades a version-n file to n+1 (none yet)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS world_events (
@@ -104,7 +108,11 @@ class WorldStore:
         # (event row + projection) is one explicit transaction.
         self._conn = sqlite3.connect(self.db_path, isolation_level=None)
         _tune(self._conn)
-        self._conn.executescript(_SCHEMA)
+        try:
+            open_schema(self._conn, _SCHEMA, SCHEMA_VERSION, _MIGRATIONS)
+        except BaseException:
+            self._conn.close()
+            raise
 
     def close(self) -> None:
         self._conn.close()

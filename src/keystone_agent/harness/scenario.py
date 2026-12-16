@@ -97,6 +97,7 @@ class Checkpoint(BaseModel):
         "meeting_exists",
         "team_post_count",
         "record_history_has",
+        "approval_routed",
     ]
     data: dict = Field(default_factory=dict)
 
@@ -123,9 +124,16 @@ class RecordPatch(BaseModel):
 
 
 class Scenario(BaseModel):
-    id: str
+    id: str  # becomes a directory name under the workdir, so it is checked below
     tier: Literal["A", "B", "C", "G", "H"]
     seed_file: str
+
+    @field_validator("id")
+    @classmethod
+    def _safe_id(cls, v: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", v) or ".." in v or v == ".":
+            raise ValueError(f"unsafe scenario id {v!r}")
+        return v
     # R69: extra entities upserted over the seed (a scenario's own equipment, activities...),
     # so the shared base seed (and the A3 state card built from it) stays untouched
     seed_overlay: str | list[str] | None = None  # R72b: a list stacks overlays in order
@@ -147,6 +155,9 @@ class Scenario(BaseModel):
     # applied after the seed. Each party is validated as a world Party.
     parties: list[dict] = Field(default_factory=list)
     record_patches: list[RecordPatch] = Field(default_factory=list)
+    # Pins how late-submittal jobs run in this scenario (None: the config's setting). A3 pins
+    # "planner" because its Groq cassette was recorded on that path; re-record, then drop the pin.
+    late_submittals_mode: Literal["hybrid", "planner"] | None = None
 
     @field_validator("parties")
     @classmethod

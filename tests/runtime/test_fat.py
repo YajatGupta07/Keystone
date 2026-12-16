@@ -158,6 +158,23 @@ def test_a_negated_failure_is_not_a_failed_test(text):
     assert not check(read("failed", text, date(2027, 1, 25)), text)[0]
 
 
+@pytest.mark.parametrize("text", [
+    "La FAT de CHL-A1 no fue aprobada.", "CHL-A1 no aprobó la FAT.", "CHL-A1 nunca superó la FAT.",
+    "La FAT de CHL-A1 aún no se aprobó.", "CHL-A1のFATは合格しなかった。", "CHL-A1のFATは合格せず。"])
+def test_a_negated_pass_is_not_a_passed_test(text):
+    r = FatReading(message_id="m", equipment_id="CHL-A1", result="passed", quote=text)
+    assert not verify_fat(r, text, SENT, {"CHL-A1"})[0]
+
+
+@pytest.mark.parametrize("text", [
+    "Die FAT von CHL-A1 ist nicht gescheitert, Nachtest am 12.03.2027.",
+    "CHL-A1のFATは失敗しませんでした。再試験は2027年3月12日。"])
+def test_a_negated_failure_in_de_ja_is_not_a_failed_test(text):
+    r = FatReading(message_id="m", equipment_id="CHL-A1", result="failed", quote=text,
+                   retest_date=date(2027, 3, 12))
+    assert not verify_fat(r, text, SENT, {"CHL-A1"})[0]
+
+
 # ---- Task 7: the cascade writes the schedule, books the re-test, posts to the PM ----------
 
 

@@ -1,3 +1,5 @@
+> Historical snapshot (2026-12-01). Current: docs/KEYSTONE-EXPLAINED.md.
+
 # Keystone: architecture and use cases
 
 Start with docs/KEYSTONE-FOR-EVERYONE.md (the complete plain-language guide)
@@ -32,7 +34,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 | End | Report: each line cites a record or message; lines that claim something their evidence doesn't contain are dropped; the at-risk list comes from CPM, never the model | `claims.py` |
 | Any time | Kill the process mid-send and restart: **0 duplicate emails**, same final state | ledger + outbox + reconcile |
 
-### 1.3 The other use cases (23 scenarios, every situation in the 1.3 brief)
+### 1.3 The other use cases (23 scenarios at the time, now 40; every situation in the 1.3 brief)
 | Situation | Scenario | What Keystone does |
 |---|---|---|
 | Late reply | `A3-late-submittals` | Chases, waits, chases again within site rules, escalates the silent one |
@@ -117,7 +119,7 @@ The story, day by day, as Keystone actually runs it (real Groq model: **7/7 chec
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-~15,500 lines of Python, 1045 tests (`pytest -q -W error`), 23 scenarios.
+~15,500 lines of Python, 1045 tests (`pytest -q -W error`), 23 scenarios (2026-12-01). Now: about 2,500 tests, 40 scenarios (28 Alpha + 12 Beta).
 
 ---
 
@@ -283,8 +285,11 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 |---|---|
 | `start_job(goal)` | Create the job and run its first wake |
 | `job_status(job_id)` | Status: active / waiting / blocked_on_human / done |
-| `list_approvals(job_id)` | Pending Tier-2 actions, with a digest of each |
+| `list_approvals(job_id)` | Pending Tier-2 actions, with a digest of each and the last safe day of every submittal it is about (`runtime/lastsafe.py`); in a live job the soonest comes first |
 | `approve(approval_id, digest?)` / `reject(approval_id, note)` | The human decision |
+| `load_project(project, goal, …)` | The caller's own project (plain submittal log or JSON tables) instead of a scenario; simulated channels only |
+| `get_receipt()` | Re-checks the run from its raw records (`receipt.py`): sent text against the recorded action and the approved digest, approvals, duplicates, sources; counts and a seal |
+| `answer_question(ref, answer)` | A person answers an escalation (`E-<seq>`), once. The general agent acts on it; a playbook keeps it on record. It never approves a send or lifts a refusal |
 | `override_scope(job_id, note)` | Human un-refuses a refused job (forbidden actions stay blocked) |
 | `get_trail(job_id, …)` | The ledger, i.e. the audit log |
 | `get_report(job_id)` | The claim-checked report |
@@ -297,11 +302,13 @@ The model **proposes**; it never writes dates, statuses, at-risk lists or money 
 | `approve_plan(job_id?)` / `reject_plan(job_id, note)` | The human decision on a composed plan (wrappers over `approve` / `reject`; `list_approvals` shows the plan text) |
 | `sim_list_scenarios`, `sim_load_scenario`, `sim_advance`, `sim_status`, `sim_kill_and_restart`, `sim_inject` | Simulation control for demos and judges |
 
+**MCP Tasks** (`mcp/tasks.py`, SEP-2663, protocol 2026-07-28). For a client that declares `io.modelcontextprotocol/tasks`, `start_job` returns a task. `tasks/get` runs one event and returns `working`, `input_required`, `completed`, `failed` or `cancelled`. Each approval is one `elicitation/create` form keyed `<approval id>:<digest>`, so an answer holds only for the exact action that was shown. `tasks/cancel` rejects what waits and stops the job. The task id is derived from the run id and job id in the ledger, so it survives a restart. A finished task has `isError: true` when the job stopped without an answer.
+
 ### 9.2 `alpha-world` MCP server
 The simulated project's systems of record (mail, submittals, schedule, contacts); read-only unless `--world-writes`.
 
 ### 9.3 CLI
-`keystone run <scenario> [--profile groq] [--crash-at …] [--mode live|record|replay]`, `keystone demo`, `keystone serve [--http]`, `keystone serve-world`, `keystone bench-models`, `keystone eval-routing [--profile groq | --config <toml>] [--k N] [--out docs/routing-eval.md]`.
+`keystone run <scenario> [--profile groq] [--crash-at …] [--mode live|record|replay]`, `keystone demo`, `keystone serve [--http]`, `keystone serve-world`, `keystone serve-specialists`, `keystone bench-models`, `keystone eval-routing [--profile groq | --config <toml>] [--k N] [--out docs/routing-eval.md]`. Also: `job`, `resume`, `daemon`, `approvals`, `approve`, `story`, `export`, `import`, `gen-world`, `eval-generated`, `eval-general`, `setup`, `doctor`, `connect`, `connectors` (list from `keystone --help`; see `docs/OPERATIONS.md`).
 
 ---
 
@@ -311,7 +318,7 @@ The simulated project's systems of record (mail, submittals, schedule, contacts)
 | live | Groq or Ollama | yes (Groq) / local (Ollama) | development, real-model scoring |
 | record | live + saves every call | yes | making the demo cassette |
 | replay | cassette | **none** | `keystone demo` for judges without a key |
-| tests | FakeProvider (test-only scripted model) | none | 794 tests |
+| tests | FakeProvider (test-only scripted model) | none | 794 tests at the time (now about 2,500) |
 
 Runs on Windows/macOS/Linux with `uv` (Python 3.12 pinned). Each run gets `runs/<scenario>/{world.db, ledger.db}`. Keep demo runs outside OneDrive (SQLite WAL files and sync don't mix).
 
@@ -320,7 +327,7 @@ Runs on Windows/macOS/Linux with `uv` (Python 3.12 pinned). Each run gets `runs/
 ## 11. Fitting into Kaya / Amber later
 | Ready now | Likely later |
 |---|---|
-| MCP server, stateless protocol, typed JSON tools, approvals, audit trail | MCP Tasks extension (job handle Amber polls), approvals pushed to Amber, `traceparent` propagation, auth on the HTTP server, real data connectors instead of Project Alpha |
+| MCP server, stateless protocol, typed JSON tools, approvals, audit trail, bearer token on the HTTP server, MCP Tasks (a job handle Amber polls, with approvals as forms) | Push notifications for tasks, OAuth on the HTTP server, several jobs at once, `traceparent` propagation, real data connectors instead of Project Alpha |
 
 Because all state lives in Keystone's Host and every tool is typed, these sit on top without changing the core.
 

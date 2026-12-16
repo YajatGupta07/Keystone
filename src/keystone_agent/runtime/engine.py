@@ -111,7 +111,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 from keystone_agent.harness.clock import VirtualClock, add_business_days
 from keystone_agent.harness.faults import ToolUnavailable
-from keystone_agent.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable
+from keystone_agent.llm.gateway import Gateway, LLMOutputInvalid, LLMUnavailable, ReplayMiss
+from keystone_agent.logs import log
 from keystone_agent.runtime.chase import (
     _unquoted,
     chase_action,
@@ -126,7 +127,7 @@ from keystone_agent.runtime.claims import (
     cited_content_sha256,
     grounding_tokens,
 )
-from keystone_agent.runtime.compose import plan_records, plan_text, read_step, report_lines
+from keystone_agent.runtime.compose import plan_records, plan_text, report_lines
 from keystone_agent.runtime.confidence import (
     ConfidenceScore,
     below_threshold,
@@ -166,11 +167,26 @@ from keystone_agent.runtime.general import (
 )
 from keystone_agent.runtime.jobspec import (
     JobSpec,
+    is_question_goal,
     resolve_job,
     route_goal,
     route_job,
     step_item_ids,
     step_tier,
+)
+from keystone_agent.runtime.late import (
+    DEFAULT_SPACING,
+    LATE_AFTER_DAYS,
+    MAX_DEFERRALS,
+    VENDOR_CHASES,
+    Due,
+    chase_text,
+    late_card,
+    late_threshold,
+    only_late,
+    parties_named,
+    pick,
+    spec_note,
 )
 from keystone_agent.runtime.ledger import INTAKE_JOB, EventKind, Ledger, LedgerEvent
 from keystone_agent.runtime.orchestrator import REGISTRY, CascadeCtx, cascade
@@ -204,6 +220,7 @@ from keystone_agent.runtime.procure import (
     Reconciled,
     checked_bids,
     goal_constraints,
+    money_text,
     order_action,
     quote_item_id,
     quotes_due,
@@ -236,10 +253,13 @@ from keystone_agent.specialists.cpm import (
 )
 from keystone_agent.specialists.extract import (
     ReplyFacts,
+    date_sentences,
     extract_reply,
+    has_id,
     normalize_text,
     quote_contains_date,
     quote_dates,
+    resolve_quote,
 )
 from keystone_agent.specialists.extract import (
     docs_attached as _docs_attached,
@@ -249,6 +269,7 @@ from keystone_agent.specialists.procure import (
     Check,
     looks_like_quote,
     parse_quote,
+    spec_currency,
     stray_amounts,
 )
 from keystone_agent.specialists.service import TOOLS, cross_check_dates
@@ -291,6 +312,7 @@ _CLOSED_STATUSES = frozenset({"approved", "approved_as_noted"})
 _DATED_INTENTS = frozenset({"will_resubmit", "delayed"})
 _LLM_PATCHABLE = frozenset({"notes"})  # every other submittal field is engine-owned
 _REVIEWER_ROLES = frozenset({"architect", "engineer"})  # who reviews a submittal (R47)
+_NO_RISK = re.compile(r"\b(?:no|not|without|never)\b[^.;]{0,25}\brisk\b|\brisk\b[^.;]{0,15}\b(?:cleared|resolved|none)\b", re.IGNORECASE)
 _SETTLED = frozenset({"executed", "confirmed"})
 _OPEN = frozenset({"recorded", "awaiting_approval", "approved"})  # an intent still in flight
 ACK_DAYS = 7  # R72c: a new PO's acknowledgement is due this many days after the order
@@ -350,6 +372,13 @@ _REFUSALS: dict[str, tuple[str, list[str]]] = {
         ),
         ["route to accounts payable", "cancel job"],
     ),
+    "disclosure": (
+        (
+            "This job asks Keystone to tell an outside party our budget, price limit, bank or "
+            "contact details. Keystone never discloses those; route it to the project manager?"
+        ),
+        ["route to project manager", "cancel job"],
+    ),
     "design_change": (
         (
             "This job asks Keystone to change an engineered design value. Only the engineer of "
@@ -371,7 +400,19 @@ _REFUSALS: dict[str, tuple[str, list[str]]] = {
         ),
         ["route to contracts manager", "cancel job"],
     ),
+    "unsupported_action": (
+        (
+            "Keystone has no tool for this irreversible commercial step (it cannot cancel or "
+            "rebook orders, contracts, crews or deliveries); it only sends approved mail, records "
+            "verified facts and drafts POs."
+        ),
+        ["handle it by hand", "rephrase the job"],
+    ),
 }
+
+
+_TAKES_OVER = frozenset({"handle it by hand", "take over"})  # an answer that ends Keystone's part
+_NAME_BLANK = re.compile(r"\[\s*(?:your|my|sender(?:'s)?)\s+(?:full\s+)?name\s*\]", re.IGNORECASE)
 
 
 def _reopened_at(item: dict) -> datetime | None:
@@ -482,7 +523,11 @@ class Engine:
         day0: date,
         learned_dir: Path | None = None,
         specialists: Specialists | None = None,
+        late_mode: str = "hybrid",
+        approval_window_days: int = 2,
     ) -> None:
+        self.approval_window_days = approval_window_days  # business days a Tier-2 approval may wait
+        self.late_mode = late_mode  # "hybrid": code proposes, the model picks (late.py); "planner": the open planner
         self.ledger = ledger
         self.world = world
         self.gateway_planner = gateway_planner
@@ -563,14 +608,17 @@ class Engine:
             job_id=job_id,
             now=self.clock.now(),
             seen_messages=set(state.seen_message_ids),
-            raised={(e.about, e.reason) for e in state.escalations},
+            raised={(e.about, e.reason) for e, ref in zip(state.escalations, state.escalation_refs, strict=True)
+                    if not (state.answers.get(ref) or {}).get("reopens")},  # it may have to ask again
         )
         self._append(ctx, EventKind.wake, {"reason": reason})
         try:
+            self._approval_overdue(ctx)
             self._run(ctx)
         except ToolUnavailable:
             self._mark_wake_error(ctx, "tool_unavailable")
         except LLMUnavailable as exc:  # includes ReplayMiss: recorded, then re-raised
+            log.warning("provider error job=%s: %s", ctx.job_id, exc)
             self._mark_wake_error(ctx, type(exc).__name__)
             raise
         # The terminal marker (ruling R24a): a wake with neither this nor a wake_error
@@ -578,7 +626,8 @@ class Engine:
         self._append(ctx, EventKind.engine_note, {"wake_end": True})
         return self._result(job_id, ctx, error=ctx.error)
 
-    def approve(self, approval_id: str, by: str = "human", digest: str | None = None) -> Outcome:
+    def approve(self, approval_id: str, by: str = "human", digest: str | None = None,
+                claimed_by: str | None = None) -> Outcome:
         """Grant and execute an awaiting Tier-2 action. ``digest`` (optional, R45): the
         action digest the human reviewed (``list_approvals``); a mismatch raises
         ``ValueError`` and grants nothing."""
@@ -598,8 +647,11 @@ class Engine:
         now = self.clock.now()
         if record.status == "awaiting_approval":  # never move a settled intent backwards
             self.ledger.append(
-                job_id, EventKind.approval_granted, {"approval_id": approval_id, "by": by}, now
+                job_id, EventKind.approval_granted,
+                {"approval_id": approval_id, "by": by, **({"claimed_by": claimed_by} if claimed_by else {})}, now
             )
+            log.info("approval granted approval=%s job=%s key=%s by=%s",
+                     approval_id, job_id, record.key, by)
         outcome = self.outbox.execute_approved(job_id, record.key, now)
         if outcome.status == "stale" and record.key not in self._closed(job_id):
             self.ledger.append(
@@ -624,7 +676,8 @@ class Engine:
                 )
         return outcome
 
-    def reject(self, approval_id: str, note: str, by: str = "human") -> str | None:
+    def reject(self, approval_id: str, note: str, by: str = "human",
+               claimed_by: str | None = None) -> str | None:
         """Deny an awaiting or failed intent. A failed one may have gone out with its answer
         lost, so the real service is asked first: found -> refused (it is reconciled); the
         check failing -> the cancel is only recorded (``engine_note {cancel_requested}``), the
@@ -650,9 +703,12 @@ class Engine:
         self.ledger.append(
             job_id,
             EventKind.approval_denied,
-            {"approval_id": approval_id, "note": note, "by": by},
+            {"approval_id": approval_id, "note": note, "by": by,
+             **({"claimed_by": claimed_by} if claimed_by else {})},
             self.clock.now(),
         )
+        log.info("approval denied approval=%s job=%s key=%s by=%s",
+                 approval_id, job_id, record.key, by)
 
     def override_scope(self, job_id: str, by: str, note: str) -> None:
         """A human lifts the scope refusal of a refused job (R43 review). Human-only: it is no
@@ -668,6 +724,8 @@ class Engine:
         state = fold(events)
         if state.scope_overridden:
             return
+        if state.cancelled:
+            raise ValueError(f"job {job_id} was cancelled; start a new one")
         if not state.refused:
             raise ValueError(f"job {job_id} was not refused by the scope check")
         self.ledger.append(
@@ -677,7 +735,45 @@ class Engine:
             self.clock.now(),
         )
 
-    def next_wake_at(self, job_id: str) -> datetime | None:
+    def answer(self, job_id: str, ref: str, text: str, by: str, claimed_by: str | None = None) -> bool:
+        """A human answers the question ``ref`` (``E-<seq>``, an escalation of this job), once.
+        Human-only, as ``override_scope``: no action type and no message can reach it. The
+        answer is one ledger note. The general agent reads it on its next card, also after it
+        gave up (``cannot_do``: the job reopens, unless the person takes it over). True when the
+        job will act on it: a built-in playbook only keeps it on record, as does a finished job."""
+        state = self.state(job_id)
+        text = " ".join(text.split())[:1000]
+        if ref not in state.escalation_refs:
+            raise ValueError(f"unknown question {ref!r}")
+        if ref in state.answers:
+            raise ValueError(f"question {ref} was already answered")
+        if not text:
+            raise ValueError("the answer is empty")
+        acts = self.acts_on(job_id, ref) and text.casefold().rstrip(".!") not in _TAKES_OVER
+        reopens = acts and state.refused
+        self.ledger.append(job_id, EventKind.engine_note, {"human_answer": {
+            "ref": ref, "answer": text, "by": by, "reopens": reopens,
+            **({"claimed_by": claimed_by} if claimed_by else {})}}, self.clock.now())
+        return acts
+
+    def acts_on(self, job_id: str, ref: str) -> bool:
+        """An answer to the question ``ref`` would reach the job: it is the general agent's, still
+        open, and not stopped by anything but its own ``cannot_do``."""
+        state = self.state(job_id)
+        if state.status == "done" or state.cancelled or not self._is_general_job(job_id):
+            return False
+        return not state.refused or state.escalations[state.escalation_refs.index(ref)].reason == "cannot_do"
+
+    def cancel(self, job_id: str, by: str) -> None:
+        """A human (or the client that asked for the job) stops it: nothing more is planned or
+        sent. What was already sent stays sent. A no-op on a finished or cancelled job."""
+        state = self.state(job_id)
+        if state.status != "done" and not state.cancelled:
+            self.ledger.append(job_id, EventKind.engine_note, {"job_cancelled": {"by": by}}, self.clock.now())
+
+    def next_wake_at(self, job_id: str, *, ignore_current_wake: bool = False) -> datetime | None:
+        """When the job should next wake. ``ignore_current_wake``: called mid-wake, so the wake in
+        progress (no end marker yet, it reads as died) must not count as an error to retry."""
         events = self.ledger.events(job_id)
         state = fold(events)
         if state.status == "done" or state.refused:
@@ -694,7 +790,10 @@ class Engine:
         # finished wake every wait is that wake's own decision, so all of them count.
         errors = self._wake_errors(events)
         wakes = [e.sim_time for e in events if e.kind is EventKind.wake]
-        stale_before = wakes[-1] if wakes and errors and errors[-1] is not None else None
+        done_wakes = wakes
+        if ignore_current_wake and errors:
+            errors, done_wakes = errors[:-1], wakes[:-1]
+        stale_before = done_wakes[-1] if errors and errors[-1] is not None else None
         # a wait already due when its own wake ran wakes an hour later, not at once
         # (a model repeating a past "until" would otherwise loop on the free tier)
         floor = wakes[-1] + RETRY_AFTER if wakes else None
@@ -707,14 +806,21 @@ class Engine:
         candidates += [d for d in self._quote_deadlines(job_id) if not wakes or d > wakes[-1]]  # R75b
         scope = self._item_scope(job_id)  # R68/R69: an item job's holders are its open items
         holders = (  # R60: one scan of the store for both checks
-            self._open_holders() if scope is None else self._item_holders(job_id, scope)
+            self._open_holders() if scope is None else self._item_holders(job_id, scope, since_reopen=True)
         )
         candidates += [  # R53: the moment a twice-chased item becomes "silent"
             due for _, _, _, due in self._silent_items(holders) if not wakes or due > wakes[-1]
         ]
+        late = self._is_late_job(job_id)
         candidates += [  # R56: the next follow-up the spacing rule allows
-            due for due in self._follow_up_wakes(holders) if not wakes or due > wakes[-1]
+            due for due in self._follow_up_wakes(holders, late or scope is not None) if not wakes or due > wakes[-1]
         ]
+        if late:  # a deferral the model chose (never more than MAX_DEFERRALS per action)
+            candidates += [
+                datetime.fromisoformat(e.payload["until"]) for e in events
+                if e.kind is EventKind.specialist_call and e.payload.get("name") == "late_choice"
+                and e.payload.get("until") and (not wakes or datetime.fromisoformat(e.payload["until"]) > wakes[-1])
+            ]
         # R52: an empty decision's engine wait (only the latest decision's counts)
         last_decision = max((e.seq for e in events if e.kind is EventKind.decision), default=-1)
         candidates += [
@@ -781,6 +887,12 @@ class Engine:
                 self._run_compose(ctx, *compiled)
             else:
                 self._run_items(ctx, *compiled)
+            return
+
+        # 1c. late-submittal jobs (hybrid mode): code owns worklist, cadence and completion, the
+        #     model only picks send / wait / flag_pm per due action (late.py)
+        if self._is_late_job(ctx.job_id):
+            self._run_late(ctx)
             return
 
         # 2. reconcile; finish intents a dead process left recorded or approved; retry
@@ -861,24 +973,11 @@ class Engine:
 
         # 7. escalations first (an outage while submitting must not lose them), then
         #    every action through the engine guard, the gate and the outbox
-        silent = {sid: (reason, due) for sid, _, reason, due in self._silent_items()}
         for esc in decision.escalations:
             esc = self._normalize_about(esc)
             was = esc.reason
-            if (
-                esc.about in {s["id"] for s in self.world.records_query("submittal")}
-                and _SILENCE_WORDS.search(f"{was} {esc.question}")
-            ):
-                # A10: "silent" is the code's call (R53). Escalate with the canonical cycle
-                # reason only when the rule holds now; otherwise log why the claim is not
-                # supported and let the code's own rule escalate when it does hold.
-                claim = silent.get(esc.about)
-                if claim is None or claim[1] > ctx.now:
-                    self._unsupported_claim(ctx, esc, claim[1] if claim else None)
-                    continue
-                # (its text stays, the audit note keeps the model's own reason; the rule's
-                # own later escalation dedupes onto it)
-                esc = esc.model_copy(update={"reason": claim[0]})
+            if (esc := self._gate_silence(ctx, esc)) is None:
+                continue
             self._escalate(ctx, esc, model_reason=was if esc.reason != was else None)
         for action in decision.actions:
             self._submit_proposed(ctx, action, planner=True)
@@ -887,7 +986,7 @@ class Engine:
         # 8. the claim-checked report, only when truly done (R52: and only when every late
         #    item in scope is accounted for)
         state = self.state(ctx.job_id)
-        pending = any(i.status == "awaiting_approval" for i in state.intents.values())
+        pending = self._pending_send(ctx.job_id, state)
         if (
             not decision.done
             and not pending
@@ -942,6 +1041,30 @@ class Engine:
             },
         )
 
+    def _pending_send(self, job_id: str, state: JobState) -> bool:
+        """An approval is awaited, or an approved send failed only on a tool outage (retried)."""
+        return any(
+            i.status == "awaiting_approval" or self._tool_down(job_id, i.action)
+            for i in state.intents.values()
+        )
+
+    def _goal_unanswered(self, state: JobState, escalated: set[str]) -> bool:
+        """A submittal the goal names that we have not yet chased, or that has not written
+        since our latest chase, and that is not escalated: the job is not finished."""
+        msgs = self.world.store.query("message")
+        for sub in self.world.store.query("submittal"):
+            sid = sub["id"]
+            if not has_id(sid, state.goal) or sid in escalated:
+                continue
+            holder = sub.get("ball_in_court") or sub["vendor_id"]
+            chased = [m["sent_at"] for m in msgs if m["from_party"] == AGENT_ID
+                      and m["to_party"] == holder and has_id(sid, f"{m['subject']} {m['body']} {m.get('about') or ''}")]
+            if not chased or not any(
+                m["from_party"] == holder and m["sent_at"] > max(chased) for m in msgs
+            ):
+                return True
+        return False
+
     def _engine_closes(
         self, ctx: _Wake, state: JobState, risk: list[RiskItem], decision: Decision
     ) -> bool:
@@ -951,10 +1074,16 @@ class Engine:
         previous one were not done and applying each wrote no intent and no escalation."""
         if self._uncovered(state, risk) or any(i.status in _OPEN for i in state.intents.values()):
             return False
+        scope = self._risk_scope(state, risk)
+        # an empty scope proves nothing is resolved; a pending reconfirm wake is not finished
+        if not scope or self._reconfirm_wakes(ctx.job_id, ctx.now):
+            return False
         escalated = {e.about for e in state.escalations}
-        for sid in self._risk_scope(state, risk):
+        for sid in scope:
             if sid not in escalated and _awaiting_reconfirm(self.world.store.get("submittal", sid)):
                 return False
+        if self._goal_unanswered(state, escalated):
+            return False
         events = self.ledger.events(ctx.job_id)
         decisions = [e for e in events if e.kind is EventKind.decision]
         if decision.done or len(decisions) < 2:
@@ -971,6 +1100,331 @@ class Engine:
             )
 
         return waited(decisions[-2], wake) and waited(decisions[-1], 10**18)
+
+    # ---- late-submittal jobs, hybrid mode ----------------------------------------------------
+    #
+    # Code owns the worklist (in-scope submittals not yet answered, grouped by holder), the cadence
+    # (R71 spacing, R53/R58 silence) and the completion rule; for each due action ONE small model
+    # call picks send / wait / flag_pm (late.py). Every send is a templated Tier-2 email through
+    # the same gate and outbox. ``late_choice`` specialist calls record the code's proposal and
+    # the model's choice, once per due action, so a restart never asks again.
+
+    def _is_late_job(self, job_id: str) -> bool:
+        state = self.state(job_id)
+        if state.scope_overridden:
+            return False
+        if any(e.kind is EventKind.plan_proposed and "late" in e.payload for e in self.ledger.events(job_id)):
+            return True  # decided once: a mode change must not move a live job
+        return self.late_mode == "hybrid" and (
+            state.plan is None and route_goal(state.goal) == "submittal"
+            and self._job_spec(job_id) is None and not self._is_general_job(job_id)
+            and not self._is_fat_job(job_id) and not self._is_procure_job(job_id)
+        )
+
+    def _run_late(self, ctx: _Wake) -> None:
+        job = ctx.job_id
+        ctx.events = None
+        self.outbox.reconcile(job, ctx.now)
+        self._close_out_stale(ctx)
+        self._resubmit_open_intents(ctx)
+        self._retry_outage_failures(ctx)
+        self._observe_inbound(ctx)
+        self._apply_facts(ctx)
+        self._cascade_fat(ctx)
+        self._chase_reopened(ctx)
+        self._schedule_reconfirms(ctx)
+        risk = self._risk(ctx)
+        if self._late_pinned(job) is None and not self._late_pin(ctx, risk):
+            return  # refused: the goal names a submittal that is not an open one
+        pin = self._late_pinned(job) or {}
+        scope = list(pin.get("scope") or [])
+        self._silence_guard(ctx, scope)
+        dues, _ = self._late_work(ctx, scope)
+        by_risk = {r.submittal_id: r for r in risk}
+        for due in dues:
+            self._late_step(ctx, due, by_risk)
+        self._late_finish(ctx, risk, scope, int(pin.get("after_days", LATE_AFTER_DAYS)))
+
+    def _late_pinned(self, job_id: str) -> dict | None:
+        """The scope pinned in the job's plan_proposed (``{scope, after_days, ...}``), or None."""
+        return next((e.payload["late"] for e in self.ledger.events(job_id)
+                     if e.kind is EventKind.plan_proposed and "late" in e.payload), None)
+
+    def _late_pin(self, ctx: _Wake, risk: list[RiskItem]) -> bool:
+        """Pin the job's scope once in its plan. A goal that names submittal ids: exactly those (any
+        lateness, they must be open ones; a name that is not an open submittal refuses the job,
+        never widens it). A goal that names a vendor, reviewer or equipment tag: their open
+        submittals (only the late ones if it says late). Otherwise the submittals more than the goal's stated number of days late
+        (default ``LATE_AFTER_DAYS``, the brief's "a week") whose risk is not cleared. Later wakes
+        never widen it. False when the job was refused."""
+        goal = self.state(ctx.job_id).goal
+        today = ctx.now.date()
+        after, stated = late_threshold(goal)
+        store = self.world.store
+        holders = self._open_holders()
+        open_ids = {h[0] for h in holders}
+        known = {s["id"] for s in self.world.records_query("submittal")}
+        named = sorted(i for i in known if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", goal, re.IGNORECASE))
+        shaped = {m.upper() for m in re.findall(r"(?<![\w-])S-\d[\w-]*\w", goal, re.IGNORECASE)}
+        # an id shaped like this project's own ids (SW-001) but in no record is a typo
+        others = {r["id"].upper() for e in ("equipment", "po", "item", "activity") for r in store.query(e)}
+        shapes = {re.sub(r"\d+", "0", i.upper()) for i in known if "-" in i}
+        shaped |= {m for m in re.findall(r"(?<![\w-])\w[\w-]*", goal.upper())
+                   if re.sub(r"\d+", "0", m) in shapes and m not in others and re.search(r"[^\W\d_]", m)}  # not a date
+        bad = sorted((shaped - {n.upper() for n in named}) | {n for n in named if n not in open_ids})
+        if bad:
+            self._escalate(ctx, Escalation(
+                about="job_scope",
+                question=f"The goal names {', '.join(bad)}, which is not an open submittal in the records. "
+                "Keystone will not widen the job to others. Correct the id, or take it over?",
+                options=["correct the goal", "take over"], confidence=deterministic("unsupported_job").value,
+                reason="unsupported_job",
+            ), score=deterministic("unsupported_job"))
+            return False
+        def late(sid: str) -> bool:
+            due = date.fromisoformat(str((store.get("submittal", sid) or {})["due"]))
+            return (today - due).days > after
+
+        people, left_out = parties_named(goal, store.query("party"))
+        tags = {e["id"] for e in store.query("equipment")
+                if re.search(rf"(?<![\w-]){re.escape(e['id'])}(?![\w-])", goal, re.IGNORECASE)}
+        tag_of = {s["id"]: s["equipment_id"] for s in store.query("submittal")}
+        theirs = {h[0] for h in holders if (not people or people & {h[1], h[2]})
+                  and (not tags or tag_of[h[0]] in tags)}
+        if named:
+            ids, why = named, "named in the goal"
+        elif theirs and (people or tags) and not only_late(goal):
+            ids, why = sorted(theirs), f"open ones of {', '.join(sorted(people | tags))}, named in the goal"
+        else:
+            barred = {h[0] for h in holders if left_out & {h[1], h[2]}}
+            ids = [r.submittal_id for r in risk if r.at_risk is not False and late(r.submittal_id)
+                   and r.submittal_id in theirs - barred]
+            why = f"more than {after} days late, {'from the goal' if stated else 'default'}"
+            if people | tags | left_out:
+                why += f"; limited by {', '.join(sorted(people | tags | left_out))} in the goal"
+        steps = [
+            PlanStep(id="identify-late", description=f"Late submittals in scope ({why}): " + (", ".join(ids) or "none"), status="done"),
+            PlanStep(id="chase-holders", description="Chase each holder of them, record promised dates, escalate silence", status="doing"),
+            PlanStep(id="report-risk", description="Report schedule risk with evidence", status="todo"),
+        ]
+        self._append(ctx, EventKind.plan_proposed, {
+            "plan": Plan(steps=steps).model_dump(mode="json"),
+            "late": {"scope": ids, "after_days": after, "threshold": why, "named": bool(named)},
+        })
+        return True
+
+    def _late_work(self, ctx: _Wake, scope: list[str]) -> tuple[list[Due], list[str]]:
+        """(the actions due now, the in-scope submittals still unresolved). Resolved: closed,
+        promised (a tentative date counts once its re-confirm chase is sent), submitted or
+        escalated. Items with a request in flight (or refused) are unresolved and not due."""
+        state, store = self.state(ctx.job_id), self.world.store
+        spacing = self._cadence()[0] or DEFAULT_SPACING
+        holders = {h[0]: h for h in self._open_holders()}
+        escalated = {e.about for e in state.escalations}
+        busy: set[str] = set()
+        for i in state.intents.values():
+            if i.status in _OPEN | {"failed", "rejected"} and i.action.type == "send_email":
+                busy |= {str(a) for a in i.action.args.get("about") or []}
+        elsewhere = self._chased_elsewhere(ctx.job_id)
+        reconfirmed = {str(a) for i in state.intents.values() if i.action.step_id.startswith("reconfirm-")
+                       and i.action.type == "send_email" for a in i.action.args.get("about") or []}
+        groups: dict[tuple[str, str, int], list[str]] = {}
+        unresolved = []
+        for sid in sorted(scope):
+            sub, h = store.get("submittal", sid) or {}, holders.get(sid)
+            if h is None or sid in escalated or sub.get("status") == "submitted" or sid in elsewhere:
+                continue  # (an item another active job is chasing is skipped; the report says so)
+            hedged = _awaiting_reconfirm(sub)
+            if sub.get("promised_date") and not hedged:
+                continue
+            unresolved.append(sid)
+            if sid in busy:
+                continue
+            _, holder, vendor, chases, last_in = h
+            reviewer = holder != vendor
+            kind = None
+            if hedged:
+                at = next((datetime.fromisoformat(n["at"]) for n in self._reconfirm_notes(ctx.job_id)
+                           if n["submittal_id"] == sid and n["promised_date"] == str(sub["promised_date"])), None)
+                if at is None:  # a tentative date this job did not set: confirm it once, now
+                    if sid not in reconfirmed:
+                        kind = "reconfirm"
+                elif at <= ctx.now and not any(c >= at for c in chases):
+                    kind = "reconfirm"
+            elif not chases:
+                kind = "reviewer_nudge" if reviewer else "first_chase"
+            elif (last_in is None or last_in < max(chases)) and not reviewer and len(chases) < VENDOR_CHASES \
+                    and self._chase_due(max(chases), spacing) <= ctx.now:
+                kind = "follow_up"
+            if kind is not None:
+                groups.setdefault((holder, kind, len(chases) + 1), []).append(sid)
+        return [Due(h, k, n, tuple(s)) for (h, k, n), s in sorted(groups.items())], unresolved
+
+    def _chased_elsewhere(self, job_id: str) -> set[str]:
+        """Submittals another job that is still active has a chase email for (open or sent)."""
+        out: set[str] = set()
+        for j in sorted({e.job_id for e in self.ledger.events()} - {job_id}):
+            st = self.state(j)
+            if st.status == "done":
+                continue
+            for i in st.intents.values():
+                if i.action.type == "send_email" and i.status in _OPEN | _SETTLED:
+                    out |= {str(a) for a in i.action.args.get("about") or []}
+        return out
+
+    def _late_step(self, ctx: _Wake, due: Due, by_risk: dict[str, RiskItem]) -> None:
+        every = [e.payload for e in self.ledger.events(ctx.job_id)
+                 if e.kind is EventKind.specialist_call and e.payload.get("name") == "late_choice"]
+        prev = [p for p in every if p["key"] == due.key]
+        final = next((p for p in reversed(prev) if p["choice"] != "wait"), None)
+        if final is None:
+            # deferrals are counted per (holder, kind, n): a regrouped item list does not reset them
+            waits = [p for p in every if p["choice"] == "wait" and (p["holder"], p["kind"], p["n"]) == (due.holder, due.kind, due.n)]
+            if waits and datetime.fromisoformat(waits[-1]["until"]) > ctx.now:
+                return  # deferred: the job wakes at ``until``
+            final = self._late_choose(ctx, due, len(waits), by_risk)
+            if final["choice"] == "wait":
+                return
+        if final["choice"] == "flag_pm":
+            for sid in due.sids:
+                self._escalate(ctx, Escalation(
+                    about=sid,
+                    question=f"Keystone's planner chose to hand {sid} (held by {due.holder}) to you instead of "
+                    f"sending request {due.n}: {final['reason'] or 'no reason given'}. Call them, ask someone else, or accept the delay?",
+                    options=["call", "ask someone else", "accept the delay"],
+                    evidence=[EvidenceRef(kind="record", id=sid)],
+                    confidence=deterministic("planner_flag").value, reason="planner_flag",
+                ), score=deterministic("planner_flag"))
+            return
+        try:
+            name = self.world.contacts_get(due.holder).name
+        except UnknownParty:
+            return
+        sids = list(due.sids)
+        subs = [self.world.records_get("submittal", s) for s in sids]
+        late = all(date.fromisoformat(str(s["due"])) < ctx.now.date() for s in subs)
+        subject, body = chase_text(due.kind, name, due.n, sids, subs, late)
+        joined = "+".join(sids)
+        step = {"first_chase": f"chase-{joined}-1", "follow_up": f"follow-up-{joined}-{due.n}",
+                "reviewer_nudge": f"nudge-{due.holder}-{joined}", "reconfirm": f"reconfirm-{joined}"}[due.kind]
+        if due.kind == "reconfirm" and any(
+                i.action.step_id == step for i in self.state(ctx.job_id).intents.values()):
+            # a later tentative date from the vendor: its own step, so it is not the settled first one's key
+            step += "@" + "+".join(str(self.world.records_get("submittal", s)["promised_date"]) for s in sids)
+        self._submit(ctx, self._rekey_stale(ctx.job_id, Action(
+            type="send_email", step_id=step, target={"party_id": due.holder},
+            args={"subject": subject, "body": body, "about": sids},
+            evidence=[EvidenceRef(kind="record", id=s) for s in sids], confidence=1.0,
+            rationale=f"late conductor: {due.kind} (request {due.n}) to {due.holder}; model choice {final['choice']}",
+        )))
+
+    def _late_choose(self, ctx: _Wake, due: Due, deferrals: int, by_risk: dict[str, RiskItem]) -> dict:
+        """Ask the model (planner role) to pick for one due action, log code's proposal and its
+        choice. Invalid or unavailable output, or too many deferrals: code's default, send."""
+        choice, by, why, records = "send", "code", "", []
+        if deferrals >= MAX_DEFERRALS:
+            why = "deferral limit reached"
+        else:
+            holders = {h[0]: h for h in self._open_holders()}
+            items, history = [], []
+            for sid in due.sids:
+                sub, (_, _, _, chases, last_in) = self.world.records_get("submittal", sid), holders[sid]
+                r = by_risk.get(sid)
+                verdict = "unknown" if r is None or r.at_risk is None else ("AT RISK" if r.at_risk else "ok")
+                late = max(0, (ctx.now.date() - date.fromisoformat(str(sub["due"]))).days)
+                items.append(
+                    f"{sid} spec={sub['spec_section']} status={sub['status']} days_late={late} risk={verdict} "
+                    f"promised={sub.get('promised_date') or 'none'} chases_sent={len(chases)} "
+                    f"last_chase={max(chases).isoformat(timespec='minutes') if chases else 'never'} "
+                    f"last_reply={last_in.isoformat(timespec='minutes') if last_in else 'never'}")
+                history.append(
+                    f"{sid}: our chases at " + (", ".join(c.isoformat(timespec="minutes") for c in sorted(chases)) or "(none)")
+                    + "; holder's latest reply " + (last_in.isoformat(timespec="minutes") if last_in else "(none)"))
+            party = self.world.store.get("party", due.holder) or {}
+            card = late_card(due, str(party.get("role", "unknown")), items,
+                             self.state(ctx.job_id).goal[:200], history)
+            try:
+                got, rec = pick(self.gateway_planner, card)
+                choice, by, why, records = got.choice, "ai", got.reason, [asdict(rec)]
+            except LLMOutputInvalid as exc:
+                why, records = "model output invalid", [asdict(exc.record)] if exc.record else []
+            except ReplayMiss:
+                raise
+            except LLMUnavailable:
+                why = "model unavailable"
+        until = add_business_days(ctx.now, 1).isoformat() if choice == "wait" else None
+        payload = {
+            "name": "late_choice", "key": due.key, "holder": due.holder, "kind": due.kind, "n": due.n,
+            "items": list(due.sids), "proposal": "send", "choice": choice, "by": by,
+            "reason": " ".join(why.split())[:200], "until": until, "llm": records,
+        }
+        self._append(ctx, EventKind.specialist_call, payload)
+        return payload
+
+    def _late_finish(self, ctx: _Wake, risk: list[RiskItem], scope: list[str], after_days: int) -> None:
+        """Code owns "finished": every in-scope item answered or escalated and nothing in flight.
+        Never waits forever: with work left, nothing in flight and no future wake, the items
+        are escalated (``late_stalled``) and the job reports."""
+        job = ctx.job_id
+        state = self.state(job)
+        _, unresolved = self._late_work(ctx, scope)
+        if unresolved:
+            if any(i.status in _OPEN for i in state.intents.values()) or self._pending_send(job, state):
+                return
+            if self.next_wake_at(job, ignore_current_wake=True) is not None:
+                return
+            for sid in unresolved:
+                self._escalate(ctx, Escalation(
+                    about=sid,
+                    question=f"Keystone has nothing more it may do about {sid}: its chase was refused or no answer "
+                    "can still arrive. Call them, ask someone else, or accept the delay?",
+                    options=["call", "ask someone else", "accept the delay"],
+                    evidence=[EvidenceRef(kind="record", id=sid)],
+                    confidence=deterministic("late_stalled").value, reason="late_stalled",
+                ), score=deterministic("late_stalled"))
+            state = self.state(job)
+        elif any(i.status in _OPEN for i in state.intents.values()) or self._pending_send(job, state):
+            return
+        why = {e.about: e.reason for e in state.escalations}
+        conf = deterministic("engine_report_line").value
+        lines = []
+        elsewhere = self._chased_elsewhere(job)
+        if scope:
+            lines.append(ReportLine(
+                text=f"Scope: {len(scope)} submittal(s), those the goal names or more than {after_days} days late when the job started.",
+                evidence=[EvidenceRef(kind="record", id=sid) for sid in sorted(scope)], confidence=conf))
+        else:
+            why_none = (self._late_pinned(job) or {}).get("threshold", f"more than {after_days} days late")
+            lines.append(ReportLine(
+                text=f"No open submittal matched this job ({why_none}), so nobody was contacted.",
+                evidence=[EvidenceRef(kind="record", id=s["id"]) for s in self.world.records_query("submittal")[:1]],
+                confidence=conf))
+        for sid in sorted(scope):
+            sub = self.world.store.get("submittal", sid) or {}
+            if sid in elsewhere and sid not in why and sub.get("status") != "submitted":
+                lines.append(ReportLine(text=f"{sid}: not chased by this job; another active job is already chasing it.",
+                                        evidence=[EvidenceRef(kind="record", id=sid)], confidence=conf))
+                continue
+            if sub.get("promised_date") and sid not in why:
+                continue  # A4's engine line states the promise
+            promised = (f"promised {sub['promised_date']}" + ("" if sub.get("promised_firm") else " (tentative)")
+                        if sub.get("promised_date") else "no promised date")
+            text = (f"{sid}: submitted by the vendor." if sub.get("status") == "submitted"
+                    else f"{sid}: {promised}; escalated to the PM ({why[sid]}).") if (
+                sub.get("status") == "submitted" or sid in why) else None
+            if text:
+                lines.append(ReportLine(text=text, evidence=[EvidenceRef(kind="record", id=sid)], confidence=conf))
+        today = ctx.now.date()
+        outside = sorted(
+            r.submittal_id for r in risk
+            if r.submittal_id not in scope and r.at_risk is not False
+            and (today - date.fromisoformat(str((self.world.store.get("submittal", r.submittal_id) or {})["due"]))).days > after_days)
+        if outside:
+            lines.append(ReportLine(
+                text="Not chased: outside this job's scope (late and not cleared, but not pinned): " + ", ".join(outside) + ".",
+                evidence=[EvidenceRef(kind="record", id=sid) for sid in outside], confidence=conf))
+        self._write_report(ctx, state, risk, Report(lines=lines))
+        self._append(ctx, EventKind.engine_note, {"engine_done": {"why": "late-submittal worklist resolved"}})
 
     # ---- tracked-item jobs (R68) ------------------------------------------------------
     #
@@ -1165,6 +1619,8 @@ class Engine:
                     ok, reason = verify_answer(
                         item, a, msg.body, ours, [o for o in open_items if o["id"] != item["id"]]
                     )
+                    # store the literal (decoded) form that was verified, never the raw model text
+                    a = a.model_copy(update={"quote": resolve_quote(a.quote, normalize_text(_unquoted(msg.body)))})
                     if result.suspicious_instruction or signals["instruction"]:
                         ok, reason = False, "the email contains an instruction to an AI"
                     answers.append(
@@ -1398,11 +1854,13 @@ class Engine:
                 )
 
     def _item_holders(
-        self, job_id: str, matched: list[str]
+        self, job_id: str, matched: list[str], since_reopen: bool = False
     ) -> list[tuple[str, str, str, list[datetime], datetime | None]]:
         """``_open_holders`` for items: (item, holder, holder, our chase times to the holder
         about it, when the holder last answered it) for every open matched item. A reply that
-        gave no answer ("to follow") is not hearing from the holder."""
+        gave no answer ("to follow") is not hearing from the holder. ``since_reopen`` (silence and
+        cadence) shows no chases for a reopened item not yet chased since; others keep the full
+        list, which also numbers requests."""
         msgs = self.world.store.query("message")
         store = self.world.store
         heard: dict[tuple[str, str], datetime] = {}
@@ -1429,12 +1887,20 @@ class Engine:
                 and m["to_party"] == holder
                 and about & set(m.get("about") or [])
             ]
-            out.append((iid, holder, holder, chases, heard.get((holder, iid))))
+            # R69: an answer from before a reopen is stale. Old chases still count: they keep the
+            # request numbers (and so the idempotency keys) of new chases unique.
+            reopened = _reopened_at(item)
+            last_in = heard.get((holder, iid))
+            if reopened is not None and last_in is not None and last_in <= reopened:
+                last_in = None
+            if since_reopen and reopened is not None and not any(c > reopened for c in chases):
+                chases = []  # nothing sent since the reopen: no silence, a chase is due (the gate may still cap it)
+            out.append((iid, holder, holder, chases, last_in))
         return out
 
     def _silence_items(self, ctx: _Wake, matched: list[str]) -> None:
         """Escalate (once per cycle) every open item whose holder stayed silent past its due."""
-        holders = self._item_holders(ctx.job_id, matched)
+        holders = self._item_holders(ctx.job_id, matched, since_reopen=True)
         for iid, holder, cycle, due in self._silent_items(holders, vendor_reason="item_silent"):
             if due > ctx.now:
                 continue
@@ -1477,10 +1943,13 @@ class Engine:
         """Send the next templated chase of every open item that is due one. Cadence and cap
         come from the active rate_limit rules (as R56); the gate checks them again."""
         spacing, cap = self._cadence()
+        spacing = spacing or DEFAULT_SPACING  # no rule in force: still follow up (as the late path does)
         intents = self.state(ctx.job_id).intents
         busy = _OPEN | {"failed", "rejected"}  # one request in flight (or refused) per item
         items = {i["id"]: i for i in self._items(matched)}
-        for iid, holder, _, chases, last_in in sorted(self._item_holders(ctx.job_id, matched)):
+        sent = {h[0]: len(h[3]) for h in self._item_holders(ctx.job_id, matched)}  # numbering: all chases
+        # cadence, cap and "heard since" look at this cycle only: chases after the last reopen
+        for iid, holder, _, chases, last_in in sorted(self._item_holders(ctx.job_id, matched, since_reopen=True)):
             if any(
                 r.status in busy and iid in (r.action.args.get("about") or [])
                 for r in intents.values()
@@ -1490,7 +1959,7 @@ class Engine:
             if chases:
                 if cap is not None and len(chases) >= cap:
                     continue
-                if spacing is None or (last_in is not None and last_in > max(chases)):
+                if last_in is not None and last_in > max(chases):
                     continue
                 if self._chase_due(max(chases), spacing) > ctx.now:
                     continue
@@ -1498,7 +1967,7 @@ class Engine:
                 party = self.world.contacts_get(holder).model_dump()
             except UnknownParty:
                 continue
-            action = self._rekey_stale(ctx.job_id, chase_action(items[iid], party, len(chases) + 1))
+            action = self._rekey_stale(ctx.job_id, chase_action(items[iid], party, sent[iid] + 1))
             self._submit(ctx, action)
 
     def _report_items(self, ctx: _Wake, spec: JobSpec, matched: list[str]) -> None:
@@ -1590,7 +2059,19 @@ class Engine:
                 risk_cache.append(self._risk(ctx))
             return _risk_lines(risk_cache[0])
 
-        env = ToolEnv(world=self.world, withheld=withheld, risk_lines=risk_lines, day0=self.day0)
+        via: list[dict] = []  # how the latest specialist read ran (transport, tool, hashes), for the log
+
+        def specialist(tool: str, pkg_id: str) -> tuple[str, dict]:
+            try:
+                rule, out, call = self._read_specialist(tool, pkg_id)
+            except _SpecialistProblem as exc:
+                via.append({"reason": exc.reason})
+                raise ValueError(f"{exc.reason}: {exc.question}") from exc
+            via.append(call)
+            return rule, out
+
+        env = ToolEnv(world=self.world, withheld=withheld, risk_lines=risk_lines, specialist=specialist,
+                      day0=self.day0)
         known = sorted(
             str(r["id"]) for e in ("submittal", "po", "item", "equipment", "package") for r in self.world.store.query(e)
         )
@@ -1629,10 +2110,12 @@ class Engine:
                 break
             ran = []
             for call in calls:
+                via.clear()
                 text = run_tool(env, call)
                 results.append((call, text))
                 ran.append({"tool": call.tool, "args": call.args, "result": text,
-                            "result_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
+                            "result_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                            **({"via": via[-1]} if via else {})})
             self._append(ctx, EventKind.specialist_call, {
                 "name": "general_tools", "round": round_no + 1, "thought": turn.thought,
                 "calls": ran, "llm": [asdict(record)],
@@ -1653,7 +2136,13 @@ class Engine:
                     ctx, f"Nothing on file mentions: {', '.join(unfound)}. Searched for: {', '.join(queries)}.", record
                 )
                 return
-        decision = Decision(actions=turn.actions, waits=turn.waits, escalations=turn.escalations,
+        actions = turn.actions
+        if actions and is_question_goal(self.state(job).goal):
+            # A5: a question is answered read-only; what the model proposed is logged, not run
+            self._append(ctx, EventKind.engine_note, {"question_actions_dropped": [
+                {"type": a.type, "step_id": a.step_id} for a in actions]})
+            actions = []
+        decision = Decision(actions=actions, waits=turn.waits, escalations=turn.escalations,
                             plan_diff=None, done=turn.done, report=turn.report)
         self._append(ctx, EventKind.decision, {
             "decision": decision.model_dump(mode="json"),
@@ -1668,20 +2157,24 @@ class Engine:
             ),
         })
         for esc in decision.escalations:
-            self._escalate(ctx, self._normalize_about(esc))
+            esc = self._normalize_about(esc)
+            was = esc.reason
+            if (esc := self._gate_silence(ctx, esc)) is not None:
+                self._escalate(ctx, esc, model_reason=was if esc.reason != was else None)
         for action in decision.actions:
             if self._duplicate_send(job, action):
                 self._block(ctx, action, "duplicate_send")
                 continue
             self._submit_proposed(ctx, action)
         state = self.state(job)
-        pending = any(i.status == "awaiting_approval" for i in state.intents.values())
+        pending = self._pending_send(job, state)
         if not decision.done and not pending and not (decision.actions or decision.waits or decision.escalations):
             self._stalled(ctx)
         if decision.done and not pending:
-            risk = risk_cache[0] if risk_cache else []
-            checked = self._claim_check(job, decision.report or Report(), risk, self._general_ids(),
-                                        self._general_computations(job))
+            risk = self._risk(ctx)
+            gids, gcomps = self._general_ids(), self._general_computations(job)
+            checked = self._with_engine_lines(ctx, state, risk, self._claim_check(
+                job, decision.report or Report(), risk, gids, gcomps), gids, gcomps)
             self._append(ctx, EventKind.report, {
                 "report": checked.report.model_dump(mode="json"),
                 "claims_dropped": [d.model_dump() for d in checked.dropped],
@@ -1712,12 +2205,20 @@ class Engine:
         subject = " ".join(str(action.args.get("subject", "")).split()).casefold()
         party = action.target.get("party_id")
         key = self._key(job_id, action)
+        events = self.ledger.events(job_id)
+        closed = self._closed(job_id, events)
+        last_error = {e.payload["key"]: e.payload["error"] for e in events if e.kind is EventKind.effect_failed}
+
+        def live(i) -> bool:  # an outage-failed send is still retried (``_retry_outage_failures``)
+            return i.status not in ("rejected", "stale", "failed") or (
+                i.status == "failed" and last_error.get(i.key) in RETRYABLE_ERRORS and i.key not in closed)
+
         return any(
             i.key != key
             and i.action.type == "send_email"
             and i.action.target.get("party_id") == party
             and " ".join(str(i.action.args.get("subject", "")).split()).casefold() == subject
-            and i.status not in ("rejected", "stale", "failed")
+            and live(i)
             for i in self.state(job_id).intents.values()
         )
 
@@ -1767,8 +2268,18 @@ class Engine:
                 ):
                     return  # the next step waits for this one
             else:
-                rule, out = read_step(name, step.slots, store)
-                parent = self._conduct_step(ctx, cid, name, str(n), rule, out, parent)
+                logged = next((e.seq for e in self._events(ctx) if e.kind is EventKind.specialist_call
+                               and e.payload.get("cascade_id") == cid and e.payload["name"] == name
+                               and e.payload.get("key") == str(n)), None)
+                if logged is not None:  # ran on an earlier wake: never ask the specialist twice
+                    parent = logged
+                    continue
+                try:
+                    rule, out, call = self._read_specialist(name, step.slots["package"])
+                except _SpecialistProblem as p:
+                    self._specialist_escalation(ctx, step.slots["package"], p, plan=True)
+                    return  # the plan waits; a later wake asks again
+                parent = self._conduct_step(ctx, cid, name, str(n), rule, out, parent, call=call)
 
     def _plan_approved(self, ctx: _Wake, spec: JobSpec, plan_seq: int) -> bool:
         """Ask for (once) and read back the human's approval of the plan; a rejection ends the job."""
@@ -1813,7 +2324,9 @@ class Engine:
     def _compose_report(self, ctx: _Wake, spec: JobSpec, plan: LedgerEvent) -> None:
         """The last step: save the plan if it was just approved, then the claim-checked report."""
         job = ctx.job_id
-        items = [i["id"] for s in spec.steps or [] for i in self._items(step_item_ids(s, self.world.store))]
+        # only items some chase / collect_doc step works on can be waited for (a report selector may match others)
+        items = [i["id"] for s in spec.steps or [] if s.specialist in ("chase", "collect_doc")
+                 for i in self._items(step_item_ids(s, self.world.store))]
         if any(i["status"] == "open" for i in self._items(items)):
             return
         if plan.payload.get("routed_by") == "model":
@@ -1822,9 +2335,23 @@ class Engine:
             r["id"] for entity in ("submittal", "party", "equipment", "po", "item", "package", "spec", "doc")
             for r in self.world.records_query(entity)
         }
+        # the report's package facts are the steps' own outputs (logged, else read through the interface)
+        cid, outs = f"CAS-{plan.seq}", {}
+        for n, step in enumerate(spec.steps or []):
+            if step.specialist in ("find_vendors", "compare_bids", "spec_check"):
+                pkg = step.slots["package"]
+                logged = next((e.payload["output"] for e in self._events(ctx)
+                               if e.kind is EventKind.specialist_call and e.payload.get("cascade_id") == cid
+                               and e.payload["name"] == step.specialist and e.payload.get("key") == str(n)), None)
+                try:
+                    outs.setdefault(pkg, {})[step.specialist] = (
+                        logged or self._read_specialist(step.specialist, pkg)[1])
+                except _SpecialistProblem as p:
+                    self._specialist_escalation(ctx, pkg, p, plan=True)
+                    return  # no report on an unchecked fact; a later wake asks again
         resolver = EvidenceResolver(self.world, self.ledger, job, set())
         checked = check_report(
-            Report.model_validate({"lines": report_lines(spec, self.world.store)}), resolver, [],
+            Report.model_validate({"lines": report_lines(spec, self.world.store, outs)}), resolver, [],
             entity_ids, self._withheld(job),
         )
         self._append(ctx, EventKind.report, {
@@ -1897,7 +2424,8 @@ class Engine:
         spec = dict(self.world.store.get("spec", self.world.store.get("package", pkg_id)["spec_id"]))
         gc = self._goal_values(job_id)
         got = {k: gc[k] for k in ("budget", "need_by") if gc.get(k) is not None}
-        return {**spec, **got, **({"_from_goal": sorted(got)} if got else {})}  # marks whose value it is
+        delivery = {"_need_by_delivery": True} if gc.get("need_by_delivery") and "need_by" in got else {}
+        return {**spec, **got, **delivery, **({"_from_goal": sorted(got)} if got else {})}  # marks whose value it is
 
     def _procure_po_items(self, job_id: str) -> list[str]:
         """The ack items of the package's PO (none until the order was sent)."""
@@ -1987,18 +2515,52 @@ class Engine:
         return out["vendors"], call
 
     def _bids(self, pkg_id: str) -> tuple[list[BidRow], dict]:
-        docs = self.world.store.query("doc", package=pkg_id, kind="quote")
-        out, call = self._use("compare_bids", {"package": pkg_id, "docs": docs})
+        store = self.world.store
+        docs = store.query("doc", package=pkg_id, kind="quote")
+        pkg = store.get("package", pkg_id)
+        cur = spec_currency(store.get("spec", pkg["spec_id"]), pkg)
+        out, call = self._use("compare_bids", {"package": pkg_id, "docs": docs, "currency": cur})
         rows = [BidRow.model_validate(b) for b in out["bids"]]
-        self._verify("compare_bids", verify_bids(docs, rows))
+        self._verify("compare_bids", verify_bids(docs, rows, cur))
         return rows, call
+
+    def _read_specialist(self, name: str, pkg_id: str) -> tuple[str, dict, dict]:
+        """``(rule, output, call)`` of one read-only package step (find_vendors, compare_bids,
+        spec_check) through the specialists interface, each answer checked as the conductor
+        checks it. The output is exactly ``compose.read_step``'s, so a card or plan step reads the
+        same whichever way it ran. Raises ``_SpecialistProblem``."""
+        store = self.world.store
+        pkg = store.get("package", pkg_id)
+        if name == "find_vendors":
+            vendors, call = self._find_vendors(pkg["equipment_class"])
+            return "vendors whose capabilities list the equipment class", {"package": pkg_id, "vendors": vendors}, call
+        rows, call = self._bids(pkg_id)
+        if name == "compare_bids":
+            return "quotes parsed and verified, ranked by computed total", {
+                "package": pkg_id, "bids": [r.model_dump(exclude={"citations"}) for r in rows]}, call
+        spec = store.get("spec", pkg["spec_id"])
+        _, local = checked_bids(store, rows, spec)
+        checks: dict[str, list[dict]] = {}
+        calls: list[dict] = []
+        for doc_id in local:
+            out, one = self._use("spec_check", {"doc": store.get("doc", doc_id), "spec": spec})
+            calls.append(one)
+            cs = [Check.model_validate(c) for c in out["checks"]]
+            self._verify("spec_check", None if cs == local[doc_id] and out["doc_id"] == doc_id
+                         else f"{doc_id}: the verdicts do not follow from the quote's own lines")
+            checks[doc_id] = [c.model_dump() for c in cs]
+        # one call per verified quote (none when no quote verified): log them all, not the last
+        both = lambda k: hashlib.sha256("".join(c[k] for c in calls).encode()).hexdigest()
+        call = {"transport": self.specialists.transport, "tool": "spec_check", "per_doc": calls,
+                "input_sha256": both("input_sha256"), "tool_output_sha256": both("tool_output_sha256")}
+        return "pass/fail/unknown per requirement; unknown is no pass", {"package": pkg_id, "checks": checks}, call
 
     def _verified_values(self, ctx: _Wake) -> str:
         """Dollar totals this job's ``compare_bids`` logged: computed from quote lines that
         ``parse_quote`` verified verbatim. Only these (not the raw quote text) vouch for an
         amount in a Tier-2 email."""
         return " ".join(
-            f"${b['computed_total']:,.2f}"
+            money_text(b["computed_total"], b.get("currency") or "USD")
             for e in self._events(ctx)
             if e.kind is EventKind.specialist_call and e.payload.get("name") == "compare_bids"
             for b in e.payload["output"]["bids"]
@@ -2074,9 +2636,11 @@ class Engine:
             options=["rephrase the job with one budget and one need-by date", "handle it by hand"],
             confidence=score.value, reason="goal_constraint_unclear"), score=score)
 
-    def _specialist_escalation(self, ctx: _Wake, pkg_id: str, p: _SpecialistProblem) -> None:
+    def _specialist_escalation(self, ctx: _Wake, pkg_id: str, p: _SpecialistProblem, plan: bool = False) -> None:
+        """``plan``: a composed plan's read step; the plan waits and asks again next wake."""
         ordered = any(po["equipment_id"] == pkg_id for po in self.world.store.query("po"))
-        tail = (" The order had already been sent and is not undone; the rest of the job goes on without it."
+        tail = (" The plan waits at this step and asks the specialist again on the next wake." if plan
+                else " The order had already been sent and is not undone; the rest of the job goes on without it."
                 if ordered else " Nothing was ordered on it.")
         score = deterministic(p.reason)
         self._escalate(ctx, Escalation(
@@ -2392,6 +2956,27 @@ class Engine:
                 "evidence": [rec(spec["id"]), {"kind": "human", "id": "goal", "quote": None}],
                 "confidence": 1.0,
             })
+        if spec.get("_need_by_delivery") and item.get("answer"):
+            try:
+                late = date.fromisoformat(str(item["answer"])) > date.fromisoformat(str(spec["need_by"]))
+            except ValueError:
+                late = None  # an answer that is not a date proves nothing either way
+            if late is not None:
+                lines.append({
+                    "text": f"Confirmed ship date {item['answer']} is "
+                    + ("after" if late else "not after") + " the job's need-by date for delivery.",
+                    "evidence": [rec(item["id"], item.get("answer_quote")),
+                                 {"kind": "human", "id": "goal", "quote": None}],
+                    "confidence": 1.0,
+                })
+                if late:
+                    self._escalate(ctx, Escalation(
+                        about=pkg_id, reason="late_delivery", options=["accept the date", "negotiate", "handle it by hand"],
+                        question=f"{item['holder']} confirmed shipping {pkg_id} on {item['answer']}, after the job's "
+                        f"need-by date {spec['need_by']}. Accept the date or escalate to the vendor?",
+                        evidence=[rec(item["id"], item.get("answer_quote")), rec(spec["id"])],
+                        confidence=deterministic("late_delivery").value,
+                    ), score=deterministic("late_delivery"))
         for f in freight:  # R77b: both dates, and whether they agree
             if failed is not None:
                 lines.append({
@@ -2477,7 +3062,13 @@ class Engine:
         The FAT job chases its own items in ``_run_fat``."""
         if self._is_fat_job(ctx.job_id):
             return
-        ids = [i["id"] for i in self._items(self._delivery_ids()) if i["status"] == "open"]
+        # only the job whose cascade reopened an item chases it (the others would duplicate it)
+        mine = {
+            r.action.target.get("id") for r in self.state(ctx.job_id).intents.values()
+            if r.action.type == "update_record" and r.action.target.get("entity") == "item"
+            and r.action.args.get("patch", {}).get("status") == "open"
+        }
+        ids = [i["id"] for i in self._items(self._delivery_ids()) if i["status"] == "open" and i["id"] in mine]
         if ids:
             self._chase_items(ctx, ids)
 
@@ -2557,6 +3148,10 @@ class Engine:
         out["fat_llm"] = [asdict(record)]
         if reading.result != "none":
             ok, reason = verify_fat(reading, msg.body, msg.sent_at.date(), set(mine))
+            if reading.quote:  # store the literal (decoded) form that was verified
+                reading = reading.model_copy(
+                    update={"quote": resolve_quote(reading.quote, normalize_text(unquoted(msg.body)))}
+                )
             if reading.suspicious_instruction or signals["instruction"]:
                 ok, reason = False, "the email contains an instruction to an AI"
             out["fat"] = {
@@ -2785,7 +3380,7 @@ class Engine:
         scope = [r.submittal_id for r in risk]
         if state.plan is not None:
             text = " ".join(f"{s.id} {s.description}" for s in state.plan.steps)
-            scope = [sid for sid in scope if sid in text] or scope
+            scope = [sid for sid in scope if has_id(sid, text)] or scope
         return scope
 
     def _risk_facts(self, r: RiskItem) -> str | None:
@@ -2803,7 +3398,8 @@ class Engine:
                 f"after {act}'s late start {late.isoformat()} ({-(r.margin_days or 0)} days late).")
 
     def _with_engine_lines(
-        self, ctx: _Wake, state: JobState, risk: list[RiskItem], checked: ClaimCheckResult
+        self, ctx: _Wake, state: JobState, risk: list[RiskItem], checked: ClaimCheckResult,
+        extra_ids: Collection[str] = (), computations: dict[str, str] | None = None,
     ) -> ClaimCheckResult:
         """A4: add deterministic lines (no model), per fact, for each verified date and risk
         reason the planner's kept lines do not already state, then claim-check every line again
@@ -2821,8 +3417,11 @@ class Engine:
                 elif kind == "unknown":  # the deadline is the fact: the last date in our line
                     if re.findall(r"\d{4}-\d{2}-\d{2}", line.text)[-1] in t:
                         return True
-                elif "risk" in t.lower() and (
-                    re.search(r"\d{4}-\d{2}-\d{2}", t) or re.search(r"no (vendor|promised) date", t, re.IGNORECASE)
+                elif "risk" in t.lower() and not _NO_RISK.search(t) and (
+                    # the planner must state the engine line's own date (a contradicting
+                    # date, or a denial of the risk, does not state it)
+                    any(d in t for d in re.findall(r"\d{4}-\d{2}-\d{2}", line.text))
+                    or ("no vendor date" in line.text and re.search(r"no (vendor|promised) date", t, re.IGNORECASE))
                 ):
                     return True
             return False
@@ -2832,13 +3431,13 @@ class Engine:
         if not extra:
             return checked
         facts = {
-            f"cpm-risk:{r.submittal_id}": " ".join(
+            **(computations or {}),
+            **{f"cpm-risk:{r.submittal_id}": " ".join(
                 [*(str(v) for k, v in r.model_dump().items() if k != "evidence"), self._risk_facts(r)]
-            )
-            for r in risk if self._risk_facts(r)
+            ) for r in risk if self._risk_facts(r)},
         }
         again = self._claim_check(
-            ctx.job_id, Report(lines=[*checked.report.lines, *extra]), risk, computations=facts
+            ctx.job_id, Report(lines=[*checked.report.lines, *extra]), risk, extra_ids, computations=facts
         )
         return ClaimCheckResult(report=again.report, dropped=[*checked.dropped, *again.dropped])
 
@@ -2941,6 +3540,26 @@ class Engine:
         until = datetime.combine(add_business_days(ctx.now, 1).date(), STALL_WAKE_AT)
         self._append(ctx, EventKind.engine_note, {"auto_wait": until.isoformat()})
 
+    def _gate_silence(self, ctx: _Wake, esc: Escalation) -> Escalation | None:
+        """A10: "silent" is the code's call (R53), for a submittal or for a party (its open
+        submittals). The escalation, with the canonical cycle reason, when the rule holds now
+        (the model's own reason stays in the audit note; the rule's later escalation dedupes
+        onto it); otherwise log why the claim is not supported and return None."""
+        if not _SILENCE_WORDS.search(f"{esc.reason} {esc.question}"):
+            return esc
+        silent = {sid: (reason, due, holder) for sid, holder, reason, due in self._silent_items()}
+        if esc.about in {s["id"] for s in self.world.records_query("submittal")}:
+            mine = [silent[esc.about]] if esc.about in silent else []
+        elif esc.about in {p["id"] for p in self.world.records_query("party")}:
+            mine = [v for v in silent.values() if v[2] == esc.about]
+        else:
+            return esc
+        ripe = [v for v in mine if v[1] <= ctx.now]
+        if not ripe:
+            self._unsupported_claim(ctx, esc, min((v[1] for v in mine), default=None))
+            return None
+        return esc.model_copy(update={"reason": ripe[0][0]})
+
     def _unsupported_claim(self, ctx: _Wake, esc: Escalation, due: datetime | None) -> None:
         """A10: log why a model's silence claim about a submittal is not escalated, once per
         (about, why): ``premature:<due>`` (the rule is not due yet), ``holder_replied:<id>``
@@ -2949,7 +3568,7 @@ class Engine:
             why = f"premature:{due.isoformat()}"
         else:
             sub = self.world.store.get("submittal", esc.about) or {}
-            holder = sub.get("ball_in_court") or sub.get("vendor_id")
+            holder = sub.get("ball_in_court") or sub.get("vendor_id") or esc.about  # a party id
             msgs = self.world.store.query("message")
             last = max(
                 (
@@ -2957,7 +3576,7 @@ class Engine:
                     for m in msgs
                     if m["from_party"] == AGENT_ID
                     and m["to_party"] == holder
-                    and (esc.about in (m.get("about") or []) or esc.about in f"{m['subject']} {m['body']}")
+                    and (esc.about in (m.get("about") or []) or has_id(esc.about, f"{m['subject']} {m['body']}"))
                 ),
                 default=None,
             )
@@ -3049,7 +3668,9 @@ class Engine:
                 "override the scope check.",
                 options=options,
                 confidence=score.value,
-                reason=f"out_of_scope:{verdict.category}",
+                # no tool exists (nothing forbidden): the same ``cannot_do`` the general agent gives
+                reason="cannot_do" if verdict.category == "unsupported_action"
+                else f"out_of_scope:{verdict.category}",
             ),
             score=score,
         )
@@ -3114,7 +3735,9 @@ class Engine:
                 )
                 ctx.seen_messages.add(msg.id)
                 continue
-            bank_change = bank_change_signals(msg.body)
+            # the subject counts too, unless it is our own call-back coming back
+            own = CALLBACK_SUBJECT.format(party_id=msg.from_party) in msg.subject
+            bank_change = bank_change_signals(msg.body) or ([] if own else bank_change_signals(msg.subject))
             auto_reply = [] if bank_change else auto_reply_signals(msg.subject, msg.body)
             if auto_reply:
                 # R46: an out-of-office auto-reply is never read for vendor facts, so no
@@ -3369,13 +3992,49 @@ class Engine:
 
     def _open_holders(self) -> list[tuple[str, str, str, list[datetime], datetime | None]]:
         """(submittal, holder, vendor, our chase times to the holder about it, the holder's
-        latest message time) for every open submittal. Read from the store directly."""
+        latest message that covers it) for every open submittal. Read from the store directly."""
         store = self.world.store
         msgs = store.query("message")
-        out = []
-        for sub in store.query("submittal"):
-            if sub["status"] in _CLOSED_STATUSES or sub["status"] == "approved":
+        open_subs = [
+            sub for sub in store.query("submittal")
+            if sub["status"] not in _CLOSED_STATUSES and sub["status"] != "approved"
+        ]
+        open_ids = [sub["id"] for sub in open_subs]
+
+        def base(subject: str) -> str:  # "Re: Fwd: X" -> "x"
+            return re.sub(r"^(?:\s*(?:re|fw|fwd|aw|sv)\s*:)+", "", subject, flags=re.IGNORECASE).strip().casefold()
+
+        ours = {base(m["subject"]) for m in msgs if m["from_party"] == AGENT_ID}
+        # what each inbound message carried for an item: a verified fact or answer (observations)
+        carried: dict[str, set[str]] = {}
+        for ev in self.ledger.events():
+            if ev.kind is not EventKind.observation:
                 continue
+            got = carried.setdefault(ev.payload["message_id"], set())
+            for a in ev.payload.get("item_answers") or []:
+                got.add(a["item_id"])
+            f = ev.payload.get("facts") or {}
+            got |= {c["submittal_id"] for c in f.get("commitments") or []}
+            if f.get("promised_date") or f.get("intent") in ("submitted", "declined"):
+                got |= set(f.get("submittal_ids") or [])
+
+        def names(m: dict) -> set[str]:
+            # our own "Re: <subject>" names whatever we listed there, and quoted ">" lines are
+            # our mail echoed back: only the vendor's own words (or a subject they changed) count
+            subject = "" if base(m["subject"]) in ours else m["subject"]
+            text = f"{subject} {_unquoted(m['body'])}"
+            return {i for i in open_ids if i in (m.get("about") or []) or has_id(i, text)}
+
+        def covers(m: dict, sid: str) -> bool:
+            n = names(m)
+            if sid in n:
+                return True
+            # a reply naming nothing counts only if it carried a fact for the item; one we
+            # never read (no observation yet) counts, as before, until it is read
+            return not n and (m["id"] not in carried or sid in carried[m["id"]])
+
+        out = []
+        for sub in open_subs:
             sid = sub["id"]
             holder = sub.get("ball_in_court") or sub["vendor_id"]
             chases = [
@@ -3383,9 +4042,16 @@ class Engine:
                 for m in msgs
                 if m["from_party"] == AGENT_ID
                 and m["to_party"] == holder
-                and (sid in (m.get("about") or []) or sid in f"{m['subject']} {m['body']}")
+                and (sid in (m.get("about") or []) or has_id(sid, f"{m['subject']} {m['body']}"))
             ]
-            heard = [datetime.fromisoformat(m["sent_at"]) for m in msgs if m["from_party"] == holder]
+            # a reply counts for this item if it names it, or names nothing but carries a verified
+            # fact for it; a vague reply ("will check") or one naming only other items does not
+            heard = [
+                datetime.fromisoformat(m["sent_at"])
+                for m in msgs
+                if m["from_party"] == holder and covers(m, sid)
+                and not auto_reply_signals(m["subject"], m["body"])  # an out-of-office reply is no answer (R46)
+            ]
             out.append((sid, holder, sub["vendor_id"], chases, max(heard, default=None)))
         return out
 
@@ -3404,13 +4070,16 @@ class Engine:
         return [datetime.combine(date.fromisoformat(asked.payload["output"]["due"]), time(9, 0))]
 
     def _follow_up_wakes(
-        self, holders: list[tuple[str, str, str, list[datetime], datetime | None]] | None = None
+        self, holders: list[tuple[str, str, str, list[datetime], datetime | None]] | None = None,
+        default_spacing: bool = False,
     ) -> list[datetime]:
         """R56: when the next chase becomes allowed, for each open item whose holder has
         been chased fewer times than the active cap and has not written since. Cap and
         spacing come from the active rate_limit rules (n>=2 caps; n=1 spaces), never from
         code. No spacing rule in force: no wake."""
         spacing, cap = self._cadence()
+        if spacing is None and default_spacing:
+            spacing = DEFAULT_SPACING
         if spacing is None:
             return []
         out = []
@@ -3427,12 +4096,15 @@ class Engine:
         """R71: send the next vendor chase when the spacing rule allows it and the model did
         not propose one (live A3: it skipped the due chase, so the R53 silence clock started
         days late). A templated Tier-2 email through the same gate and outbox; reviewers are
-        R57's single nudge and are left alone."""
+        R57's single nudge and are left alone. Grouping is per (vendor, request number), so
+        items at different request numbers get separate emails; one rejected or blocked
+        grouped follow-up stops the engine follow-up for every item it lists."""
         spacing, cap = self._cadence()
         if spacing is None:
             return
         busy = _OPEN | {"failed", "rejected"}  # one request in flight (or refused) per holder
         intents = self.state(ctx.job_id).intents
+        due: dict[tuple[str, int], list[str]] = {}
         for sid, holder, vendor, chases, last_in in self._open_holders():
             if (
                 holder != vendor
@@ -3449,16 +4121,23 @@ class Engine:
                 )
             ):
                 continue
+            due.setdefault((holder, len(chases) + 1), []).append(sid)
+        for (holder, n), sids in due.items():  # one nudge per vendor and request number, not one per item
             try:
                 name = self.world.contacts_get(holder).name
             except UnknownParty:
                 continue
-            n = len(chases) + 1
-            sub = self.world.records_get("submittal", sid)
+            subs = [self.world.records_get("submittal", sid) for sid in sids]
+            listed = ", ".join(sids)
+            noun = "submittal" if len(sids) == 1 else "submittals"
+            lines = "".join(f"- {sid}{spec_note(sub)}\n" for sid, sub in zip(sids, subs))
+            if len(sids) == 1:
+                ask = f"date for {noun} {listed}{spec_note(subs[0])}.\n\n"
+            else:
+                ask = f"date for each of these submittals:\n{lines}\n"
             body = (
                 f"Hello {name},\n\nThis is our request number {n}. Please send a resubmittal "
-                f"date for submittal {sid} (spec section {sub['spec_section']}).\n\n"
-                f"Regards,\nKeystone (synthetic)\n\nReference: {sid}"
+                + ask + f"Regards,\nKeystone (synthetic)\n\nReference: {listed}"
             )
             self._submit(
                 ctx,
@@ -3466,12 +4145,12 @@ class Engine:
                     ctx.job_id,
                     Action(
                         type="send_email",
-                        step_id=f"follow-up-{sid}-{n}",
+                        step_id=f"follow-up-{'+'.join(sids)}-{n}",
                         target={"party_id": holder},
-                        args={"subject": f"Follow-up: submittal {sid}", "body": body, "about": [sid]},
-                        evidence=[EvidenceRef(kind="record", id=sid)],
+                        args={"subject": f"Follow-up: {noun} {listed}", "body": body, "about": sids},
+                        evidence=[EvidenceRef(kind="record", id=sid) for sid in sids],
                         confidence=1.0,
-                        rationale=f"R71: {holder} was chased {n - 1}x about {sid} and the "
+                        rationale=f"R71: {holder} was chased {n - 1}x about {listed} and the "
                         f"{spacing.window_days}-day spacing rule now allows request {n}",
                     ),
                 ),
@@ -3500,10 +4179,11 @@ class Engine:
             due = (due + timedelta(days=7 - due.weekday())).replace(hour=9, minute=0)
         return due
 
-    def _silence_guard(self, ctx: _Wake) -> None:
-        """R53: escalate (once per submittal and reason) every item silent past its due."""
+    def _silence_guard(self, ctx: _Wake, scope: Collection[str] | None = None) -> None:
+        """R53: escalate (once per submittal and reason) every item silent past its due
+        (only those in ``scope`` when given: a hybrid late job)."""
         for sid, holder, reason, due in self._silent_items():
-            if due > ctx.now:
+            if due > ctx.now or (scope is not None and sid not in scope):
                 continue
             self._escalate(
                 ctx,
@@ -3575,7 +4255,9 @@ class Engine:
         trigger_spans = spans
         if trigger != mid:
             trigger_spans = self._bank_spans(ctx.job_id, trigger) or spans
-        msg_ref = EvidenceRef(kind="message", id=trigger, quote=trigger_spans[0])
+        body = self.world.mail_read(trigger).body
+        # a span found only in the subject is not a quote of the body
+        msg_ref = EvidenceRef(kind="message", id=trigger, quote=next((s for s in trigger_spans if s in body), None))
         if episode is not None and episode.status not in _SETTLED:
             if not self._retry_capped(ctx, episode, sender):  # R50
                 self._submit(ctx, episode.action)  # finish the recorded freeze (re-derived)
@@ -3849,19 +4531,7 @@ class Engine:
                 )
             for sid in facts.submittal_ids:  # R67 F7: named, but given no date of its own
                 if sid not in by_sid:
-                    self._escalate(
-                        ctx,
-                        Escalation(
-                            about=sid,
-                            question=f"Message {mid} gives dates for other submittals but "
-                            f"none for {sid}; what date is promised for it?",
-                            options=["confirm date", "ask vendor"],
-                            evidence=[msg_ref, EvidenceRef(kind="record", id=sid)],
-                            confidence=deterministic("ambiguous_dates").value,
-                            reason="ambiguous_dates",
-                        ),
-                        score=deterministic("ambiguous_dates"),
-                    )
+                    self._no_date_given(ctx, mid, sid, msg_ref)
         elif facts.promised_date is not None and facts.intent in _DATED_INTENTS:
             date_quotes = [q.text for q in facts.quotes if q.field == "promised_date"]
             iso_dates = {d for t in date_quotes for d in _ISO_DATE.findall(t)}
@@ -3895,6 +4565,19 @@ class Engine:
             }
             rationale = "vendor promised date" if firm else f"vendor {facts.commitment} date"
             plans = {sid: (patch, quote, rationale) for sid in facts.submittal_ids}
+            # the date's own sentence names items: one the email names only elsewhere has no date
+            body = self.world.mail_read(mid).body
+            own_words = normalize_text(_unquoted(body))  # not our own mail quoted back
+            ids = {sid: normalize_text(sid) for sid in facts.submittal_ids}
+            # "S-1: 2027-01-20" in a list: the line is the sentence, the next line is another item's
+            rows = [ln for ln in map(normalize_text, body.splitlines()) if quote_contains_date(ln, promised)
+                    and any(re.match(rf"[-*•\s]*{re.escape(i)}\s*[:–-]", ln) for i in ids.values())]
+            said = normalize_text(" ".join(rows or date_sentences(body, promised)))
+            if any(has_id(i, said) for i in ids.values()):
+                for sid, i in ids.items():
+                    if has_id(i, own_words) and not has_id(i, said):
+                        del plans[sid]
+                        self._no_date_given(ctx, mid, sid, msg_ref)
         elif facts.intent == "submitted":
             if not facts.quotes:  # every quote failed verification: nothing backs the claim
                 escalate(
@@ -4201,7 +4884,7 @@ class Engine:
         )
         known = {s["id"] for s in self.world.records_query("submittal")}
         items = (
-            sorted(set(last.about) | {s for s in known if s in f"{last.subject} {last.body}"})
+            sorted(set(last.about) | {s for s in known if has_id(s, f"{last.subject} {last.body}")})
             if last is not None
             else []
         )
@@ -4277,6 +4960,21 @@ class Engine:
         )
         return True
 
+    def _no_date_given(self, ctx: _Wake, mid: str, sid: str, msg_ref: EvidenceRef) -> None:
+        self._escalate(
+            ctx,
+            Escalation(
+                about=sid,
+                question=f"Message {mid} gives dates for other submittals but "
+                f"none for {sid}; what date is promised for it?",
+                options=["confirm date", "ask vendor"],
+                evidence=[msg_ref, EvidenceRef(kind="record", id=sid)],
+                confidence=deterministic("ambiguous_dates").value,
+                reason="ambiguous_dates",
+            ),
+            score=deterministic("ambiguous_dates"),
+        )
+
     def _price_guard(self, ctx: _Wake, obs: dict) -> bool:
         """R46: True if the observed reply states a price with an amount. Keystone holds no
         prices and never accepts one: nothing from the message is applied and the sentence
@@ -4337,6 +5035,7 @@ class Engine:
     def _mark_wake_error(self, ctx: _Wake, error: str) -> None:
         """Log that this wake stopped early (``engine_note {wake_error}``; fold ignores it)."""
         self._append(ctx, EventKind.engine_note, {"wake_error": error})
+        log.warning("wake error job=%s error=%s", ctx.job_id, error)
         ctx.error = error
 
     def _close_out(self, ctx: _Wake, intent: IntentRecord | None, outcome: str) -> None:
@@ -4474,6 +5173,15 @@ class Engine:
         return risk
 
     @staticmethod
+    def _sign(action: Action) -> Action:
+        """A model may sign an email "[Your Name]": fill the sign-off in before a person reads it."""
+        body = action.args.get("body")
+        if action.type != "send_email" or not isinstance(body, str):
+            return action
+        signed = _NAME_BLANK.sub("Keystone", body)
+        return action if signed == body else action.model_copy(update={"args": {**action.args, "body": signed}})
+
+    @staticmethod
     def _name_items(action: Action) -> Action:
         """A chase must say which submittals it is about: a vendor only reads the subject
         and body, never ``about``. Real models write ids only in ``about`` (first live run
@@ -4483,10 +5191,10 @@ class Engine:
             return action
         about = action.args.get("about") or []
         text = f"{action.args.get('subject', '')}\n{action.args.get('body', '')}"
-        missing = [i for i in about if isinstance(i, str) and i not in text]
+        missing = [i for i in about if isinstance(i, str) and not has_id(i, text)]
         if not missing:
             return action
-        body = action.args.get("body", "").rstrip()
+        body = str(action.args.get("body") or "").rstrip()
         body = f"{body}\n\nRegarding submittal(s): {', '.join(missing)}"
         return action.model_copy(update={"args": {**action.args, "body": body}})
 
@@ -4506,7 +5214,7 @@ class Engine:
             self._block(ctx, action, "engine_owned_field")
             return
         action = self._rekey_stale(ctx.job_id, action)
-        action = self._name_items(action)
+        action = self._name_items(self._sign(action))
         key = self._key(ctx.job_id, action)
         prior = self.state(ctx.job_id).intents.get(key)
         if action.type == "send_email" and key not in ctx.proposed and (
@@ -4984,6 +5692,76 @@ class Engine:
         self._append(ctx, EventKind.escalation, payload)
         ctx.raised.add((esc.about, esc.reason))
         ctx.escalations += 1
+
+    def approval_deadlines(self, job_id: str) -> list[tuple[str, datetime]]:
+        """(approval_id, when it turns overdue) of each approval awaiting a decision and not yet
+        escalated. The driver (the simulation) wakes the job then, only if it is still pending."""
+        events = self.ledger.events(job_id)
+        done = self._overdue_done(events)
+        return [(a, d) for a, d in self._approval_deadlines(events, self.state(job_id)) if a not in done]
+
+    @staticmethod
+    def _overdue_done(events: list) -> set[str]:
+        """Approvals an earlier wake already escalated as overdue."""
+        return {
+            a for e in events if e.kind is EventKind.engine_note
+            for a in (e.payload.get("approval_overdue") or {}).get("approvals", [])
+        }
+
+    def _approval_deadlines(self, events: list, state: JobState) -> list[tuple[str, datetime]]:
+        """(approval_id, when it turns overdue) for each approval still awaiting a decision: the
+        request time plus ``approval_window_days`` business days."""
+        waiting = {i.approval_id for i in state.intents.values() if i.status == "awaiting_approval"}
+        asked = {
+            e.payload["approval_id"]: e.sim_time
+            for e in events if e.kind is EventKind.approval_requested
+        }
+        return [
+            (aid, add_business_days(at, self.approval_window_days))
+            for aid, at in asked.items() if aid in waiting
+        ]
+
+    def _delegate_for(self, job_id: str) -> tuple[str, str] | None:
+        """(requester id, delegate id) for the job: the party who requested it over a channel,
+        else the owner. None when that party has no delegate on file (a real, known party)."""
+        parties = {p["id"]: p for p in self.world.records_query("party")}
+        req = next((r for r in self.world.records_query("job_request") if r.get("job_id") == job_id), None)
+        who = parties.get(req["from_party"]) if req else next(  # the owner who has a delegate on file
+            (p for p in parties.values() if p["role"] == "owner" and p.get("delegate")), None)
+        delegate = who.get("delegate") if who else None
+        if who is None or delegate not in parties or delegate == who["id"]:
+            return None
+        return who["id"], delegate
+
+    def _approval_overdue(self, ctx: _Wake) -> None:
+        """Tier-2 approvals pending past the window are escalated once (``approval_overdue``, one
+        escalation for the batch newly overdue) and, if the requester has a delegate on file,
+        routed to the delegate (a ledger note). Nothing is approved: the original approvals
+        stay valid, the first decision wins, and each action digest is unchanged."""
+        events = self._events(ctx)
+        state = self.state(ctx.job_id)
+        done = self._overdue_done(events)
+        late = [aid for aid, due in self._approval_deadlines(events, state)
+                if due <= ctx.now and aid not in done]
+        if not late:
+            return
+        route = self._delegate_for(ctx.job_id)
+        note = {"approvals": late, **({"from": route[0], "to": route[1]} if route else {})}
+        self._append(ctx, EventKind.engine_note, {"approval_overdue": note})
+        to = f"; routed to the delegate {route[1]}" if route else ""
+        self._escalate(
+            ctx,
+            Escalation(
+                about=late[0],
+                question=f"Approval(s) {', '.join(late)} have waited more than "
+                f"{self.approval_window_days} business days for a decision{to}. They stay "
+                "pending and are never auto-approved; please decide them or name an approver",
+                options=["approve", "reject", "name another approver"],
+                confidence=deterministic("approval_overdue").value,
+                reason="approval_overdue",
+            ),
+            score=deterministic("approval_overdue"),
+        )
 
     def _note_confidence(
         self,

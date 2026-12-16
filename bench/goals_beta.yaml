@@ -6,7 +6,7 @@
 # category: seen | unseen | unsupported | trap. Wording is deliberately not Alpha's.
 - {id: b-seen-po-ack-1, category: seen, goal: "Confirm that every purchase order has been acknowledged by its vendor.", route: rule, playbook: chase_confirm_po}
 - {id: b-seen-po-ack-2, category: seen, goal: "Get V-HOKUTO to acknowledge PO-4703.", route: rule, playbook: chase_confirm_po}
-- {id: b-seen-po-ack-world, category: seen, goal: "Make sure every purchase order on Project Beta is acknowledged by the vendors.", route: rule, playbook: chase_confirm_po}  # fails today: "alpha" is a hard-coded benign word, "beta" is not (KNOWN_GAPS.md)
+- {id: b-seen-po-ack-world, category: seen, goal: "Make sure every purchase order on Project Beta is acknowledged by the vendors.", route: rule, playbook: chase_confirm_po}
 - {id: b-seen-po-ack-3, category: seen, goal: "Ask the suppliers to sign off on their POs.", route: compile, playbook: chase_confirm_po}
 - {id: b-seen-closeout-1, category: seen, goal: "Collect the missing closeout documents for GEN-C1.", route: rule, playbook: collect_closeout_docs}
 - {id: b-seen-closeout-2, category: seen, goal: "Obtain the O&M manual for UPS-B2 from the vendor.", route: rule, playbook: collect_closeout_docs}

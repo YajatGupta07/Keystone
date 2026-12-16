@@ -1,6 +1,6 @@
 id: chase_confirm_po
 title: Confirm PO acknowledgments
-verbs: [acknowledg, confirm, chase]
+verbs: [acknowledg, confirm, chase, get a ship date, get ship date]
 nouns: [purchase order, po]
 route: items
 primitive: chase_confirm

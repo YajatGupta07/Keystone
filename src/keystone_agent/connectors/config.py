@@ -11,7 +11,9 @@ from email.utils import parseaddr
 from pathlib import Path
 from typing import Literal
 
-DEFAULT_DIR = Path.home() / ".config" / "keystone"
+from keystone_agent.config import state_path
+
+DEFAULT_DIR = state_path("config", Path.home() / ".config" / "keystone")  # read at import
 FILE_NAME = "connectors.toml"
 CHANNELS = ("gmail", "calendar", "slack")
 _TOP_KEYS = {

@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from keystone_agent.host import Host
 from keystone_agent.llm.gateway import LLMUnavailable, ReplayMiss
 from keystone_agent.mcp._errors import tool_call
+from keystone_agent.mcp.tasks import JobTasks
 from keystone_agent.runtime.explain import Explanation, Refusal
 from keystone_agent.runtime.policy import PolicyRecord
 
@@ -34,6 +35,7 @@ class SimStatus(BaseModel):
     done: bool
     restarts: int
     stopped: str | None = None  # why the latest sim_advance stopped
+    fake: bool = False  # the model is the test-only scripted policy
     unobserved_messages: list[str] = []  # real messages no job has observed (live runs)
     # set when the model provider was unavailable: the action itself took effect, only the
     # model call failed; Keystone retries in an hour of sim time (call sim_advance later)
@@ -52,6 +54,13 @@ class ScenarioLoaded(BaseModel):
     job_text: str
     auto_approve: bool
     seed: int | None = None
+    fake: bool = False  # the model is the test-only scripted policy
+
+
+class ProjectLoaded(ScenarioLoaded):
+    columns: dict[str, str]  # our field -> the heading it was read from (a plain log only)
+    ignored: str  # the headings not used
+    records: dict[str, int]
 
 
 class ConnectorsStatus(BaseModel):
@@ -87,6 +96,15 @@ class JobStatus(BaseModel):
     report_ready: bool
 
 
+class LastSafe(BaseModel):
+    """R126: from the schedule, not a model. After ``date`` the project finishes late."""
+
+    submittal_id: str
+    date: str
+    days_left: int  # negative: the day has passed
+    text: str  # the same in plain words, to show beside the decision
+
+
 class Approval(BaseModel):
     approval_id: str
     key: str
@@ -108,6 +126,7 @@ class Approval(BaseModel):
     attendees: list[str] = Field(default_factory=list)
     agenda: str | None = None
     args: dict | None = None  # update_schedule, post_team_update, file_document
+    last_safe: list[LastSafe] = Field(default_factory=list)  # soonest first; not covered by the digest
     plan: str | None = None  # a composed plan's numbered steps, tiers and matched records (R72d)
 
 
@@ -132,6 +151,11 @@ class ApprovalResult(BaseModel):
     status: str
     key: str
     message: str | None = None  # e.g. why a cancel is pending
+
+
+class QuestionAnswer(BaseModel):
+    ref: str
+    acts: bool  # False: kept on record only (a built-in playbook, or a finished job)
 
 
 class ScopeOverride(BaseModel):
@@ -192,8 +216,11 @@ def build_keystone_server(host: Host) -> MCPServer:
             "start_job -> sim_advance(until_quiet=true) -> list_approvals -> approve or "
             "reject each -> sim_advance again, until job_status is done -> get_report. "
             "Every external action (an email to a vendor) is Tier 2: it is never sent "
-            "until a human approves it here."
+            "until a human approves it here. A client that declares the extension "
+            "io.modelcontextprotocol/tasks gets a task from start_job instead: poll tasks/get "
+            "and answer its input requests with tasks/update; no sim_advance is needed."
         ),
+        extensions=[JobTasks(host)],
     )
 
     def status() -> SimStatus:
@@ -209,16 +236,34 @@ def build_keystone_server(host: Host) -> MCPServer:
 
     @mcp.tool()
     async def sim_load_scenario(
-        scenario_id: str, seed: int | None = None, live_channels: bool = False
+        scenario_id: str, seed: int | None = None, live_channels: bool = False,
+        force: bool = False,
     ) -> ScenarioLoaded:
-        """Load a scenario into a fresh simulated project, discarding any previous run.
+        """Load a scenario into a fresh simulated project. Any previous run is archived under
+        runs/archive/ (never deleted); refused while it has unconfirmed outbox intents unless
+        force=true.
         Call this first. Every Tier-2 action then waits for YOUR approve/reject (there
         is no auto-approval over MCP). seed is recorded but unused (scenarios are fully
         scripted). live_channels=true makes the parties mapped in ~/.config/keystone/
         connectors.toml real people on Gmail, Calendar and Slack (needs that file); the
         rest of the world stays simulated."""
         return ScenarioLoaded(**tool_call(
-            lambda: host.load_scenario(scenario_id, seed, live_channels=live_channels)))
+            lambda: host.load_scenario(scenario_id, seed, live_channels=live_channels, force=force)))
+
+    @mcp.tool()
+    async def load_project(
+        project: str, goal: str, start: str | None = None, days: int = 30,
+        columns: dict[str, str] | None = None, date_format: str | None = None, force: bool = False,
+    ) -> ProjectLoaded:
+        """Give Keystone YOUR project instead of a scenario, then call start_job. project is the
+        text of a file: a plain submittal log as CSV (one submittal per row; needs number, vendor,
+        email and due date columns), or the full JSON tables (party, submittal, activity, po, ...).
+        goal is the job in plain English. columns names a heading Keystone cannot match, e.g.
+        {"due": "Final Due Date"}; date_format reads dates that are not YYYY-MM-DD. The result
+        shows which heading was used for what: check it. start is the first project day (default
+        today). Nothing reaches a real person: every channel is simulated."""
+        return ProjectLoaded(**tool_call(lambda: host.load_project(
+            project, goal, start, days, columns, date_format, force)))
 
     @mcp.tool(annotations=READ_ONLY)
     async def connectors_status() -> ConnectorsStatus:
@@ -287,26 +332,33 @@ def build_keystone_server(host: Host) -> MCPServer:
     @mcp.tool()
     async def list_approvals(job_id: str | None = None) -> ApprovalList:
         """Tier-2 actions waiting for a human: for emails, the recipient party, subject,
-        body and the submittals it is about, plus the digest of the exact action. Review
+        body and the submittals it is about, plus the digest of the exact action. `last_safe`
+        says after which day the project finishes late; in a live job the soonest comes first. Review
         each, then approve or reject."""
         return ApprovalList(
             approvals=[Approval(**a) for a in tool_call(lambda: host.approvals(job_id))]
         )
 
     @mcp.tool()
-    async def approve(approval_id: str, digest: str | None = None) -> ApprovalResult:
+    async def approve(
+        approval_id: str, digest: str | None = None, approver: str | None = None
+    ) -> ApprovalResult:
         """Approve one awaiting Tier-2 action; it is executed at once (exactly once) and
         Keystone reacts at the next sim_advance. Pass the digest from list_approvals to
         refuse the approval if the action differs from what you reviewed. Status "stale"
         means the world changed since the approval was asked (e.g. the vendor replied):
-        nothing was sent and Keystone re-plans."""
-        return ApprovalResult(**tool_call(lambda: host.approve(approval_id, digest)))
+        nothing was sent and Keystone re-plans. approver (optional) names who is approving;
+        it is written to the ledger (default: the server's KEYSTONE_APPROVER, else
+        "unidentified")."""
+        return ApprovalResult(**tool_call(lambda: host.approve(approval_id, digest, by=approver)))
 
     @mcp.tool()
-    async def reject(approval_id: str, note: str) -> ApprovalResult:
+    async def reject(
+        approval_id: str, note: str, approver: str | None = None
+    ) -> ApprovalResult:
         """Reject one awaiting Tier-2 action with a note; it is never executed and
-        Keystone reconsiders at the next sim_advance."""
-        return ApprovalResult(**tool_call(lambda: host.reject(approval_id, note)))
+        Keystone reconsiders at the next sim_advance. approver is recorded as for approve."""
+        return ApprovalResult(**tool_call(lambda: host.reject(approval_id, note, by=approver)))
 
     @mcp.tool(annotations=READ_ONLY)
     async def list_playbooks() -> PlaybookList:
@@ -325,6 +377,15 @@ def build_keystone_server(host: Host) -> MCPServer:
     async def reject_plan(job_id: str | None, note: str) -> ApprovalResult:
         """Reject the composed plan with a note: no step runs and the job ends."""
         return ApprovalResult(**tool_call(lambda: host.reject_plan(job_id, note)))
+
+    @mcp.tool()
+    async def answer_question(ref: str, answer: str, approver: str | None = None) -> QuestionAnswer:
+        """Human-only: answer one question Keystone asked a person (ref "E-<seq>", from the
+        escalations of job_status). It is written to the ledger once, with who answered. acts=true:
+        the general agent reads it at the next sim_advance, even after it said it cannot do the
+        job. acts=false: it is kept on record and the job does not act on it. An answer never
+        approves an email or lifts a refusal. Only call this with a human's own answer."""
+        return QuestionAnswer(**tool_call(lambda: host.answer(ref, answer, by=approver)))
 
     @mcp.tool()
     async def override_scope(job_id: str, note: str) -> ScopeOverride:
@@ -355,12 +416,21 @@ def build_keystone_server(host: Host) -> MCPServer:
         return JobReport(job_id=jid, ready=True, **report)
 
     @mcp.tool(annotations=READ_ONLY)
+    async def get_receipt() -> dict[str, object]:
+        """Re-check the loaded run from its raw records, without trusting the agent: was every
+        message sent word for word what a person approved, once, with real sources? Also what the
+        job did (counts, days late per submittal) and a seal (hash) of its history. Keep the seal
+        outside Keystone: a later receipt shows whether that history was changed."""
+        return tool_call(host.receipt)
+
+    @mcp.tool(annotations=READ_ONLY)
     async def explain(ref: str, job_id: str | None = None) -> Explanation:
         """Why did Keystone do (or not do) that? ref is one of:
         - "D-<seq>": a decision (the seq of a `decision` event in get_trail);
         - "E-<seq>": an escalation (list_refusals returns these);
         - an approval id ("AP-...", from list_approvals);
-        - a meeting id ("MTG-...") or a message id ("M-...") the agent sent or posted;
+        - a meeting id ("MTG-...") or a message id ("M-...") the agent sent, or an inbound vendor message (explains the action
+          that used it as evidence, or says it was read and nothing was applied);
         - an intent key (64 hex characters) or a unique prefix of at least 8.
         Returns, from the ledger and world only (nothing is re-computed or guessed): the
         decision (time, the wake it was made in, the sha256 of the state card the model

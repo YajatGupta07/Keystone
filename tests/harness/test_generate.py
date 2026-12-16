@@ -3,7 +3,7 @@ fake policy, expectations that agree with the real CPM specialist, and checkpoin
 the ground truth is mutated. FakeProvider only, no network."""
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -181,3 +181,37 @@ def test_cli_run_accepts_a_scenario_file_path(tmp_path):
                               "--workdir", str(tmp_path / "run")])
     assert res.exit_code == 0, res.output
     assert "GEN5-poack" in res.output and "0 violation" in res.output
+
+
+def test_generated_vendor_and_po_ids_never_reuse_project_alpha_ids():
+    alpha = {p["id"] for f in Path("data/alpha").glob("*.json")
+             for k in ("party", "po") for p in json.loads(f.read_text(encoding="utf-8")).get(k, [])}
+    assert "V-VOLTA" in alpha
+    for seed in SEEDS:
+        for size in SIZES:
+            world, _ = generate_world(seed, size)
+            mine = {p["id"] for k in ("party", "po") for p in world.get(k, []) if p["id"].startswith(("V-", "PO-"))}
+            assert mine and not mine & alpha, (seed, size, mine & alpha)
+
+
+def test_late_family_bounds_chasing_of_every_vendor():
+    for seed in SEEDS:
+        world, scs = generate_world(seed)
+        late = next(s for s in scs if s["id"].endswith("-late"))
+        bounds = {c["data"]["party"]: c["data"]["max"] for c in late["checkpoints"] if c["kind"] == "messages_to_party"}
+        vendors = {p["id"] for p in world["party"] if p["role"] == "vendor" and not p.get("capabilities")}
+        assert set(bounds) == vendors and all(m <= 2 for m in bounds.values()), seed
+
+
+def test_a_vendor_without_a_late_submittal_holds_only_not_yet_due_ones():
+    # a "never chase" vendor must not hold a pending submittal that goes overdue before the scenario ends
+    for seed in range(1, 6):
+        world, scs = generate_world(seed)
+        late = next(s for s in scs if s["id"].endswith("-late"))
+        start = date.fromisoformat(late["start"][:10])
+        end = start + timedelta(days=int(late["end"].removeprefix("day+")))
+        quiet = {c["data"]["party"] for c in late["checkpoints"]
+                 if c["kind"] == "messages_to_party" and c["data"]["max"] == 0}
+        for s in world["submittal"]:
+            if s["vendor_id"] in quiet and s["status"] in ("pending", "revise_resubmit"):
+                assert date.fromisoformat(str(s["due"])) > end, (seed, s["id"])

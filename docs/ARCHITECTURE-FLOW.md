@@ -141,11 +141,15 @@ flowchart TD
     X --> Z{Done?}
     Y --> Z
     Z -- planner done --> RP[Report → claim check → engine lines A4]
-    Z -- all resolved & planner only waited twice A13 --> RP
+    Z -- submittal path only, all resolved & planner only waited twice A13 --> RP
     Z -- not yet --> NW[Schedule next wake]
     RP --> END([wake_end])
     NW --> END
 ```
+
+The A13 close (engine writes the report when every item is resolved and the planner only waited
+twice) applies only on the submittal-planner path. The general agent, FAT, procurement and playbook
+routes do not use it.
 
 Each box is a step in `Engine._run` (`runtime/engine.py`). The order matters: facts are applied and
 risk is computed **before** the model is asked, so the model plans on verified data; and every
@@ -322,5 +326,5 @@ sequenceDiagram
 | Specialists | `specialists/cpm.py`, `extract.py`, procurement helpers | schedule risk, reply reading |
 | Gateway | `llm/gateway.py`, `llm/cassette.py` | model calls, keys, fallback, record/replay |
 | World | `world/` | simulated records, mail, vendors |
-| Tests | `tests/`, `scenarios/`, `harness/invariants.py`, `checkpoints.py` | ~1,480 tests, scenarios, invariants |
+| Tests | `tests/`, `scenarios/`, `harness/invariants.py`, `checkpoints.py` | ~1,750 tests, scenarios, invariants |
 | Decisions log | `docs/handoff/build-ledger.md` | every ruling R1–R91 |

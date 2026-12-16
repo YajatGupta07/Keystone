@@ -1,8 +1,10 @@
 # General-agent eval (R79)
 
+> Partial run (rate limits); headline result in docs/live-eval-2026-12-05.md.
+
 Model: `openai/gpt-oss-120b`. Goals: `bench/general_goals.yaml`. Scored in code from outcomes.
 
-**Passed 10/10** (10 could not reach the model).
+**Partial run: 10 scored, 10 not reached.** The 10 goals that reached the model passed; the other 10 could not reach it (rate limits), so no full pass rate exists for this run.
 
 - answer: 8/8
 - act: 1/1

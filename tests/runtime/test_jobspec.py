@@ -115,6 +115,7 @@ def test_one_repair_then_a_valid_spec(store):
     ("When is the factory acceptance test of SWGR-2A scheduled?", False),
     ("Which closeout documents are still outstanding for UPS-2A?", True),
     ("report the status of every item for GEN-2A", True),
+    ("Which submittals of GEN-2A are still outstanding?", False),
 ])
 def test_report_only_is_kept_for_status_questions_only(store, goal, kept):
     # R80: a fact question squeezed into report_only goes to the general agent instead
@@ -245,3 +246,9 @@ def test_a_question_with_no_action_verb_goes_to_the_general_agent(goal, route):
 
 def test_the_a3_goal_still_takes_the_submittal_path():
     assert route_goal(load_scenario(ROOT / "scenarios" / "A3-late-submittals.yaml").job) == "submittal"
+
+
+def test_is_question_goal():
+    from keystone_agent.runtime.jobspec import is_question_goal
+    assert is_question_goal("Which submittals are still open?")
+    assert not is_question_goal("Which submittals are still open? Chase them.")

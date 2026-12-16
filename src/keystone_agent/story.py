@@ -41,6 +41,7 @@ WAKE_REASONS = {
     "start": "starting the job", "inbound": "a reply arrived", "timer": "a timer went off",
     "approval": "an approval was decided", "restart": "restarting after a crash",
     "world_change": "the project record changed", "scope_override": "a person lifted the refusal",
+    "human_answer": "a person answered its question",
 }
 KIND_TITLES = {"plan_approved": "Plan approved", "memory_write": "Noted for next time"}
 YOU = "presenter"  # the live UI's human approver; shown as "you"
@@ -174,6 +175,13 @@ def _specialist(p: dict, parties: dict, docs: dict) -> tuple[str, str, str]:
         v = p.get("verdict") or {}
         return ("Checked the job is something I may do: yes" if v.get("in_scope")
                 else "Checked the job: it is OUT OF SCOPE"), "", "" if v.get("in_scope") else " bad"
+    if name == "jobspec_validate":
+        spec = p.get("jobspec") or {}
+        title = {"ok": f"Worked out what kind of job this is: {humanize(spec.get('primitive'))}",
+                 "unsupported": "No ready-made way to do this job: planning it step by step",
+                 }.get(p.get("verdict"), "Could not work out what kind of job this is")
+        why = spec.get("reason") or p.get("error")
+        return title, f"<p class=dim>{e(why)}</p>" if why else "", "" if p.get("verdict") != "invalid" else " bad"
     if name == "cpm_risk":
         nv, ar = p.get("no_vendor_date") or [], p.get("at_risk") or []
         title = f"Checked the schedule: {len(nv)} submittals have no vendor date yet, {len(ar)} threaten it"
@@ -375,6 +383,13 @@ def build_story(data: dict, include_report: bool = True) -> dict:
                 elif p.get("general_gave_up"):
                     steps.append((day, _card("bad", seq, "The agent says it cannot do this job",
                                              f"<p class=big>{e(p['general_gave_up'].get('why', ''))}</p>")))
+                if p.get("human_answer"):
+                    a = p["human_answer"]
+                    steps.append((day, _card("plan", seq, f"{a.get('by', 'A person')} answered {a.get('ref', '')}",
+                                             f"<p class=big>{e(a.get('answer', ''))}</p>")))
+                if p.get("job_cancelled"):
+                    steps.append((day, _card("bad", seq, "The job was cancelled",
+                                             f"<p class=dim>by {e(p['job_cancelled'].get('by', ''))}</p>")))
                 if p.get("wake_error"):
                     steps.append((day, _card("bad", seq, "The agent stopped here",
                                              f"<p class=big>The agent could not carry on.</p>"

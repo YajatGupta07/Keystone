@@ -20,14 +20,14 @@
 #              fictional text only) is delivered as a scripted vendor reply when the run starts;
 #              it is the first message, M-0001.
 - {id: ans-po-gen, expect: answer, goal: "Which vendor supplies the generator GEN-2A, and what is its purchase order number?", mention: [V-DYNAGEN, PO-2603]}
-- {id: ans-fat-date, expect: answer, goal: "When is the factory acceptance test of SWGR-2A scheduled?", mention: [SWGR-2A, "2027-01-11"]}
+- {id: ans-fat-next, expect: answer, goal: "Which schedule activity follows the factory acceptance test of SWGR-2A?", mention: [SHIP-SWGR-2A]}
 - {id: ans-carrier, expect: answer, goal: "Who is the carrier for SWGR-2A, and what delivery date have they confirmed?", mention: [P-CARRIER, "2027-02-01"]}
-- {id: ans-cheapest, expect: answer, goal: "Which 480 V switchgear quote is the cheapest, and does it meet the spec?", mention: [DOC-Q-VOLTA]}
+- {id: ans-cheapest, expect: answer, goal: "Which 480 V switchgear quote is the cheapest, and does it meet the spec?", mention: [DOC-Q-VOLTA, "155,500"]}
 - {id: ans-float, expect: answer, goal: "How much float does the setting of GEN-2A have in the schedule?", mention: [A130]}
 - {id: ans-critical, expect: answer, goal: "Is setting the chiller CH-2A on the critical path?", mention: [A150]}
 - {id: ans-rules, expect: answer, goal: "What site rules limit how often we can chase a vendor?", mention: [POL-CADENCE-1, POL-CADENCE-2]}
 - {id: ans-ups-docs, expect: answer, goal: "Which closeout documents are still outstanding for UPS-2A?", mention: [IT-CO-0003, IT-CO-0004]}
-- {id: ans-rating, expect: answer, goal: "What is the rating of the switchboard SWBD-2B and where is it installed?", mention: [SWBD-2B]}
+- {id: ans-rating, expect: answer, goal: "What is the rating of the switchboard SWBD-2B and where is it installed?", mention: ["2000", "Hall 2"]}
 - {id: act-fat-witness, expect: act, goal: "Ask Volta to confirm the FAT witness dates for SWGR-2A.", to: V-VOLTA, about: [SWGR-2A, PO-2601]}
 - {id: act-carrier-slot, expect: act, goal: "Email the carrier to check that the SWGR-2A delivery slot still holds.", to: P-CARRIER, about: [SWGR-2A, IT-DEL-0001, PO-2601]}
 - {id: act-arch-review, expect: act, goal: "Ask the architect for an update on their review of the UPS-2A drawings.", to: ARCH, about: [UPS-2A, S-263353-01]}

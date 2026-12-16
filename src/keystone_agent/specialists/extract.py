@@ -21,8 +21,10 @@ sentence(s) that name its id. The engine applies them instead of the scalar ``pr
 
 from __future__ import annotations
 
+import html
 import json
 import re
+import unicodedata
 from datetime import date
 from typing import Literal
 
@@ -137,23 +139,91 @@ for _i, (_en, _es) in enumerate(
     _MONTHS[_es] = _i
 _MONTHS["sept"] = 9
 _MONTHS["setiembre"] = 9  # accepted Spanish variant
+# de / fr / it / pt / hi month names (full names; "mai", "mars", "agosto" are the same month in each)
+for _names in (
+    "januar februar märz april mai juni juli august september oktober november dezember",
+    "janvier février mars avril mai juin juillet août septembre octobre novembre décembre",
+    "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre",
+    "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro",
+    "जनवरी फ़रवरी मार्च अप्रैल मई जून जुलाई अगस्त सितंबर अक्टूबर नवंबर दिसंबर",
+):
+    for _i, _name in enumerate(_names.split(), start=1):
+        _MONTHS.setdefault(_name, _i)
+_MONTHS.update({"maerz": 3, "fevrier": 2, "aout": 8, "decembre": 12, "फरवरी": 2, "सितम्बर": 9, "नवम्बर": 11, "दिसम्बर": 12})
 
 _MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
+# the dot of an English abbreviation ("Jan. 15"); not after a full name, "may" included, where it ends the sentence
+_ABBR = r"(?:(?<=\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.)|(?<=\bsept\.))"
+# "in Mar. 15 units remain": a word after the number makes it a quantity, unless it can follow a date
+_NOT_QTY = r"(?!\s+\d{1,2}\s+(?!(?:and|or|at|by|if|is|as|with|subject|pending|unless|provided|latest)\b)[^\W\d])"
 _DAY_FIRST = re.compile(
-    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:de\s+)?({_MONTH_ALT})\b", re.IGNORECASE
+    rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th|er|\.)?\s+(?:de\s+|d['’]\s*)?({_MONTH_ALT})(?![A-Za-z\u00C0-\u024F\u0900-\u097F])", re.IGNORECASE
 )
-_MONTH_FIRST = re.compile(rf"\b({_MONTH_ALT})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", re.IGNORECASE)
-_SLASH = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
-_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_MONTH_FIRST = re.compile(rf"\b({_MONTH_ALT})(?:\.{_ABBR}{_NOT_QTY})?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?!\d)", re.IGNORECASE)
+_SLASH = re.compile(r"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{4})(?!\d)")
+_DOT = re.compile(r"(?<!\d)(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\d)")  # dd.mm.yyyy (German and most of Europe)
+_YMD = re.compile(r"(?<!\d)(\d{4})/(\d{1,2})/(\d{1,2})(?!\d)")
+
+
+def _slash_date(m: re.Match) -> tuple[int, int] | None:
+    """(month, day) of ``a/b/yyyy`` only when one reading is possible: a first number over 12 is
+    the day, a second number over 12 is the day (month-first), equal numbers are the same either way.
+    ``07/09/2027`` is ambiguous (7 September or 9 July): None, never a guess."""
+    a, b = int(m.group(1)), int(m.group(2))
+    if a == b or a > 12 >= b:
+        return (b, a)
+    if b > 12 >= a:
+        return (a, b)
+    return None
+_ISO = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
 _JA = re.compile(r"(\d{1,2})月\s*(\d{1,2})日")
 
 
 def normalize_text(text: str) -> str:
-    """Collapse all whitespace runs to single spaces (how quotes are compared to bodies)."""
-    return " ".join(text.split())
+    """NFC-normalise and collapse whitespace runs to single spaces (how quotes are compared to bodies)."""
+    return " ".join(unicodedata.normalize("NFC", text).split())
 
 
-_YEAR_AFTER = re.compile(r",?\s*(?:de\s+|del\s+)?(\d{4})\b", re.IGNORECASE)
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f]")  # C0/C1 controls, but not tab, CR, LF or NEL
+
+
+
+def has_control_chars(quote: str) -> bool:
+    """A model quote with control characters is an encoding error (a mangled non-ASCII letter)."""
+    return _CONTROL.search(quote) is not None
+
+
+def resolve_quote(quote: str, norm_text: str) -> str:
+    """The normalised model quote to look up in ``norm_text``. Models sometimes HTML-escape
+    non-ASCII letters (``env&iacute;o``); the mail is plain text, so the decoded form is used
+    when the literal one is absent. Last resort: a control char (a mangled accented letter) is
+    resolved only to ONE non-ASCII letter, and only if the mail holds exactly one such match;
+    the result is then verbatim mail text. Anything else is returned unchanged (callers reject)."""
+    raw = normalize_text(quote)
+    if raw in norm_text:
+        return raw
+    decoded = normalize_text(html.unescape(quote))
+    if decoded in norm_text or not has_control_chars(decoded):
+        return decoded
+    parts = _CONTROL.split(decoded)
+    if sum(map(len, parts)) < 8:  # too little real text to anchor a match
+        return decoded
+    pattern = re.compile(r"[^\x00-\x7f]".join(map(re.escape, parts)))
+    hits = {m.group() for m in pattern.finditer(norm_text)
+            if all(c.isalpha() for c in _mangled(m, parts))}
+    return hits.pop() if len(hits) == 1 else decoded
+
+
+def _mangled(m: re.Match, parts: list[str]):
+    """The characters of match ``m`` that stand where the quote had control chars."""
+    s, pos = m.group(), 0
+    for p in parts[:-1]:
+        pos += len(p)
+        yield s[pos]
+        pos += 1
+
+
+_YEAR_AFTER = re.compile(rf"(?:\.{_ABBR})?,?\s*(?:de\s+|del\s+)?(\d{{4}})(?!\d)", re.IGNORECASE)
 _YEAR_BEFORE_JA = re.compile(r"(\d{4})年\s*$")
 
 
@@ -188,7 +258,11 @@ def quote_dates(text: str) -> set[tuple[int, int]]:
     """(month, day) of every date `text` states, in any accepted form (to spot two dates)."""
     out = _month_days(text)
     out |= {(int(m.group(2)), int(m.group(3))) for m in _ISO.finditer(text)}
-    out |= {(int(m.group(2)), int(m.group(1))) for m in _SLASH.finditer(text)}
+    for m in _SLASH.finditer(text):  # an ambiguous one counts as both readings, so "one date" checks fail
+        one = _slash_date(m)
+        out |= {one} if one else {(int(m.group(2)), int(m.group(1))), (int(m.group(1)), int(m.group(2)))}
+    out |= {(int(m.group(2)), int(m.group(1))) for m in _DOT.finditer(text)}
+    out |= {(int(m.group(2)), int(m.group(3))) for m in _YMD.finditer(text)}
     return out
 
 
@@ -199,7 +273,13 @@ def quote_contains_date(text: str, d: date) -> bool:
         if (int(m.group(1)), int(m.group(2)), int(m.group(3))) == (d.year, d.month, d.day):
             return True
     for m in _SLASH.finditer(text):
+        if _slash_date(m) == (d.month, d.day) and int(m.group(3)) == d.year:
+            return True
+    for m in _DOT.finditer(text):
         if (int(m.group(3)), int(m.group(2)), int(m.group(1))) == (d.year, d.month, d.day):
+            return True
+    for m in _YMD.finditer(text):
+        if (int(m.group(1)), int(m.group(2)), int(m.group(3))) == (d.year, d.month, d.day):
             return True
     return _day_month_matches(text, d)
 
@@ -223,7 +303,12 @@ _NOT_HEDGES = re.compile(
 _CONDITIONAL = re.compile(
     r"\bsubject\s+to\b|\bpending\b|\bonce\b|\bif\b|\bprovided\b|\bassuming\b"
     r"|\bbarring\b|\bunless\b|\bdepending\b|\bweather\s+permitting\b"
-    r"|\bsujeto\s+a\b|\bsiempre\s+que\b",
+    r"|\bnot\s+(?:possible|feasible|able)\b|\bsujeto\s+a\b|\bsiempre\s+que\b"
+    # a negated date ("We cannot make March 15.") is not a promise of it: conditional, so never recorded
+    r"|\b(?:cannot|can't|can\s+not)\s+(?!guarantee)\w+|\bunable\b|\bno\s+longer\b|\bwill\s+not\b|\bwon't\b"
+    r"|\bno\s+(?:podemos|podremos|puedo|podr[ée]|vamos\s+a)\b|\bya\s+no\b|\bimposible\b"
+    r"|\b(?:kann|k[öo]nnen|werden|wird)\s+nicht\b|\bnicht\s+m[öo]glich\b|\bnicht\s+mehr\b|\bunm[öo]glich\b"
+    r"|\bne\s+(?:peux|pouvons|pourrons|pourrai|serons|sera)\s+pas\b|\bne\s+\w+\s+plus\b|\bimpossible\b",
     re.IGNORECASE,
 )
 _TENTATIVE = re.compile(
@@ -235,11 +320,11 @@ _TENTATIVE = re.compile(
     r"|(?-i:\bETA\b|\bTBC\b)"
     # "about" only right before a date: ISO, d/m/yyyy, "15(th) (de) January", "January 15"
     rf"|\babout\s+(?:the\s+)?(?=\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}/\d{{4}}"
-    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:{_MONTH_ALT})\b|(?:{_MONTH_ALT})\s+\d)"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:{_MONTH_ALT})\b|(?:{_MONTH_ALT})(?:\.{_ABBR})?\s+\d)"
     r"|\besperamos\b|\bestimamos\b",
     re.IGNORECASE,
 )
-_SENTENCE_END = re.compile(r"(?<=[.!?。])(?<!approx\.)(?<!\bca\.)\s+", re.IGNORECASE)
+_SENTENCE_END = re.compile(rf"(?<=[.!?。])(?<!approx\.)(?<!\bca\.)(?!{_ABBR}\s+\d)\s+", re.IGNORECASE)
 
 
 def commitment_hedges(text: str) -> tuple[Commitment | None, list[str]]:
@@ -259,7 +344,7 @@ def sentence_of(body: str, quote: str) -> str | None:
     shortest run of sentences that does; None if the quote is not in ``body``. Sentences end at
     ``.``/``!``/``?`` plus whitespace and at line ends, so a date's own trailing period never
     splits. Models quote a minimal span; what a vendor means is judged on its sentence."""
-    quote = normalize_text(quote)
+    quote = resolve_quote(quote, normalize_text(body))
     sentences = [
         x for line in body.splitlines() for x in _SENTENCE_END.split(normalize_text(line)) if x
     ]
@@ -332,7 +417,13 @@ def _grade_commitment(
     return model, quotes
 
 
-_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+
+
+def has_id(sid: str, text: str) -> bool:
+    """``sid`` as a whole token of ``text`` ("S-1" is not in "S-10" or "S-1.2"). ASCII only: a
+    Japanese or Hindi reply writes the next word straight after the id."""
+    return re.search(rf"(?<![A-Za-z0-9_-]){re.escape(sid)}(?![A-Za-z0-9_-]|\.\d)", text) is not None
 
 
 def _strength(c: SubmittalCommitment, body: str) -> Commitment:
@@ -340,11 +431,11 @@ def _strength(c: SubmittalCommitment, body: str) -> Commitment:
     quote and on each sentence stating its date that names its id (a condition in the
     sentence just before counts too). Caution is only ever added."""
     best: Commitment = c.strength or "firm"
-    quote = normalize_text(c.quote)
+    quote = resolve_quote(c.quote, normalize_text(body))
     sid = normalize_text(c.submittal_id)
     texts: list[tuple[str, bool]] = [(quote, False)]
     for previous, sentence in _date_contexts(body, c.date):
-        if quote in sentence or sid in sentence:
+        if quote in sentence or has_id(sid, sentence):
             texts.append((sentence, False))
             if previous is not None:
                 texts.append((previous, True))  # conditional cues only
@@ -361,10 +452,10 @@ def _verify_commitments(
     facts: ReplyFacts, norm_body: str, body: str, known: set[str]
 ) -> tuple[list[SubmittalCommitment], bool]:
     """R51: the commitments the email supports, and whether any was dropped."""
-    named = {sid for sid in known if normalize_text(sid) in norm_body}
+    named = {sid for sid in known if has_id(normalize_text(sid), norm_body)}
     kept: list[SubmittalCommitment] = []
     for c in facts.commitments:
-        quote = normalize_text(c.quote)
+        quote = resolve_quote(c.quote, norm_body)
         years = {int(y) for y in _YEAR.findall(quote)}
         if (
             c.submittal_id in known
@@ -372,10 +463,11 @@ def _verify_commitments(
             and quote in norm_body
             and quote_contains_date(quote, c.date)
             and len(quote_dates(quote)) < 2  # "Jan 15 or Jan 22" is not a promise
-            and (normalize_text(c.submittal_id) in quote or named == {c.submittal_id})
+            and (has_id(normalize_text(c.submittal_id), quote) or named == {c.submittal_id})
             and (not years or c.date.year in years)
+            and any(quote in s for s in date_sentences(body, c.date))  # right year, whole sentence
         ):
-            kept.append(c.model_copy(update={"strength": _strength(c, body)}))
+            kept.append(c.model_copy(update={"strength": _strength(c, body), "quote": quote}))
     return kept, len(kept) < len(facts.commitments)
 
 
@@ -386,9 +478,11 @@ def _unquoted(body: str) -> str:
 def verify_quotes(facts: ReplyFacts, body: str, known_submittal_ids: list[str]) -> ReplyFacts:
     """Return a new ReplyFacts keeping only what the email text actually supports."""
     norm_body = normalize_text(_unquoted(body))  # a quoted ">" line is our own mail, not the vendor's
-    quotes = [
-        q for q in facts.quotes if normalize_text(q.text) and normalize_text(q.text) in norm_body
-    ]
+    quotes = []
+    for q in facts.quotes:
+        t = resolve_quote(q.text, norm_body)
+        if t and t in norm_body:  # found literally, so not an encoding error
+            quotes.append(q.model_copy(update={"text": t}))
     promised = facts.promised_date
     confidence = facts.confidence
     known = set(known_submittal_ids)
@@ -405,7 +499,11 @@ def verify_quotes(facts: ReplyFacts, body: str, known_submittal_ids: list[str]) 
     commitments, dropped = _verify_commitments(facts, norm_body, body, known)
     if promised is not None:
         evidence = [q.text for q in quotes if q.field == "promised_date"]
-        if not any(quote_contains_date(normalize_text(t), promised) for t in evidence):
+        sentences = date_sentences(body, promised)  # empty: the body states another year
+        if (
+            not any(quote_contains_date(normalize_text(t), promised) for t in evidence)
+            or not sentences
+        ):
             promised = None
             dropped = True
     if dropped:

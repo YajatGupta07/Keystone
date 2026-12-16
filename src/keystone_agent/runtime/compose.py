@@ -8,8 +8,14 @@ steps (they reuse ``specialists/procure.py``), and the claim-checkable report li
 from __future__ import annotations
 
 from keystone_agent.runtime.jobspec import COMPOSE_STEPS, JobSpec, step_item_ids, step_tier
-from keystone_agent.runtime.procure import checked_bids
-from keystone_agent.specialists.procure import compare_bids, find_vendors
+from keystone_agent.runtime.procure import checked_bids, parse_quote
+from keystone_agent.specialists.procure import (
+    BidRow,
+    Check,
+    compare_bids,
+    find_vendors,
+    spec_currency,
+)
 from keystone_agent.world.store import WorldStore
 
 __all__ = ["item_lines", "package_lines", "plan_records", "plan_text", "read_step", "report_lines"]
@@ -59,7 +65,7 @@ def read_step(name: str, slots: dict[str, str], store: WorldStore) -> tuple[str,
     if name == "find_vendors":
         vendors = [v.vendor_id for v in find_vendors(store, pkg["equipment_class"])]
         return "vendors whose capabilities list the equipment class", {"package": pkg_id, "vendors": vendors}
-    rows = compare_bids(store, pkg_id)
+    rows = compare_bids(store, pkg_id, spec_currency(store.get("spec", pkg["spec_id"]), pkg))
     if name == "compare_bids":
         return "quotes parsed and verified, ranked by computed total", {
             "package": pkg_id, "bids": [r.model_dump(exclude={"citations"}) for r in rows]}
@@ -72,48 +78,68 @@ def _rec(id_: str, quote: str | None = None) -> dict:
     return {"kind": "record", "id": id_, "quote": quote}
 
 
-def package_lines(store: WorldStore, pkg_id: str, names: set[str]) -> list[dict]:
-    """Report lines for the package steps that ran (``names``), each citing its records."""
+def package_lines(store: WorldStore, pkg_id: str, names: set[str], outs: dict[str, dict] | None = None) -> list[dict]:
+    """Report lines for the package steps that ran (``names``), each citing its records.
+
+    ``outs`` maps a step name to its output as the engine read it through the specialists
+    interface; without it (tests, pure code) each is computed in process by ``read_step``."""
     pkg = store.get("package", pkg_id)
+    if outs is None:
+        outs = {n: read_step(n, {"package": pkg_id}, store)[1] for n in names}
     lines: list[dict] = []
     if "find_vendors" in names:
-        vendors = [v.vendor_id for v in find_vendors(store, pkg["equipment_class"])]
+        vendors = outs["find_vendors"]["vendors"]
         lines.append({
             "text": f"Vendors on file for {pkg_id}: {', '.join(vendors) or 'none'}",
             "evidence": [_rec(pkg_id), *(_rec(v) for v in vendors)], "confidence": 1.0,
         })
     if names & {"compare_bids", "spec_check"}:
-        rows = compare_bids(store, pkg_id)
         spec = store.get("spec", pkg["spec_id"])
-        parses, checks = checked_bids(store, rows, spec)
-        for r in rows:
-            q = parses.get(r.doc_id)
-            if "compare_bids" in names:
+        bids = outs["compare_bids"]["bids"] if "compare_bids" in names else []
+        rows = [BidRow.model_validate({**b, "citations": []}) for b in bids]
+        raw = outs["spec_check"]["checks"] if "spec_check" in names else {}
+        # the ledger sorts keys: bid rank order when compare_bids ran, else doc id order
+        order = [r.doc_id for r in rows if r.doc_id in raw] if rows else sorted(raw)
+        checks = {d: [Check.model_validate(c) for c in raw[d]] for d in order}
+        # quote text for evidence only; the verdicts, totals and lead times are the interface's
+        parses = {r.doc_id: parse_quote(store.get("doc", r.doc_id)) for r in rows if "unverified" not in r.flags}
+        by_doc = {r.doc_id: r for r in rows}
+        for doc_id in by_doc or checks:
+            r, q = by_doc.get(doc_id), parses.get(doc_id)
+            if r is not None and "compare_bids" in names:
                 lead = (f"lead time {r.lead_weeks:g} weeks" if r.lead_weeks is not None
+                        else f"lead time {r.lead_days:g} days" if r.lead_days is not None
                         else "lead time not stated")
+                cur = "" if r.currency in (None, "USD") else f" {r.currency}"
                 lines.append({
                     "text": f"Bid {r.doc_id} from {r.party_id} for {pkg_id}: rank {r.rank} by total price, total "
-                    f"{r.computed_total:,.2f}, {lead}" if r.computed_total is not None
+                    f"{r.computed_total:,.2f}{cur}, {lead}" if r.computed_total is not None
                     else f"Bid {r.doc_id} from {r.party_id} for {pkg_id} could not be verified",
                     "evidence": [_rec(r.doc_id, q.stated_total.quote if q and q.stated_total else None),
                                  *([_rec(r.doc_id, r.lead_quote)] if r.lead_quote else [])],
                     "confidence": 1.0,
                 })
-            if "spec_check" in names and r.doc_id in checks:
+            if "spec_check" in names and doc_id in checks:
                 lines.append({
-                    "text": f"Spec checks of {r.doc_id} against {spec['id']}: "
-                    + ", ".join(f"{c.requirement} {c.verdict}" for c in checks[r.doc_id]),
-                    "evidence": [_rec(spec["id"]), *(_rec(r.doc_id, c.quote) for c in checks[r.doc_id] if c.quote)],
+                    "text": f"Spec checks of {doc_id} against {spec['id']}: "
+                    + ", ".join(f"{c.requirement} {c.verdict}" for c in checks[doc_id]),
+                    "evidence": [_rec(spec["id"]), *(_rec(doc_id, c.quote) for c in checks[doc_id] if c.quote)],
                     "confidence": 1.0,
                 })
         if "compare_bids" in names:
-            timed = [r for r in rows if r.computed_total is not None and r.lead_weeks is not None]
+            def weeks(r):
+                return r.lead_weeks if r.lead_weeks is not None else r.lead_days / 7
+
+            timed = [r for r in rows if r.computed_total is not None
+                     and (r.lead_weeks is not None or r.lead_days is not None)]
             if timed:
-                best = min(r.lead_weeks for r in timed)
-                fast = [r for r in timed if r.lead_weeks == best]
+                best = min(weeks(r) for r in timed)
+                fast = [r for r in timed if weeks(r) == best]
+                own = ", ".join(
+                    f"{r.doc_id} ({r.lead_weeks:g} weeks)" if r.lead_weeks is not None
+                    else f"{r.doc_id} ({r.lead_days:g} days)" for r in fast)
                 lines.append({
-                    "text": f"Shortest lead time for {pkg_id}: {', '.join(r.doc_id for r in fast)} "
-                    f"({best:g} weeks)",
+                    "text": f"Shortest lead time for {pkg_id}: {own}",
                     "evidence": [_rec(r.doc_id, r.lead_quote) for r in fast], "confidence": 1.0,
                 })
         if "spec_check" in names:
@@ -137,7 +163,7 @@ def item_lines(items: list[dict]) -> list[dict]:
     return lines
 
 
-def report_lines(spec: JobSpec, store: WorldStore) -> list[dict]:
+def report_lines(spec: JobSpec, store: WorldStore, outs: dict[str, dict[str, dict]] | None = None) -> list[dict]:
     """The report of what the earlier steps produced and the items the plan touched."""
     names: dict[str, set[str]] = {}
     ids: list[str] = []
@@ -146,6 +172,6 @@ def report_lines(spec: JobSpec, store: WorldStore) -> list[dict]:
             names.setdefault(step.slots["package"], set()).add(step.specialist)
         else:
             ids += [i for i in step_item_ids(step, store) if i not in ids]
-    lines = [ln for pkg, ns in names.items() for ln in package_lines(store, pkg, ns)]
+    lines = [ln for pkg, ns in names.items() for ln in package_lines(store, pkg, ns, outs and outs[pkg])]
     wanted = set(ids)
     return lines + item_lines([i for i in store.query("item") if i["id"] in wanted])

@@ -1,0 +1,9 @@
+table,id,org,name,role,email,timezone,language,kind,rating,location,spec_section,equipment_id,vendor_id,status,due,review_days,fab_lead_days,needed_for,issued,duration_days,predecessors
+party,OWNER,Harbor Point Holdings (fictional),Dana Whitfield,owner,dana.whitfield@example.test,America/New_York,en,,,,,,,,,,,,,,
+party,V-NORTHWIND,Northwind Switchgear (fictional),Omar Haddad,vendor,omar.haddad@example.test,America/Chicago,en,,,,,,,,,,,,,,
+party,KEYSTONE,Keystone (agent),Keystone,agent,keystone@example.test,UTC,en,,,,,,,,,,,,,,
+equipment,SWGR-1,,,,,,,switchgear,480V 3000A,Hall 1,,,,,,,,,,,
+activity,A100,,Hall 1 slab,,,,,,,,,,,,,,,,,30,
+activity,A200,,Switchgear set,,,,,,,,,,,,,,,,,10,A100
+submittal,S-1,,,,,,,,,,26 23 00,SWGR-1,V-NORTHWIND,pending,2027-02-01,10,20,A200,,,
+po,PO-1,,,,,,,,,,,SWGR-1,V-NORTHWIND,,,,,,2027-01-04,,

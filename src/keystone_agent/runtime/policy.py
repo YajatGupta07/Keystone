@@ -32,7 +32,6 @@ later (exactly-once). This module must not import ``gate.py``: the gate passes t
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
@@ -42,6 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from keystone_agent.harness.clock import add_business_days
 from keystone_agent.runtime.decisions import Action
 from keystone_agent.runtime.state import IntentRecord, JobState
+from keystone_agent.specialists.extract import has_id
 from keystone_agent.world.service import AGENT_ID, WorldService
 from keystone_agent.world.store import WorldStore
 
@@ -154,7 +154,7 @@ def _known_ids(store: WorldStore) -> set[str]:
 
 def _mentioned(text: str, known: set[str]) -> set[str]:
     """Known ids named as whole tokens (S-1 is not inside S-10; same rule as claims)."""
-    return {sid for sid in known if re.search(rf"(?<![\w-]){re.escape(sid)}(?![\w-])", text)}
+    return {sid for sid in known if has_id(sid, text)}
 
 
 def _message_items(message: dict, known: set[str]) -> set[str]:
@@ -199,6 +199,7 @@ def _priors(
     known = _known_ids(store)
     prior: list[tuple[set[str], str, str, str | None]] = []
     sent_keys: set[str] = set()
+    po_keys = {p["idempotency_key"] for p in store.query("po") if p.get("idempotency_key")}
     if rule.action == "send_email":
         for m in store.query("message"):
             if m["from_party"] != AGENT_ID or m["to_party"] != party:
@@ -209,6 +210,8 @@ def _priors(
                 sent_keys.add(m["idempotency_key"])
             if m.get("idempotency_key") == key:
                 continue  # this very action, already sent (crash before confirm)
+            if m.get("idempotency_key") in po_keys:
+                continue  # R99: an issue_po mail is no send_email chase
             if not _in_window(datetime.fromisoformat(m["sent_at"]), now, rule):
                 continue
             prior.append((_message_items(m, known), m["id"], m["id"], m.get("idempotency_key")))

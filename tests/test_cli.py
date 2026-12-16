@@ -1,4 +1,6 @@
+import datetime
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -104,7 +106,7 @@ def test_cli_replay_miss_exits_2(tmp_path, monkeypatch):
         f"cassette missing or out of date for A3: re-record with --mode record --config {config}"
     )
     assert NEEDS_KEY not in result.output and "KEYSTONE_API_KEY" not in result.output
-    assert "no cassette entry" in lines[1]  # the underlying cause
+    assert "no recording for this scenario" in lines[1]  # the underlying cause
 
 
 def test_cli_corrupt_cassette_exits_2(tmp_path):
@@ -489,3 +491,237 @@ def test_cli_eval_general_scores_goals_offline(tmp_path):
     assert result.exit_code == 0, result.output
     text = out.read_text(encoding="utf-8")
     assert "**Passed 2/2**" in text and "| cant-clash | cannot_do | general | PASS |" in text
+
+
+def test_eval_generated_rejects_an_empty_seed_range():
+    res = runner.invoke(app, ["eval-generated", "--seeds", "5-1", "--fake"])
+    assert res.exit_code != 0
+
+
+def test_eval_general_exits_1_on_no_selection_without_writing_the_report(tmp_path):
+    out = tmp_path / "ge.md"
+    res = runner.invoke(app, ["eval-general", "--config", str(write_config(tmp_path)), "--mode", "live",
+                              "--only", "nope", "--out", str(out)])
+    assert res.exit_code == 1 and not out.exists()
+
+
+def test_eval_general_exits_1_when_a_goal_fails(tmp_path, monkeypatch):
+    from keystone_agent.llm import general_eval
+
+    row = general_eval.EvalRow("x", "answer", "general", False, "bad")
+    monkeypatch.setattr(general_eval, "run_goal", lambda *a, **k: row)
+    res = runner.invoke(app, ["eval-general", "--config", str(write_config(tmp_path)), "--mode", "live",
+                              "--only", "cant-clash", "--out", str(tmp_path / "ge.md")])
+    assert res.exit_code == 1
+
+
+def test_stdout_is_utf8_even_when_redirected(tmp_path):
+    import subprocess
+    import sys
+
+    out = tmp_path / "o.txt"
+    with out.open("wb") as f:
+        p = subprocess.run([sys.executable, "-c", "from keystone_agent.cli import app; app()", "job",
+                            "Compare the switchgear bids (納期 確認)", "--config",
+                            str(write_config(tmp_path)), "--workdir", str(tmp_path / "w")],
+                           check=False, stdout=f, stderr=subprocess.PIPE, env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert b"UnicodeEncodeError" not in p.stderr, p.stderr[-300:]
+
+
+def test_serve_world_accepts_a_scenario_path(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(Host, "load_scenario", lambda self, sid, *a, **k: seen.setdefault("sid", sid) or {})
+    monkeypatch.setattr(cli, "build_servers", lambda host, allow_writes=False: {"alpha-world": type("S", (), {"run": lambda s, *a, **k: None})()})
+    path = REPO / "scenarios" / "A3-late-submittals.yaml"
+    runner.invoke(app, ["serve-world", "--scenario", str(path), "--config", str(write_config(tmp_path))])
+    assert seen["sid"] == str(path)
+
+
+def test_cli_job_twice_archives_the_first_run(tmp_path):
+    args = ["job", "Summarise the factory test of SWGR-2A", "--workdir", str(tmp_path / "w"),
+            "--config", str(write_config(tmp_path))]
+    assert runner.invoke(app, args).exit_code == 0
+    assert runner.invoke(app, args).exit_code == 0
+    assert len(list(tmp_path.glob("archive/*/w/ledger.db"))) == 1
+    assert (tmp_path / "w" / "ledger.db").is_file()
+
+
+def _approved_run(tmp_path):
+    from keystone_agent.host import Host
+    from tests.mcp.test_servers import fake_config
+
+    host = Host(fake_config(tmp_path), tmp_path / "runs", mode="live", repo_root=REPO,
+                approver="Priya")
+    try:
+        host.load_scenario("A3")
+        host.start_job()
+        for aid in host.advance(until_quiet=True)["awaiting_approvals"]:
+            host.approve(aid)
+        host.advance(hours=1)
+    finally:
+        host.close()
+    return tmp_path / "runs" / "A3"
+
+
+def test_export_jsonl_and_csv_carry_the_approver_and_change_nothing(tmp_path):
+    import csv as csvlib
+
+    run = _approved_run(tmp_path)
+    before = (run / "ledger.db").read_bytes()
+    j, c = tmp_path / "a.jsonl", tmp_path / "a.csv"
+    assert runner.invoke(app, ["export", str(run), "--out", str(j)]).exit_code == 0
+    assert runner.invoke(app, ["export", str(run), "--format", "csv", "--out", str(c)]).exit_code == 0
+    recs = [json.loads(line) for line in j.read_text(encoding="utf-8").splitlines()]
+    kinds = {r["record"] for r in recs}
+    assert kinds == {"ledger_event", "approval", "outbound_message"}
+    assert {r["approver"] for r in recs if r["record"] == "approval"} == {"Priya"}
+    assert {r["approver"] for r in recs if r["record"] == "outbound_message"} == {"Priya"}
+    with c.open(encoding="utf-8", newline="") as f:
+        rows = list(csvlib.DictReader(f))
+    assert len(rows) == len(recs) and {r["approver"] for r in rows} >= {"Priya"}
+    assert (run / "ledger.db").read_bytes() == before
+
+
+def test_export_missing_run_is_a_clear_error(tmp_path):
+    r = runner.invoke(app, ["export", str(tmp_path), "--out", str(tmp_path / "x.jsonl")])
+    assert r.exit_code == 2
+
+
+def test_version_flag_reports_the_installed_version():
+    from importlib.metadata import version
+
+    r = runner.invoke(app, ["--version"])
+    assert r.exit_code == 0 and r.output.strip() == f"keystone {version('keystone-agent')}"
+
+
+def test_run_fake_plays_a_scenario_offline_with_a_banner(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "environ", {"KEYSTONE_PROFILE": "groq"})  # a profile that needs a key
+    r = runner.invoke(app, ["run", "B-approver-on-leave", "--fake", "--workdir", str(tmp_path / "w")])
+    assert r.exit_code == 0, r.output
+    assert r.output.splitlines()[0] == "TEST-ONLY scripted policy \u2014 not a real model"
+    assert "(fake, test-only)" in r.output and "4/4 passed" in r.output
+
+
+def test_run_fake_refuses_a_recording_mode(tmp_path):
+    r = runner.invoke(app, ["run", "A3", "--fake", "--mode", "replay", "--workdir", str(tmp_path / "w")])
+    assert r.exit_code != 0 and "--fake" in r.output
+
+
+def test_serve_fake_builds_a_host_on_the_scripted_policy(tmp_path, monkeypatch):
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def fake_build(host, allow_writes=False):
+        seen["kind"] = host.config.llm.planner.kind
+        raise Stop
+
+    monkeypatch.setattr(cli, "build_servers", fake_build)
+    r = runner.invoke(app, ["serve", "--fake"])
+    assert isinstance(r.exception, Stop) and seen["kind"] == "fake"
+    assert "TEST-ONLY scripted policy" in r.output  # stderr is mixed into output by CliRunner
+
+
+def test_cli_job_clock_real_starts_now_and_refuses_start(tmp_path, monkeypatch):
+    base = ["job", "Summarise the factory test of SWGR-2A", "--workdir", str(tmp_path / "w"),
+            "--config", str(write_config(tmp_path))]
+    assert runner.invoke(app, [*base, "--clock", "real", "--start", "2027-01-11T09:00:00"]).exit_code != 0
+    assert runner.invoke(app, [*base, "--clock", "wall"]).exit_code != 0
+    seen = {}
+    real = cli.Scenario.model_validate
+    monkeypatch.setattr(cli.Scenario, "model_validate", lambda d: seen.update(d) or real(d))
+    res = runner.invoke(app, [*base, "--clock", "real"])
+    assert res.exit_code == 0, res.output
+    assert seen["start"][:10] == datetime.datetime.now(datetime.UTC).date().isoformat()
+
+
+A3_GOAL = "Review the submittal log for Project Alpha, find submittals that threaten the schedule, chase the vendors, record promised dates, and escalate anything that stays silent."
+
+
+def test_daemon_resumes_with_the_same_start_and_end_and_refuses_a_second_holder(tmp_path):
+    from keystone_agent.lock import single_writer
+
+    wd = tmp_path / "d"
+    base = ["daemon", "--workdir", str(wd), "--config", str(write_config(tmp_path)),
+            "--interval", "0", "--max-iterations", "1"]
+    res = runner.invoke(app, [*base, "Summarise the factory test of SWGR-2A", "--start", "2020-03-02T09:00:00"])
+    assert res.exit_code == 0 and "stopped after 1 tick" in res.output, res.output
+    first = cli._daemon_scenario(wd)
+    res = runner.invoke(app, base)  # no goal: resumes the run on disk
+    assert res.exit_code == 0 and "stopped after 1 tick" in res.output, res.output
+    again = cli._daemon_scenario(wd)  # a restart does not slide the window
+    assert (again.start, again.end) == (first.start, first.end) == (
+        datetime.datetime(2020, 3, 2, 9), "day+365")
+    assert runner.invoke(app, [*base, "another goal"]).exit_code != 0  # run exists
+    with single_writer(wd):
+        res = runner.invoke(app, base)
+    assert res.exit_code == 2 and "another keystone process" in res.output
+    assert runner.invoke(app, ["daemon", "--workdir", str(tmp_path / "new")]).exit_code != 0  # no goal
+
+
+def test_daemon_tick_then_approve_on_the_same_workdir(tmp_path, monkeypatch):
+    from keystone_agent.lock import single_writer
+
+    monkeypatch.setenv("KEYSTONE_APPROVER", "Priya")
+    wd = tmp_path / "d"
+    cfg = ["--config", str(write_config(tmp_path))]
+    res = runner.invoke(app, ["daemon", A3_GOAL, "--workdir", str(wd), *cfg, "--start", "2027-01-11T09:00:00",
+                              "--interval", "0", "--max-iterations", "1"])
+    assert res.exit_code == 0, res.output
+    listed = runner.invoke(app, ["approvals", "--workdir", str(wd)])
+    ids = [line.split()[0] for line in listed.output.splitlines() if line.strip() != "nothing waiting"]
+    assert ids, listed.output
+    with single_writer(wd):  # a tick (or another approver) is mid-write: refused, nothing changes
+        busy = runner.invoke(app, ["approve", ids[0], "--workdir", str(wd), *cfg, "--wait", "0"])
+    assert busy.exit_code == 2 and "another keystone process" in busy.output
+    res = runner.invoke(app, ["approve", ids[0], "--workdir", str(wd), *cfg])
+    assert res.exit_code == 0 and "approved" in res.output and "as Priya" in res.output, res.output
+    assert ids[0] not in runner.invoke(app, ["approvals", "--workdir", str(wd)]).output
+    assert runner.invoke(app, ["approve", ids[0], "--workdir", str(wd), *cfg]).exit_code == 2  # not waiting now
+    res = runner.invoke(app, ["daemon", "--workdir", str(wd), *cfg, "--interval", "0", "--max-iterations", "1"])
+    assert res.exit_code == 0, res.output  # the next tick carries on
+
+
+def test_quiet_daemon_ticks_add_no_ledger_events_and_call_no_model(tmp_path):
+    from keystone_agent.export import records_for
+
+    wd = tmp_path / "d"
+    cfg = ["--config", str(write_config(tmp_path))]
+
+    def stats():
+        ev = [r for r in records_for(wd) if r["record"] == "ledger_event"]
+        return len(ev), sum(len(e["payload"].get("llm", [])) for e in ev)
+
+    def ticks(n):
+        res = runner.invoke(app, ["daemon", "--workdir", str(wd), *cfg, "--interval", "0", "--max-iterations", str(n)])
+        assert res.exit_code == 0, res.output
+        return stats()
+
+    assert runner.invoke(app, ["daemon", A3_GOAL, "--workdir", str(wd), *cfg, "--start", "2027-01-11T09:00:00",
+                               "--interval", "0", "--max-iterations", "1"]).exit_code == 0
+    start = stats()
+    one = ticks(1)  # a process's first tick still recovers: it adds its restart events
+    four = ticks(4)  # ...and the three quiet ticks after it add nothing
+    assert one[0] > start[0] and four[0] - one[0] == one[0] - start[0]
+    assert four[1] == one[1] == start[1]  # no model call
+
+
+def test_cli_run_and_resume_take_the_writer_lock(tmp_path):
+    from keystone_agent.lock import single_writer
+
+    workdir = tmp_path / "w"
+    with single_writer(workdir):
+        for cmd in ("run", "resume"):
+            result = runner.invoke(app, [cmd, "A3", "--workdir", str(workdir),
+                                         "--config", str(write_config(tmp_path))])
+            assert result.exit_code == 2, (cmd, result.output)
+
+
+def test_serve_world_uses_its_own_locked_workdir(tmp_path, monkeypatch):
+    monkeypatch.setenv("KEYSTONE_HOME", str(tmp_path))
+    from keystone_agent.lock import single_writer
+
+    with single_writer(cli._runs() / "serve-world"):
+        result = runner.invoke(app, ["serve-world", "--config", str(write_config(tmp_path))])
+    assert result.exit_code == 2

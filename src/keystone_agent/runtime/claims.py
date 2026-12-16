@@ -35,7 +35,12 @@ from pydantic import BaseModel, Field
 from keystone_agent.runtime.decisions import EvidenceRef, Report
 from keystone_agent.runtime.ledger import EventKind, Ledger
 from keystone_agent.specialists.cpm import RiskItem, compute
-from keystone_agent.specialists.extract import normalize_text, quote_contains_date
+from keystone_agent.specialists.extract import (
+    has_id,
+    normalize_text,
+    quote_contains_date,
+    resolve_quote,
+)
 from keystone_agent.world.service import AGENT_ID, WorldService
 
 __all__ = [
@@ -74,7 +79,18 @@ class ClaimCheckResult(BaseModel):
     dropped: list[DroppedClaim] = Field(default_factory=list)
 
 
+# the general agent's tools print a record as "<kind> <id>: {...}" (general._row); a quote of
+# only that label names the record and says nothing more, the same as no quote
+_ROW_LABEL = re.compile(r"\s*(?:party|equipment|activity|submittal|po|item|package|spec|doc|policy)\s+(\S+?)\s*:?\s*")
 _PAIR = re.compile(r'\s*"?(\w+)"?\s*[:=]\s*"?([^",{}]*?)"?\s*(?:,|$)')
+
+
+def _in_tool_row(quote: str, data: dict) -> bool:
+    """The general agent's tools show a record as JSON (``general._row``). A quote that is only
+    one of its top-level field names (bare or in quotes) says no more than a null quote does;
+    ``field: value`` quotes are left to ``field_quote_matches``, which checks the value exactly."""
+    name = quote.strip().strip('"').strip()
+    return name != "history" and name in data
 
 
 def field_quote_matches(quote: str, data: dict) -> bool:
@@ -102,6 +118,22 @@ def record_row_text(entity: str, rec: dict) -> str:
 def _squash(text: str) -> str:
     """R87 T7: all whitespace removed, so JSON spacing in a copied row quote does not matter."""
     return "".join(text.split())
+
+
+def _in_row_text(cut: str, row: str, truncated: bool) -> bool:
+    """R87 T1/T7: a quote copied from the tool row (JSON spacing ignored) resolves, but only when
+    it stops at a field boundary, so a half value (``"id": "SWGR-2``) or bare JSON punctuation
+    proves nothing. A card quote cut with "…" may stop anywhere."""
+    q, r = _squash(cut), _squash(row)
+    if len(q) < 8:
+        return False
+    i = r.find(q)
+    while i != -1:
+        end = i + len(q)
+        if truncated or end == len(r) or r[end] in ",}:":
+            return True
+        i = r.find(q, i + 1)
+    return False
 
 
 def flatten_record(data: dict, include_history: bool = False) -> str:
@@ -265,7 +297,10 @@ class EvidenceResolver:
         if text is None:
             return False
         if ref.kind in ("message", "record"):
-            quote = normalize_text(ref.quote or "")
+            label = _ROW_LABEL.fullmatch(ref.quote or "") if ref.kind == "record" else None
+            if label is not None and label.group(1) == ref.id:
+                return True
+            quote = resolve_quote(ref.quote or "", text)
             cut = quote.rstrip("…").rstrip()  # a truncated card quote ends in "…"
             if not quote or quote in text or (cut and cut in text):
                 return True
@@ -273,7 +308,8 @@ class EvidenceResolver:
                 data = self._record(ref.id)
                 return data is not None and (card_quote_matches(
                     quote, ref.id, data, self._outbound_times(ref.id, quote)
-                ) or field_quote_matches(quote, data) or bool(cut and _squash(cut) in _squash(self._row_text(ref.id))))
+                ) or field_quote_matches(quote, data) or _in_tool_row(quote, data)
+                    or _in_row_text(cut, self._row_text(ref.id), quote.endswith("…")))
             # the planner quotes the card's COMMS line (R63) or NEW FACTS line (R67)
             msg = self.world.mail_read(ref.id)
             return comms_quote_matches(quote, ref.id, self._msg_fact) or facts_quote_matches(
@@ -308,7 +344,7 @@ def check_report(
             (
                 tok
                 for tok in grounding_tokens(line.text, entity_ids)
-                if tok not in ids and not any(tok in t for t in texts)
+                if tok not in ids and not any(re.search(rf"(?<![\w-]){re.escape(tok)}(?:(?![\w-])|(?=T\d))", t) for t in texts)
             ),
             None,
         )
@@ -388,7 +424,7 @@ def outbound_times(messages: Iterable[tuple[str, str, str, datetime]], sid: str)
     return {
         sent.isoformat(timespec="seconds")
         for frm, subject, body, sent in messages
-        if frm == AGENT_ID and sid in f"{subject} {body}"
+        if frm == AGENT_ID and has_id(sid, f"{subject} {body}")
     }
 
 

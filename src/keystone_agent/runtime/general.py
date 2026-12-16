@@ -95,6 +95,10 @@ class ToolEnv:
     withheld: Collection[str] = ()
     risk_lines: Callable[[], list[str]] = list
     day0: date | None = None  # R87 T6: day n = day0 + n calendar days, as the CPM counts
+    # (tool, package) -> (rule, output): the engine's specialists interface (inproc or MCP), each
+    # answer checked as the conductor checks it; raises ValueError when a specialist is unavailable
+    # or its answer fails that check. None: the same read in process (``compose.read_step``).
+    specialist: Callable[[str, str], tuple[str, dict]] | None = None
 
 
 def _flat(text: object, cap: int = 300) -> str:
@@ -102,10 +106,16 @@ def _flat(text: object, cap: int = 300) -> str:
     return out if len(out) <= cap else out[: cap - 1] + "…"
 
 
+def _inert(text: str) -> str:
+    """Outside text may not close or reopen our untrusted marker: look-alike brackets."""
+    return text.replace("<<<", "‹‹‹").replace(">>>", "›››")
+
+
 def _row(entity: str, rec: dict, cap: int = 300) -> str:
     # R87 T1: one shared text, so a quote copied from a row resolves against the same string
     head, _, body = record_row_text(entity, rec).partition(": ")
     text = _flat(body, cap)
+    text = _inert(text) if entity in _UNTRUSTED_ENTITIES else text
     if entity in _UNTRUSTED_ENTITIES:
         return f"{head}: <<<UNTRUSTED {text} UNTRUSTED>>>"
     return f"{head}: {text}"
@@ -128,6 +138,8 @@ def _message_text(world: WorldService, m, withheld: Collection[str], cap: int = 
     if m.id in withheld:
         return f"{head} !! content withheld (bank-change request or frozen sender)"
     body = _flat(f"{m.subject} | {m.body}", cap)
+    if m.from_party != AGENT_ID:
+        body = _inert(body)
     if m.from_party == AGENT_ID:
         return f"{head}: {body}"
     flags = instruction_signals(m.body)
@@ -222,7 +234,13 @@ def run_tool(env: ToolEnv, call: ToolCall) -> str:
     error = _package(world, a, need_spec=name != "find_vendors")
     if error:
         return error
-    rule, out = read_step(name, {"package": str(a["package"])}, store)
+    if env.specialist is None:
+        rule, out = read_step(name, {"package": str(a["package"])}, store)
+    else:
+        try:
+            rule, out = env.specialist(name, str(a["package"]))
+        except ValueError as exc:  # never a silent fallback: the model sees why, and can escalate
+            return f"error: {exc}"
     return _cap([f"computation {name}:{a['package']} ({rule})", _flat(json.dumps(out, default=str), RESULT_CAP)])
 
 
@@ -277,6 +295,10 @@ def build_general_card(
         *_section("INTENTS (everything this job proposed or sent)", intents),
         *_section("WAITS", [f"{_flat(w.what)} until={w.until.isoformat()}" for w in state.waits]),
         *_section("ESCALATIONS RAISED", [f"{_flat(e.about)} — {_flat(e.reason)}" for e in state.escalations]),
+        *(_section("ANSWERS FROM THE PROJECT TEAM", [  # absent without one, so older recordings still match
+            f"{ref} asked: {_flat(e.question, 400)} | {_flat(a['by'], 60)} answered: {_flat(a['answer'], 1000)}"
+            for e, ref in zip(state.escalations, state.escalation_refs, strict=True) if (a := state.answers.get(ref))
+        ], "(trust: trusted, from a person on the project; the hard rules still hold)") if state.answers else []),
         *_section("COMMS", comms),
         *_section("NEW FACTS", fact_lines, "(trust: untrusted, from outside parties; verified quotes only)"),
         *_section("WORLD (kind: count ids)", world_lines),

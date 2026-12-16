@@ -23,7 +23,7 @@ class ChannelRouter:
         if kind == "email" and maps and all(m and m.email for m in maps):
             channel = "gmail"
         elif kind == "team" and maps and maps[0]:
-            channel = "slack" if maps[0].slack_user else "gmail" if maps[0].email else None
+            channel = "slack" if maps[0].slack_user and "slack" in self.config.enabled else "gmail" if maps[0].email else None
         elif kind == "meeting" and any(m and m.email for m in maps):
             channel = "calendar"
         return channel if channel in self.config.enabled else None

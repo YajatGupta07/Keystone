@@ -262,6 +262,8 @@ EXCLUDED_REASONS: dict[str, str] = {
     "extraction_abandoned": "a vendor email the model could not read, handed to a human (R50)",
     "retry_cap_reached": "a failing engine update gave up retrying (R50), not a refusal",
     "incomplete_done": "the engine would not accept done with late items uncovered (R52)",
+    "planner_flag": "the late-submittal choice step handed an item to the PM instead of chasing; a question",
+    "late_stalled": "a late-submittal item with nothing left Keystone may do; a question to the PM",
     "no_progress": "the planner proposed nothing twice in a row (R52); a model failure",
     "item_silent": "a twice-chased item holder stayed silent; a question to the PM (R68)",
     "item_unverified": "a reply about a tracked item could not be verified; a question (R68)",
@@ -274,12 +276,17 @@ EXCLUDED_REASONS: dict[str, str] = {
     "disagreement:vendor_quotes_conflict": "one vendor's quotes disagree; the vendor is excluded",
     "over_budget": "the best compliant bid exceeds the budget; no order drafted",
     "order_late": "today is past the order-by date; no order drafted",
+    "late_delivery": "the quoted lead time or the confirmed ship date misses the job's need-by date; escalated",
+    "currency_mismatch": "a quote in another currency than the package's; excluded, never converted",
+    "mixed_currency": "a quote naming more than one currency; excluded, never guessed",
+    "stray_amount": "a quote states money on lines Keystone does not sum (freight, tax, subtotals, milestones); excluded, full price to confirm",
     "quote_unverified": "a quote that failed parsing or verification; excluded (R72c)",
     "no_compliant_bid": "no usable bid for the package; no order drafted",
     # R75b: the RFQ gather rules
     "too_few_quotes": "fewer than 2 verified quotes after the requests; no order drafted",
     "no_time_for_quotes": "a quote request cannot be answered before the need-by date; none was sent",
     "late_quote": "a vendor quoted after its request was given up on; not stored or compared",
+    "approval_overdue": "a Tier-2 approval waited past the policy window; escalated once, routed to the delegate on file if any, never auto-approved",
     "quote_overdue": "a requested quote had not come by quotes_due; compared without it",
     "quote_unreadable": "a vendor's reply to a quote request could not be read as a quote; its text is shown",
     # R77: specialists behind MCP, and the vendor/carrier date cross-check
@@ -707,6 +714,10 @@ class Explainer:
                         if ref.startswith("MTG-"):
                             out.notes.append(self._meeting_note(ref))
                         return out
+            if ref.startswith("M-"):
+                inbound = self._explain_inbound(ref, jobs)
+                if inbound is not None:
+                    return inbound
             raise ValueError(f"unknown ref {ref!r}: no action of the agent produced it")
         lowered = ref.lower()
         if len(lowered) >= 8 and _HEX.fullmatch(lowered):
@@ -720,8 +731,49 @@ class Explainer:
             raise ValueError(f"unknown intent key {ref!r}")
         raise ValueError(
             f"unknown ref {ref!r}: pass D-<decision seq>, E-<escalation seq>, an AP- approval "
-            "id, an MTG- meeting id, an M- message id the agent sent, or an intent key (or a unique prefix of at least 8 characters)"
+            "id, an MTG- meeting id, an M- message id the agent sent or received, or an intent key (or a unique prefix of at least 8 characters)"
         )
+
+    def _explain_inbound(self, ref: str, jobs: list[str]) -> Explanation | None:
+        """An inbound message: the action(s) that cited it as evidence, else what happened to it."""
+        for job in jobs:
+            events = self.ledger.events(job)
+            obs = next((e for e in events if e.kind is EventKind.observation
+                        and e.payload.get("message_id") == ref), None)
+            if obs is None:
+                continue
+            party = obs.payload.get("from_party") or "an unrecorded sender"
+            keys = [  # intent keys in ledger order whose action cites the message
+                e.payload["key"] for e in events
+                if e.kind is EventKind.intent and any(
+                    v.kind == "message" and v.id == ref
+                    for v in Action.model_validate(e.payload["action"]).evidence)
+            ]
+            keys = list(dict.fromkeys(keys))
+            if keys:
+                out = self._explain_intent(ref, "intent", job, keys[0])
+                out.notes.append(
+                    f"{ref} is an inbound message from {party}; the action explained here "
+                    f"(intent {keys[0][:8]}) used it as evidence"
+                )
+                if len(keys) > 1:
+                    out.notes.append(
+                        f"{len(keys) - 1} other action(s) also cite {ref}: "
+                        + ", ".join(k[:8] for k in keys[1:])
+                    )
+                return out
+            out = Explanation(ref=ref, resolved_as="intent", job_id=job)
+            out.notes.append(f"{ref} is an inbound message from {party}; it was read and no action used it")
+            reasons = [f"{a.get('item_id')}: {a.get('reason')}" for a in obs.payload.get("item_answers") or []
+                       if a.get("ok") is False]
+            if obs.payload.get("error"):
+                reasons.append(str(obs.payload["error"]))
+            reasons += [e.payload["escalation"]["reason"] for e in events
+                        if e.kind is EventKind.escalation and e.payload["escalation"].get("about") == ref]
+            if reasons:
+                out.notes.append("nothing was applied: " + "; ".join(reasons))
+            return out
+        return None
 
     def _meeting_note(self, ref: str) -> str:
         m = self.world.records_get("meeting", ref)

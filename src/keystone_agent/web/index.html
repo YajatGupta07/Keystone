@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keystone</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<script src="app.js" type="module"></script>
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="/" aria-label="Keystone home"><img src="icon.svg" alt="" width="34" height="34"><span>Keystone</span></a>
+  <p id="engine" class="engine"></p>
+  <button id="new-job" class="quiet" hidden>New job</button>
+</header>
+
+<div id="problem" class="problem" role="alert" hidden><p></p><button class="quiet">Close</button></div>
+
+<main id="home" hidden>
+  <section class="ask">
+    <h1>Hand over a job. Keystone stays with it for weeks.</h1>
+    <div id="resume" class="resume" hidden></div>
+    <form id="job-form">
+      <label for="goal">What should Keystone do?</label>
+      <textarea id="goal" rows="4" maxlength="2000" required placeholder="Write it the way you would tell a colleague"></textarea>
+      <p id="example-note" class="note" hidden></p>
+      <div id="own-fields" class="fields">
+        <label>Project<select id="project"></select></label>
+        <label>Start date<input id="start" type="date" required></label>
+        <label>Days to run<input id="days" type="number" min="1" max="365" value="30" required></label>
+      </div>
+      <p id="project-counts" class="note"></p>
+      <fieldset class="modes">
+        <legend>Who does the thinking?</legend>
+        <label><input type="radio" name="mode" value="live"><span id="mode-live"></span></label>
+        <label><input type="radio" name="mode" value="replay"><span id="mode-replay"></span></label>
+      </fieldset>
+      <button class="go" type="submit">Start the job</button>
+    </form>
+  </section>
+  <aside class="pick">
+    <section>
+      <h2>Use your own project</h2>
+      <p class="note">Add a .csv or .json table of your companies, equipment, submittals and orders. Every row is checked before anything runs. <a href="sample.csv" download>Get a sample file</a></p>
+      <label class="file">Dates in the file<select id="date-format">
+        <option value="">2027-01-31</option><option value="%d/%m/%Y">31/01/2027</option><option value="%m/%d/%Y">01/31/2027</option>
+      </select></label>
+      <label class="file">Add a project file<input id="file" type="file" accept=".csv,.json"></label>
+    </section>
+    <section>
+      <h2>Or start from an example</h2>
+      <p class="note">Each one is a file in the scenarios folder, with vendors who reply by themselves.</p>
+      <input id="find" type="search" placeholder="Search the examples" aria-label="Search the examples">
+      <ul id="examples" class="examples"></ul>
+    </section>
+  </aside>
+</main>
+
+<main id="run" hidden>
+  <section class="top">
+    <div class="arch-wrap">
+      <svg id="arch" viewBox="0 0 640 350" role="img" aria-labelledby="arch-text"></svg>
+      <div class="under">
+        <p id="clock" class="clock"></p>
+        <p id="arch-text" class="headline" aria-live="polite"></p>
+        <div class="drive">
+          <button id="continue" class="go">Continue</button>
+          <button id="one-step" class="quiet">Next event only</button>
+          <button id="go-live" class="go" hidden>Carry on with the live model</button>
+        </div>
+      </div>
+    </div>
+    <div class="brief">
+      <h1 id="run-goal"></h1>
+      <ol id="plan" class="plan"></ol>
+      <dl id="usage" class="usage"></dl>
+    </div>
+  </section>
+
+  <nav id="days-strip" class="days" aria-label="Days"></nav>
+
+  <div class="work">
+    <section class="record">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="story" aria-selected="true">What happened</button>
+        <button role="tab" data-tab="records" aria-selected="false">Project records</button>
+        <button role="tab" data-tab="refused" aria-selected="false">Refused <span id="refused-n"></span></button>
+        <button role="tab" data-tab="proof" aria-selected="false">Proof</button>
+        <button role="tab" data-tab="ledger" aria-selected="false">Full ledger</button>
+      </div>
+      <div id="tab-story" role="tabpanel"></div>
+      <div id="tab-records" role="tabpanel" hidden></div>
+      <div id="tab-refused" role="tabpanel" hidden></div>
+      <div id="tab-proof" role="tabpanel" hidden></div>
+      <div id="tab-ledger" role="tabpanel" hidden></div>
+    </section>
+    <aside class="desk">
+      <section id="approvals"></section>
+      <section id="questions"></section>
+      <section id="report"></section>
+      <section id="trouble" class="trouble">
+        <h2>Give it trouble</h2>
+        <p class="note">Keystone is not told these are tests.</p>
+        <button id="crash" class="danger">Pull the plug</button>
+        <form id="inject-form">
+          <label>What happens<select id="inject-kind">
+            <option value="vendor_reply">A vendor writes back</option>
+            <option value="date_slip">A date slips</option>
+            <option value="tool_outage">A tool goes down</option>
+          </select></label>
+          <div id="inject-fields"></div>
+          <button class="quiet" type="submit">Make it happen</button>
+        </form>
+        <p id="inject-off" class="note" hidden>This is a recording. It cannot react to new events, and it survives a pulled plug only if the model is not asked anything new. Use the live model to try everything.</p>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<dialog id="why"><form method="dialog"><h2>Why it did this</h2><button class="quiet">Close</button></form><div id="why-body"></div></dialog>
+<dialog id="confirm"><p></p><form method="dialog"><button class="go" value="yes">Start again</button><button class="quiet" value="no">Keep the old run</button></form></dialog>
+</body>
+</html>

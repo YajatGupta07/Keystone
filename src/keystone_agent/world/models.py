@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_serializer, model_validator
 
 
 class Party(BaseModel):
@@ -28,6 +28,17 @@ class Party(BaseModel):
     remit_status: Literal["active", "frozen"] = "active"
     # R72b: equipment classes a vendor can quote (set by the procurement overlay)
     capabilities: list[str] = Field(default_factory=list)
+    # Backup approver: the id of the party who may decide this party's pending approvals when
+    # they are overdue (e.g. on leave). Never approves by itself.
+    delegate: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_delegate(self, handler):
+        # absent unless set, so records and recorded prompts of worlds with no delegate are unchanged
+        data = handler(self)
+        if data.get("delegate") is None:
+            data.pop("delegate", None)
+        return data
 
 
 class Equipment(BaseModel):
@@ -165,6 +176,7 @@ class Package(BaseModel):
     title: str
     equipment_class: str
     spec_id: str
+    currency: str | None = None  # default: the spec's, else USD
 
 
 class Spec(BaseModel):
@@ -176,7 +188,9 @@ class Spec(BaseModel):
     min_ka: int
     max_weeks: int
     need_by: date
-    budget: float
+    budget: float  # in ``currency``
+    currency: str | None = None  # None: the package's (seed load fills it), else USD; bids in another are never ranked
+    min_kw: float | None = None  # optional rated power, in kW (checked only when set)
     quotes_due: date | None = None  # R75b: when to compare with the quotes in hand (default need_by - 21 days)
 
 

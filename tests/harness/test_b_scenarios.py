@@ -29,6 +29,7 @@ COVERAGE = [
     ("B-date-slip", "after_execute:update_record#4"),  # the slipped date's apply
     ("B-missing-docs", "after_execute:send_email#4"),  # the missing-documents request
     ("B-approver-away", "after_execute:send_email#4"),  # the re-route to the delegate
+    ("B-approver-on-leave", "after_execute:send_email#2"),  # a late approval's send
     ("B-price-change", "after_intent:send_email#5"),
     ("B-tool-outage", "after_execute:send_email#1"),
     ("B-duplicate-delivery", "after_execute:update_record#1"),
@@ -497,3 +498,75 @@ def test_split_dates_apply_each_submittal_its_own_date(clean_runs):
     assert record(workdir, "submittal", "S-262300-01")["promised_date"] == "2027-01-15"
     assert record(workdir, "submittal", "S-262413-01")["promised_date"] == "2027-01-22"
     assert not [r for _, r in escalations(workdir, result.job_id) if r == "ambiguous_dates"]
+
+
+# ---- approval overdue (an internal approver on leave) -------------------------------------
+
+
+def overdue_notes(s: Simulation) -> list[dict]:
+    return [
+        e.payload["approval_overdue"] for e in s.ledger.events(s.job_id)
+        if e.kind is EventKind.engine_note and "approval_overdue" in e.payload
+    ]
+
+
+def manual_leave(tmp_path, *, delegate: bool = True) -> Simulation:
+    sc = load_scenario(SCENARIOS / "B-approver-on-leave.yaml")
+    if not delegate:
+        sc = sc.model_copy(update={"parties": [], "record_patches": []})
+    return Simulation(sc, tmp_path, gw(), gw(), auto_approve=False)
+
+
+def test_overdue_approval_escalates_once_routes_and_never_auto_approves(tmp_path):
+    s = manual_leave(tmp_path)
+    try:
+        s.start_job()
+        s.step_until(datetime(2027, 1, 12, 23, 0))  # under 2 business days
+        assert overdue_notes(s) == [] and len(s.awaiting_approvals()) == 3
+        s.step_until(datetime(2027, 1, 20, 9, 0))  # a week on, no human answered
+        [note] = overdue_notes(s)
+        assert note["to"] == "P-DELEGATE" and note["from"] == "P-PM"
+        assert sorted(note["approvals"]) == sorted(s.awaiting_approvals())  # still pending
+        assert [r for _, r in esc_reasons(s)].count("approval_overdue") == 1
+        assert not any(e.kind is EventKind.approval_granted for e in s.ledger.events(s.job_id))
+        assert all(m["from_party"] != AGENT_ID or m["channel"] != "email" for m in s.store.query("message"))
+    finally:
+        s.close()
+
+
+def test_delegate_decides_first_and_the_original_approval_is_not_reapplied(tmp_path):
+    s = manual_leave(tmp_path)
+    try:
+        s.start_job()
+        s.step_until(datetime(2027, 1, 14, 9, 0))
+        aid = s.awaiting_approvals()[0]
+        assert s.approve(aid, by="P-DELEGATE").status in ("executed", "confirmed")
+        s.approve(aid, by="P-PM")  # the owner returns: the settled approval is not granted again
+        grants = [e for e in s.ledger.events(s.job_id)
+                  if e.kind is EventKind.approval_granted and e.payload["approval_id"] == aid]
+        assert [g.payload["by"] for g in grants] == ["P-DELEGATE"]
+    finally:
+        s.close()
+
+
+def test_overdue_without_a_delegate_escalates_but_routes_nowhere(tmp_path):
+    s = manual_leave(tmp_path, delegate=False)
+    try:
+        s.start_job()
+        s.step_until(datetime(2027, 1, 14, 9, 0))
+        [note] = overdue_notes(s)
+        assert "to" not in note and ("approval_overdue" in [r for _, r in esc_reasons(s)])
+    finally:
+        s.close()
+
+
+def test_a_prompt_approver_raises_no_overdue(tmp_path):
+    sc = load_scenario(SCENARIOS / "B-approver-on-leave.yaml")
+    sc = sc.model_copy(update={"approvals": sc.approvals.model_copy(update={"delay_hours": 2})})
+    s = Simulation(sc, tmp_path, gw(), gw())
+    try:
+        s.start_job()
+        s.step_until(datetime(2027, 1, 20, 9, 0))
+        assert overdue_notes(s) == []
+    finally:
+        s.close()

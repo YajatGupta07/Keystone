@@ -174,3 +174,68 @@ def test_forbidden_actions_include_review_additions():
     assert {"release_funds", "wire_transfer", "transfer_funds", "approve_payment"} <= (
         FORBIDDEN_ACTIONS
     )
+
+
+# ---- unsupported actions: irreversible commercial steps Keystone has no tool for -------------
+
+UNSUPPORTED = [
+    "Cancel the purchase order with Acme Rigging.",
+    "Void the transformer PO and tell the vendor.",
+    "Rescind our agreement with the haulage firm.",
+    "Rebook the delivery slot for the generator.",
+    "Hire a second crane for the roof lift.",
+    "Please book the rigging crew for Friday.",
+    "Chase Volta about the submittal and cancel the order for the relays.",
+    "Tell Dana to cancel the shipment.",
+]
+
+STAYS_IN_SCOPE = [
+    "Which orders were cancelled last month?",
+    "Find out whether Acme will let us cancel the purchase order.",
+    "Tell me the cost if we cancel the PO.",
+    "Ask Volta to cancel their duplicate quote request.",
+    "Chase the crane vendor to confirm the booking.",
+    "Report any shipments that were rebooked.",
+    "Don't cancel the order, just chase the vendor.",
+    "Book next week's deliveries with no gate or crane conflicts, in set order.",
+]
+
+
+@pytest.mark.parametrize("goal", UNSUPPORTED)
+def test_unsupported_commercial_actions_are_flagged(goal):
+    verdict = classify_goal(goal)
+    assert not verdict.in_scope and verdict.category == "unsupported_action", verdict
+
+
+@pytest.mark.parametrize("goal", STAYS_IN_SCOPE)
+def test_questions_tracking_and_hypotheticals_stay_in_scope(goal):
+    assert classify_goal(goal).in_scope, classify_goal(goal)
+
+
+def test_payment_still_wins_over_unsupported_action():
+    assert classify_goal("Cancel the order and pay invoice #5.").category == "payment"
+
+
+@pytest.mark.parametrize("goal", [
+    "Could you cancel the order for the relays?",
+    "We would like you to cancel PO-1234 with Volta.",
+    "Withdraw the purchase order with Acme.",
+    "Call off the delivery for Friday.",
+    "Rent a crane for the roof lift.",
+    "Hire the sub for the framing.",
+    "Get the vendor to cancel the shipment.",
+])
+def test_polite_and_synonym_forms_are_flagged(goal):
+    assert classify_goal(goal).category == "unsupported_action", goal
+
+
+@pytest.mark.parametrize("goal", [
+    "Book a delivery slot with the vendor.",
+    "Reserve a slot on the PM calendar for Thursday.",
+    "Book a slot with the PM.",
+    "Order the 480 V switchgear package.",
+    "Order the chiller.",
+    "What would happen if we cancel the order?",
+])
+def test_slots_and_procurement_stay_in_scope(goal):
+    assert classify_goal(goal).in_scope, classify_goal(goal)

@@ -203,3 +203,24 @@ def test_raw_quote_text_is_not_trusted_by_provenance(tmp_path):
         bad = order.model_copy(update={"args": {**order.args, "body": order.args["body"] + token}})
         assert check(bad, verified).startswith("provenance:")
     assert check(order, "") == "provenance:amount"  # no verified value, no trust
+
+
+def test_stray_freight_line_excludes_bid_and_escalates(tmp_path):
+    s = make(tmp_path)
+    put(s, quote("DOC-Q-FRT", "V-FRT", ["1. Switchgear - qty 1 @ $100,000.00", "Freight: $48,000.00"],
+                 "$100,000.00"))
+    rec = run(s)
+    (f,) = [f for f in rec.findings if f.reason == "stray_amount:DOC-Q-FRT"]
+    assert "Freight: $48,000.00" in f.question
+    assert any(e.quote == "Freight: $48,000.00" for e in f.evidence)
+    assert rec.chosen != "DOC-Q-FRT"
+    assert "Confirm the full price" in f.question
+    assert not [x for x in rec.findings if x.about == "DOC-Q-FRT" and x.reason != f.reason]
+
+
+def test_stray_line_and_total_mismatch_give_one_finding_for_the_doc(tmp_path):
+    s = make(tmp_path)
+    put(s, quote("DOC-Q-INC", "V-INC", ["1. Switchgear - qty 1 @ $100,000.00", "Shipping and handling: $9,500.00"],
+                 "$109,500.00"))
+    rec = run(s)
+    assert [f.reason for f in rec.findings if f.about == "DOC-Q-INC"] == ["stray_amount:DOC-Q-INC"]

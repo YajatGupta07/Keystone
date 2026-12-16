@@ -18,6 +18,7 @@ from keystone_agent.connectors.base import InboundItem
 from keystone_agent.connectors.config import ConnectorConfig
 from keystone_agent.connectors.router import ChannelRouter
 from keystone_agent.harness.clock import VirtualClock
+from keystone_agent.logs import log
 from keystone_agent.runtime.gate import INTERNAL_ROLES
 from keystone_agent.world.models import JobRequest, Message
 from keystone_agent.world.service import AGENT_ID
@@ -118,6 +119,7 @@ class Poller:
             except Exception as e:  # noqa: BLE001 - one channel's outage never stops the others
                 err = f"{type(e).__name__}: {e}"[:200]
                 if st.errors.get(ch) != err:
+                    log.warning("poll error channel=%s: %s", ch, err)
                     st.errors[ch] = err
                     self._note(type="poll_error", channel=ch, error=err)
                 continue
